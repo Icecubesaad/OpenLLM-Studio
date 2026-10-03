@@ -16,8 +16,8 @@ export function ModelManagementSection() {
       <GroupHeader title="Model Management" hint="Remove models you no longer need to free up disk space" />
 
       {error && (
-        <div className="mb-4 p-3 bg-[rgba(250,249,245,0.03)] border border-[rgba(250,249,245,0.1)] rounded-lg">
-          <p className="text-xs text-[#a09d96]">{error}</p>
+        <div className="mb-4 p-3 bg-[rgba(214,228,243,0.03)] border border-[rgba(214,228,243,0.1)] rounded-lg">
+          <p className="text-xs text-[#8d9cac]">{error}</p>
         </div>
       )}
 
@@ -27,17 +27,17 @@ export function ModelManagementSection() {
         </div>
       ) : installedModels.length === 0 ? (
         <div className="py-8 text-center">
-          <div className="w-12 h-12 bg-[rgba(250,249,245,0.04)] rounded-xl flex items-center justify-center mx-auto mb-3 border border-[rgba(250,249,245,0.08)]">
-            <svg className="w-6 h-6 text-[#a09d96]" fill="none" stroke="currentColor" strokeWidth={1.5} viewBox="0 0 24 24">
+          <div className="w-12 h-12 bg-[rgba(214,228,243,0.04)] rounded-xl flex items-center justify-center mx-auto mb-3 border border-[rgba(214,228,243,0.08)]">
+            <svg className="w-6 h-6 text-[#8d9cac]" fill="none" stroke="currentColor" strokeWidth={1.5} viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4" />
             </svg>
           </div>
-          <p className="text-sm text-[#a09d96]">Nothing here yet — your models will show up after your first download</p>
-          <p className="text-xs text-[#6c6a64] mt-1 mb-4">Head to Models → Search, or run the Model Wizard to get set up</p>
+          <p className="text-sm text-[#8d9cac]">Nothing here yet — your models will show up after your first download</p>
+          <p className="text-xs text-[#627181] mt-1 mb-4">Head to Models → Search, or run the Model Wizard to get set up</p>
           <button
             type="button"
             onClick={() => window.dispatchEvent(new CustomEvent('navigate-to-library'))}
-            className="px-4 py-2 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors"
+            className="px-4 py-2 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-xs font-medium transition-colors"
           >
             Browse models
           </button>
@@ -58,13 +58,13 @@ export function ModelManagementSection() {
             return (
               <SettingsRow
                 key={model.name}
-                title={<span className="truncate">{model.name}{model.source === 'external' && <span className="ml-2 px-1.5 py-0.5 bg-[rgba(250,249,245,0.03)] border border-[rgba(250,249,245,0.06)] rounded text-[10px] text-[#6c6a64]">external</span>}</span>}
+                title={<span className="truncate">{model.name}{model.source === 'external' && <span className="ml-2 px-1.5 py-0.5 bg-[rgba(214,228,243,0.03)] border border-[rgba(214,228,243,0.06)] rounded text-[10px] text-[#627181]">external</span>}</span>}
                 description={<span className="font-mono">{sizeDisplay} · {modifiedDate}</span>}
               >
                 {model.source === 'external' ? (
                   <button
                     disabled
-                    className="h-8 px-3 text-xs font-medium text-[#6c6a64] rounded-lg opacity-50 cursor-not-allowed"
+                    className="h-8 px-3 text-xs font-medium text-[#627181] rounded-lg opacity-50 cursor-not-allowed"
                     title="External models are managed in Settings > External Model Directories"
                   >
                     External

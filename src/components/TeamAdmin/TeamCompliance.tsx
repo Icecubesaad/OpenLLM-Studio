@@ -52,18 +52,18 @@ export function TeamCompliance() {
   return (
     <>
       <div>
-        <h2 className="font-display text-2xl tracking-display text-[#e8e4dc]">Compliance &amp; Audit</h2>
-        <p className="text-sm text-[#a09d96] mt-1">Generate compliance reports for regulated environments.</p>
+        <h2 className="font-display text-2xl tracking-display text-[#d6dfe9]">Compliance &amp; Audit</h2>
+        <p className="text-sm text-[#8d9cac] mt-1">Generate compliance reports for regulated environments.</p>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         {reports.map(r => (
-          <div key={r.id} className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-6 flex flex-col">
-            <h3 className="text-sm font-medium text-[#e8e4dc] mb-1">{r.title}</h3>
-            <p className="text-xs text-[#6c6a64] flex-1">{r.desc}</p>
-            <p className="text-[10px] text-[#6c6a64] mt-2 italic">{r.req}</p>
+          <div key={r.id} className="bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)] p-6 flex flex-col">
+            <h3 className="text-sm font-medium text-[#d6dfe9] mb-1">{r.title}</h3>
+            <p className="text-xs text-[#627181] flex-1">{r.desc}</p>
+            <p className="text-[10px] text-[#627181] mt-2 italic">{r.req}</p>
             <button onClick={() => handleExport(r.id)} disabled={exporting === r.id}
-              className="mt-4 w-full px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors disabled:opacity-50">
+              className="mt-4 w-full px-4 py-2.5 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-xs font-medium transition-colors disabled:opacity-50">
               {exporting === r.id ? 'Generating...' : r.id === 'soc2' ? 'Export Evidence' : 'Export'}
             </button>
           </div>

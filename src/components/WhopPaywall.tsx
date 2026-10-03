@@ -40,27 +40,27 @@ export function WhopPaywall({ tier, feature, children }: WhopPaywallProps) {
   };
 
   return (
-    <div className="rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1f1e1b] p-6 text-center">
-      <div className="w-10 h-10 rounded-full bg-[#C15F3C]/10 flex items-center justify-center mx-auto mb-4">
-        <svg className="w-5 h-5 text-[#C15F3C]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.6}>
+    <div className="rounded-xl border border-[rgba(214,228,243,0.07)] bg-[#151e27] p-6 text-center">
+      <div className="w-10 h-10 rounded-full bg-[#f7a41d]/10 flex items-center justify-center mx-auto mb-4">
+        <svg className="w-5 h-5 text-[#f7a41d]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.6}>
           <path strokeLinecap="round" strokeLinejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
         </svg>
       </div>
-      <h3 className="text-sm font-medium text-[#e8e4dc] mb-2">
+      <h3 className="text-sm font-medium text-[#d6dfe9] mb-2">
         {TIER_LABELS[tier]} plan required
       </h3>
-      <p className="text-xs text-[#6c6a64] mb-5">
+      <p className="text-xs text-[#627181] mb-5">
         {feature} is available on the {TIER_LABELS[tier]} plan or higher. Upgrade via Whop to unlock it.
       </p>
       {children}
       <button
         onClick={handlePurchase}
         disabled={opening}
-        className="px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
+        className="px-4 py-2.5 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
       >
         {opening ? 'Opening checkout…' : `Upgrade to ${TIER_LABELS[tier]}`}
       </button>
-      <p className="text-[10px] text-[#6c6a64] mt-3">
+      <p className="text-[10px] text-[#627181] mt-3">
         Already purchased? Enter your license key in Settings → License.
       </p>
     </div>

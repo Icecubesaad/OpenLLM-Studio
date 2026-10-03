@@ -40,27 +40,27 @@ export function TeamDashboard({ teamHostStatus }: { teamHostStatus: { running: b
     { label: 'Agent Sessions', value: stats.totalSessions, color: 'text-blue-400' },
     { label: 'Team Members', value: stats.membersCount, color: 'text-green-400' },
     { label: 'Shared Models', value: stats.sharedModels, color: 'text-purple-400' },
-    { label: 'Team Host', value: teamHostStatus.running ? 'Active' : 'Offline', color: teamHostStatus.running ? 'text-emerald-400' : 'text-[#6c6a64]' },
+    { label: 'Team Host', value: teamHostStatus.running ? 'Active' : 'Offline', color: teamHostStatus.running ? 'text-emerald-400' : 'text-[#627181]' },
   ];
 
   return (
     <>
       <div>
-        <h2 className="font-display text-2xl tracking-display text-[#e8e4dc]">Team Dashboard</h2>
-        <p className="text-sm text-[#a09d96] mt-1">Overview of your team's OpenLLM Studio deployment.</p>
+        <h2 className="font-display text-2xl tracking-display text-[#d6dfe9]">Team Dashboard</h2>
+        <p className="text-sm text-[#8d9cac] mt-1">Overview of your team's OpenLLM Studio deployment.</p>
       </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {cards.map((card) => (
-          <div key={card.label} className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-5">
-            <p className="text-2xl font-semibold text-[#faf9f5] font-mono">{loading ? '…' : card.value}</p>
-            <p className="text-xs text-[#6c6a64] mt-1">{card.label}</p>
+          <div key={card.label} className="bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)] p-5">
+            <p className="text-2xl font-semibold text-[#eef3f8] font-mono">{loading ? '…' : card.value}</p>
+            <p className="text-xs text-[#627181] mt-1">{card.label}</p>
           </div>
         ))}
       </div>
 
-      <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-6">
-        <h3 className="text-base font-medium text-[#faf9f5] mb-4">System Status</h3>
+      <div className="bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)] p-6">
+        <h3 className="text-base font-medium text-[#eef3f8] mb-4">System Status</h3>
         <div className="space-y-3">
           {[
             { label: 'Team Host', ok: teamHostStatus.running, detail: teamHostStatus.running ? `:${teamHostStatus.port}` : 'Stopped' },
@@ -69,10 +69,10 @@ export function TeamDashboard({ teamHostStatus }: { teamHostStatus: { running: b
             { label: 'Data Residency', ok: true, detail: 'All data local' },
           ].map((item) => (
             <div key={item.label} className="flex items-center justify-between py-1">
-              <span className="text-sm text-[#a09d96]">{item.label}</span>
+              <span className="text-sm text-[#8d9cac]">{item.label}</span>
               <div className="flex items-center gap-2">
                 <span className={`w-1.5 h-1.5 rounded-full ${item.ok ? 'bg-emerald-500' : 'bg-gray-500'}`} />
-                <span className={`text-xs font-mono ${item.ok ? 'text-emerald-400' : 'text-[#6c6a64]'}`}>{item.detail}</span>
+                <span className={`text-xs font-mono ${item.ok ? 'text-emerald-400' : 'text-[#627181]'}`}>{item.detail}</span>
               </div>
             </div>
           ))}

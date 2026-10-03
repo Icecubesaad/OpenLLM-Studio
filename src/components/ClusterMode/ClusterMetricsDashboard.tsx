@@ -18,7 +18,7 @@ interface ClusterMetricsDashboardProps {
   data?: ClusterMetrics[];
 }
 
-const strokeTokens = '#C15F3C';
+const strokeTokens = '#f7a41d';
 const strokeVramTotal = '#8B5CF6';
 const strokeVramFree = '#10B981';
 const strokeQueue = '#F59E0B';
@@ -66,12 +66,12 @@ export function ClusterMetricsDashboard({ data: externalData }: ClusterMetricsDa
   const hitRate = latest ? Math.round(latest.prefixCacheHitRate * 100) / 100 : 0;
 
   const emptyState = (
-    <div className="flex flex-col items-center justify-center h-48 rounded-lg border border-dashed border-[rgba(250,249,245,0.1)] bg-[#1a1a18]">
-      <span className="text-xs text-[#6c6a64]">No metrics available</span>
+    <div className="flex flex-col items-center justify-center h-48 rounded-lg border border-dashed border-[rgba(214,228,243,0.1)] bg-[#101820]">
+      <span className="text-xs text-[#627181]">No metrics available</span>
       {externalData === undefined && (
         <button
           onClick={loadMetrics}
-          className="mt-3 px-3 py-1.5 rounded-lg bg-[#C15F3C] text-white text-xs font-medium hover:bg-[#a64e30] transition-colors"
+          className="mt-3 px-3 py-1.5 rounded-lg bg-[#f7a41d] text-[#1b1203] text-xs font-medium hover:bg-[#a64e30] transition-colors"
         >
           Refresh
         </button>
@@ -83,13 +83,13 @@ export function ClusterMetricsDashboard({ data: externalData }: ClusterMetricsDa
     <div className="space-y-5">
       <div className="flex items-center justify-between">
         <div>
-          <h4 className="text-sm font-medium text-[#e8e4dc]">Cluster Metrics</h4>
-          <p className="text-xs text-[#6c6a64] mt-0.5">Live tokens/sec, VRAM, queue depth, and cache hit rate</p>
+          <h4 className="text-sm font-medium text-[#d6dfe9]">Cluster Metrics</h4>
+          <p className="text-xs text-[#627181] mt-0.5">Live tokens/sec, VRAM, queue depth, and cache hit rate</p>
         </div>
         <button
           onClick={loadMetrics}
           disabled={isLoading || externalData !== undefined}
-          className="px-3 py-1.5 rounded-lg bg-[#C15F3C] text-white text-xs font-medium hover:bg-[#a64e30] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          className="px-3 py-1.5 rounded-lg bg-[#f7a41d] text-[#1b1203] text-xs font-medium hover:bg-[#a64e30] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
         >
           {isLoading ? 'Loading…' : 'Refresh'}
         </button>
@@ -105,37 +105,37 @@ export function ClusterMetricsDashboard({ data: externalData }: ClusterMetricsDa
         emptyState
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1a1a18] p-4">
-            <h5 className="text-xs font-medium text-[#a09d96] mb-3">Tokens / sec</h5>
+          <div className="rounded-xl border border-[rgba(214,228,243,0.07)] bg-[#101820] p-4">
+            <h5 className="text-xs font-medium text-[#8d9cac] mb-3">Tokens / sec</h5>
             <div className="h-48">
               {isLoading && sortedData.length === 0 ? (
-                <div className="flex h-full items-center justify-center text-xs text-[#6c6a64]">Loading…</div>
+                <div className="flex h-full items-center justify-center text-xs text-[#627181]">Loading…</div>
               ) : (
                 <ResponsiveContainer width="100%" height="100%">
                   <LineChart data={sortedData} margin={{ top: 8, right: 16, bottom: 8, left: 0 }}>
-                    <CartesianGrid stroke="rgba(250,249,245,0.06)" vertical={false} />
+                    <CartesianGrid stroke="rgba(214,228,243,0.06)" vertical={false} />
                     <XAxis
                       dataKey="timestamp"
                       tickFormatter={formatTime}
-                      stroke="#6c6a64"
-                      tick={{ fill: '#6c6a64', fontSize: 10 }}
-                      axisLine={{ stroke: 'rgba(250,249,245,0.1)' }}
+                      stroke="#627181"
+                      tick={{ fill: '#627181', fontSize: 10 }}
+                      axisLine={{ stroke: 'rgba(214,228,243,0.1)' }}
                       tickLine={false}
                     />
                     <YAxis
-                      stroke="#6c6a64"
-                      tick={{ fill: '#6c6a64', fontSize: 10 }}
+                      stroke="#627181"
+                      tick={{ fill: '#627181', fontSize: 10 }}
                       axisLine={false}
                       tickLine={false}
                     />
                     <Tooltip
                       contentStyle={{
-                        backgroundColor: '#1f1e1b',
-                        border: '1px solid rgba(250,249,245,0.1)',
+                        backgroundColor: '#151e27',
+                        border: '1px solid rgba(214,228,243,0.1)',
                         borderRadius: '0.5rem',
                       }}
-                      labelStyle={{ color: '#a09d96', fontSize: 11 }}
-                      itemStyle={{ color: '#e8e4dc', fontSize: 11 }}
+                      labelStyle={{ color: '#8d9cac', fontSize: 11 }}
+                      itemStyle={{ color: '#d6dfe9', fontSize: 11 }}
                       labelFormatter={(label) => formatTime(label as string)}
                     />
                     <Line
@@ -153,11 +153,11 @@ export function ClusterMetricsDashboard({ data: externalData }: ClusterMetricsDa
             </div>
           </div>
 
-          <div className="rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1a1a18] p-4">
-            <h5 className="text-xs font-medium text-[#a09d96] mb-3">VRAM Usage (GB)</h5>
+          <div className="rounded-xl border border-[rgba(214,228,243,0.07)] bg-[#101820] p-4">
+            <h5 className="text-xs font-medium text-[#8d9cac] mb-3">VRAM Usage (GB)</h5>
             <div className="h-48">
               {isLoading && sortedData.length === 0 ? (
-                <div className="flex h-full items-center justify-center text-xs text-[#6c6a64]">Loading…</div>
+                <div className="flex h-full items-center justify-center text-xs text-[#627181]">Loading…</div>
               ) : (
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={sortedData} margin={{ top: 8, right: 16, bottom: 8, left: 0 }}>
@@ -171,32 +171,32 @@ export function ClusterMetricsDashboard({ data: externalData }: ClusterMetricsDa
                         <stop offset="95%" stopColor={strokeVramFree} stopOpacity={0} />
                       </linearGradient>
                     </defs>
-                    <CartesianGrid stroke="rgba(250,249,245,0.06)" vertical={false} />
+                    <CartesianGrid stroke="rgba(214,228,243,0.06)" vertical={false} />
                     <XAxis
                       dataKey="timestamp"
                       tickFormatter={formatTime}
-                      stroke="#6c6a64"
-                      tick={{ fill: '#6c6a64', fontSize: 10 }}
-                      axisLine={{ stroke: 'rgba(250,249,245,0.1)' }}
+                      stroke="#627181"
+                      tick={{ fill: '#627181', fontSize: 10 }}
+                      axisLine={{ stroke: 'rgba(214,228,243,0.1)' }}
                       tickLine={false}
                     />
                     <YAxis
-                      stroke="#6c6a64"
-                      tick={{ fill: '#6c6a64', fontSize: 10 }}
+                      stroke="#627181"
+                      tick={{ fill: '#627181', fontSize: 10 }}
                       axisLine={false}
                       tickLine={false}
                     />
                     <Tooltip
                       contentStyle={{
-                        backgroundColor: '#1f1e1b',
-                        border: '1px solid rgba(250,249,245,0.1)',
+                        backgroundColor: '#151e27',
+                        border: '1px solid rgba(214,228,243,0.1)',
                         borderRadius: '0.5rem',
                       }}
-                      labelStyle={{ color: '#a09d96', fontSize: 11 }}
-                      itemStyle={{ color: '#e8e4dc', fontSize: 11 }}
+                      labelStyle={{ color: '#8d9cac', fontSize: 11 }}
+                      itemStyle={{ color: '#d6dfe9', fontSize: 11 }}
                       labelFormatter={(label) => formatTime(label as string)}
                     />
-                    <Legend wrapperStyle={{ fontSize: 10, color: '#a09d96' }} />
+                    <Legend wrapperStyle={{ fontSize: 10, color: '#8d9cac' }} />
                     <Area
                       type="monotone"
                       dataKey="vramTotalGb"
@@ -221,38 +221,38 @@ export function ClusterMetricsDashboard({ data: externalData }: ClusterMetricsDa
             </div>
           </div>
 
-          <div className="rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1a1a18] p-4">
-            <h5 className="text-xs font-medium text-[#a09d96] mb-3">Queue Depth</h5>
+          <div className="rounded-xl border border-[rgba(214,228,243,0.07)] bg-[#101820] p-4">
+            <h5 className="text-xs font-medium text-[#8d9cac] mb-3">Queue Depth</h5>
             <div className="h-48">
               {isLoading && sortedData.length === 0 ? (
-                <div className="flex h-full items-center justify-center text-xs text-[#6c6a64]">Loading…</div>
+                <div className="flex h-full items-center justify-center text-xs text-[#627181]">Loading…</div>
               ) : (
                 <ResponsiveContainer width="100%" height="100%">
                   <LineChart data={sortedData} margin={{ top: 8, right: 16, bottom: 8, left: 0 }}>
-                    <CartesianGrid stroke="rgba(250,249,245,0.06)" vertical={false} />
+                    <CartesianGrid stroke="rgba(214,228,243,0.06)" vertical={false} />
                     <XAxis
                       dataKey="timestamp"
                       tickFormatter={formatTime}
-                      stroke="#6c6a64"
-                      tick={{ fill: '#6c6a64', fontSize: 10 }}
-                      axisLine={{ stroke: 'rgba(250,249,245,0.1)' }}
+                      stroke="#627181"
+                      tick={{ fill: '#627181', fontSize: 10 }}
+                      axisLine={{ stroke: 'rgba(214,228,243,0.1)' }}
                       tickLine={false}
                     />
                     <YAxis
                       allowDecimals={false}
-                      stroke="#6c6a64"
-                      tick={{ fill: '#6c6a64', fontSize: 10 }}
+                      stroke="#627181"
+                      tick={{ fill: '#627181', fontSize: 10 }}
                       axisLine={false}
                       tickLine={false}
                     />
                     <Tooltip
                       contentStyle={{
-                        backgroundColor: '#1f1e1b',
-                        border: '1px solid rgba(250,249,245,0.1)',
+                        backgroundColor: '#151e27',
+                        border: '1px solid rgba(214,228,243,0.1)',
                         borderRadius: '0.5rem',
                       }}
-                      labelStyle={{ color: '#a09d96', fontSize: 11 }}
-                      itemStyle={{ color: '#e8e4dc', fontSize: 11 }}
+                      labelStyle={{ color: '#8d9cac', fontSize: 11 }}
+                      itemStyle={{ color: '#d6dfe9', fontSize: 11 }}
                       labelFormatter={(label) => formatTime(label as string)}
                     />
                     <Line
@@ -270,20 +270,20 @@ export function ClusterMetricsDashboard({ data: externalData }: ClusterMetricsDa
             </div>
           </div>
 
-          <div className="rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1a1a18] p-4 flex flex-col justify-between">
+          <div className="rounded-xl border border-[rgba(214,228,243,0.07)] bg-[#101820] p-4 flex flex-col justify-between">
             <div>
-              <h5 className="text-xs font-medium text-[#a09d96]">Prefix-Cache Hit Rate</h5>
-              <p className="text-[10px] text-[#6c6a64] mt-0.5">Latest reported hit rate across cluster</p>
+              <h5 className="text-xs font-medium text-[#8d9cac]">Prefix-Cache Hit Rate</h5>
+              <p className="text-[10px] text-[#627181] mt-0.5">Latest reported hit rate across cluster</p>
             </div>
             <div className="flex items-baseline gap-1 mt-4">
-              <span className="text-4xl font-display tracking-display text-[#e8e4dc]">
+              <span className="text-4xl font-display tracking-display text-[#d6dfe9]">
                 {hitRate.toFixed(1)}
               </span>
-              <span className="text-sm text-[#a09d96]">%</span>
+              <span className="text-sm text-[#8d9cac]">%</span>
             </div>
-            <div className="mt-4 h-1.5 w-full rounded-full bg-[rgba(250,249,245,0.08)] overflow-hidden">
+            <div className="mt-4 h-1.5 w-full rounded-full bg-[rgba(214,228,243,0.08)] overflow-hidden">
               <div
-                className="h-full rounded-full bg-[#C15F3C] transition-all duration-500"
+                className="h-full rounded-full bg-[#f7a41d] transition-all duration-500"
                 style={{ width: `${Math.min(100, Math.max(0, hitRate))}%` }}
                 role="progressbar"
                 aria-valuenow={hitRate}

@@ -20,7 +20,7 @@ export function CodingPage() {
   const { models, loading: modelsLoading } = useCloudModels(openRouterApiKey, openAiApiKey, claudeApiKey, localModels);
 
   return (
-    <div className="flex flex-col h-full min-h-0 bg-[#0A0A0A]">
+    <div className="flex flex-col h-full min-h-0 bg-[#070b10]">
       {/* The agentic workspace (AgentTab) is the sole coding surface,
           Codex-style. The legacy IDE pane was removed — AgentTab owns
           projects, MCP, terminal, and sessions. */}

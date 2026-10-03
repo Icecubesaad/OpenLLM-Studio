@@ -240,7 +240,7 @@ export function AddWorkerModal({ isOpen, onClose, onAdded }: AddWorkerModalProps
       <button
         type="button"
         onClick={handleClose}
-        className="absolute right-4 top-4 rounded-md p-1 text-[#a09d96] transition-colors hover:bg-[rgba(250,249,245,0.05)] hover:text-[#faf9f5]"
+        className="absolute right-4 top-4 rounded-md p-1 text-[#8d9cac] transition-colors hover:bg-[rgba(214,228,243,0.05)] hover:text-[#eef3f8]"
         aria-label="Close"
       >
         <svg
@@ -258,26 +258,26 @@ export function AddWorkerModal({ isOpen, onClose, onAdded }: AddWorkerModalProps
       </button>
 
       <div>
-        <h3 className="text-lg font-medium text-[#faf9f5]">Add Worker</h3>
-        <p className="text-sm text-[#a09d96]">
+        <h3 className="text-lg font-medium text-[#eef3f8]">Add Worker</h3>
+        <p className="text-sm text-[#8d9cac]">
           Add a worker node to distribute inference across your cluster.
         </p>
       </div>
 
       {phase === 'waiting' && (
-        <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1a1a18] p-8 text-center">
-          <div className="h-8 w-8 animate-spin rounded-full border-2 border-[#C15F3C] border-t-transparent" />
-          <p className="text-sm font-medium text-[#faf9f5]">Waiting for worker to connect…</p>
-          <p className="text-xs text-[#a09d96]">
+        <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-[rgba(214,228,243,0.07)] bg-[#101820] p-8 text-center">
+          <div className="h-8 w-8 animate-spin rounded-full border-2 border-[#f7a41d] border-t-transparent" />
+          <p className="text-sm font-medium text-[#eef3f8]">Waiting for worker to connect…</p>
+          <p className="text-xs text-[#8d9cac]">
             Run the installer command on the worker node, then keep this window open.
           </p>
         </div>
       )}
 
       {phase === 'connected' && addedWorker && (
-        <div className="space-y-4 rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1a1a18] p-5">
+        <div className="space-y-4 rounded-xl border border-[rgba(214,228,243,0.07)] bg-[#101820] p-5">
           <div className="flex items-start gap-3">
-            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#2d3b2d] text-[#7fb37f]">
+            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#2d3b2d] text-[#5fd3b3]">
               <svg
                 className="h-4 w-4"
                 viewBox="0 0 24 24"
@@ -291,26 +291,26 @@ export function AddWorkerModal({ isOpen, onClose, onAdded }: AddWorkerModalProps
               </svg>
             </div>
             <div>
-              <p className="text-sm font-medium text-[#faf9f5]">Worker connected</p>
-              <p className="text-xs text-[#a09d96]">
+              <p className="text-sm font-medium text-[#eef3f8]">Worker connected</p>
+              <p className="text-xs text-[#8d9cac]">
                 {addedWorker.host}:{addedWorker.port} is now online.
               </p>
             </div>
           </div>
 
           <div className="space-y-2">
-            <label className="text-xs font-medium text-[#a09d96]">Auth token</label>
+            <label className="text-xs font-medium text-[#8d9cac]">Auth token</label>
             <div className="flex items-center gap-2">
               <input
                 type="password"
                 readOnly
                 value={authToken}
-                className="block w-full rounded-lg border border-[rgba(250,249,245,0.1)] bg-[#1f1e1b] px-3 py-2 text-xs text-[#faf9f5] focus:border-[#C15F3C] focus:outline-none"
+                className="block w-full rounded-lg border border-[rgba(214,228,243,0.1)] bg-[#151e27] px-3 py-2 text-xs text-[#eef3f8] focus:border-[#f7a41d] focus:outline-none"
               />
               <button
                 type="button"
                 onClick={() => handleCopy(authToken)}
-                className="shrink-0 rounded-lg bg-[#C15F3C] px-3 py-2 text-xs font-medium text-white transition-colors hover:bg-[#a94e2e]"
+                className="shrink-0 rounded-lg bg-[#f7a41d] px-3 py-2 text-xs font-medium text-[#1b1203] transition-colors hover:bg-[#e0920f]"
               >
                 {copyStatus === 'copied' ? 'Copied' : 'Copy'}
               </button>
@@ -321,18 +321,18 @@ export function AddWorkerModal({ isOpen, onClose, onAdded }: AddWorkerModalProps
 
       {(phase === 'idle' || phase === 'waiting') && (
         <>
-          <div className="flex items-center gap-2 border-b border-[rgba(250,249,245,0.07)] pb-2">
+          <div className="flex items-center gap-2 border-b border-[rgba(214,228,243,0.07)] pb-2">
             <button
               type="button"
               onClick={() => setActiveTab('discover')}
-              className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${activeTab === 'discover' ? 'bg-[#C15F3C] text-white' : 'text-[#a09d96] hover:bg-[rgba(250,249,245,0.05)] hover:text-[#faf9f5]'}`}
+              className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${activeTab === 'discover' ? 'bg-[#f7a41d] text-[#1b1203]' : 'text-[#8d9cac] hover:bg-[rgba(214,228,243,0.05)] hover:text-[#1b1203]'}`}
             >
               Discover
             </button>
             <button
               type="button"
               onClick={() => setActiveTab('manual')}
-              className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${activeTab === 'manual' ? 'bg-[#C15F3C] text-white' : 'text-[#a09d96] hover:bg-[rgba(250,249,245,0.05)] hover:text-[#faf9f5]'}`}
+              className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${activeTab === 'manual' ? 'bg-[#f7a41d] text-[#1b1203]' : 'text-[#8d9cac] hover:bg-[rgba(214,228,243,0.05)] hover:text-[#1b1203]'}`}
             >
               Manual
             </button>
@@ -341,7 +341,7 @@ export function AddWorkerModal({ isOpen, onClose, onAdded }: AddWorkerModalProps
           {activeTab === 'discover' && (
             <div className="space-y-3">
               <div className="flex items-center justify-between">
-                <p className="text-xs text-[#a09d96]">
+                <p className="text-xs text-[#8d9cac]">
                   {isDiscovering
                     ? 'Scanning LAN for worker nodes…'
                     : `${discovered.length} node${discovered.length !== 1 ? 's' : ''} found`}
@@ -350,23 +350,23 @@ export function AddWorkerModal({ isOpen, onClose, onAdded }: AddWorkerModalProps
                   type="button"
                   onClick={() => void runDiscovery()}
                   disabled={isDiscovering}
-                  className="rounded-lg border border-[rgba(250,249,245,0.1)] px-2.5 py-1 text-xs font-medium text-[#a09d96] transition-colors hover:bg-[rgba(250,249,245,0.05)] hover:text-[#faf9f5] disabled:cursor-not-allowed disabled:opacity-40"
+                  className="rounded-lg border border-[rgba(214,228,243,0.1)] px-2.5 py-1 text-xs font-medium text-[#8d9cac] transition-colors hover:bg-[rgba(214,228,243,0.05)] hover:text-[#eef3f8] disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   Refresh
                 </button>
               </div>
 
               {isDiscovering && discovered.length === 0 && (
-                <div className="flex items-center justify-center gap-2 rounded-xl border border-dashed border-[rgba(250,249,245,0.1)] bg-[#1a1a18] py-10">
-                  <div className="h-4 w-4 animate-spin rounded-full border-2 border-[#C15F3C] border-t-transparent" />
-                  <span className="text-xs text-[#a09d96]">Discovering workers…</span>
+                <div className="flex items-center justify-center gap-2 rounded-xl border border-dashed border-[rgba(214,228,243,0.1)] bg-[#101820] py-10">
+                  <div className="h-4 w-4 animate-spin rounded-full border-2 border-[#f7a41d] border-t-transparent" />
+                  <span className="text-xs text-[#8d9cac]">Discovering workers…</span>
                 </div>
               )}
 
               {!isDiscovering && discovered.length === 0 && (
-                <div className="rounded-xl border border-dashed border-[rgba(250,249,245,0.1)] bg-[#1a1a18] py-10 text-center">
-                  <p className="text-sm text-[#e8e4dc]">No workers found</p>
-                  <p className="mt-1 text-xs text-[#6c6a64]">
+                <div className="rounded-xl border border-dashed border-[rgba(214,228,243,0.1)] bg-[#101820] py-10 text-center">
+                  <p className="text-sm text-[#d6dfe9]">No workers found</p>
+                  <p className="mt-1 text-xs text-[#627181]">
                     Make sure worker nodes are running on your local network.
                   </p>
                 </div>
@@ -377,13 +377,13 @@ export function AddWorkerModal({ isOpen, onClose, onAdded }: AddWorkerModalProps
                   {discovered.map((worker) => (
                     <div
                       key={worker.id}
-                      className="flex items-center justify-between rounded-lg border border-[rgba(250,249,245,0.07)] bg-[#1a1a18] p-3"
+                      className="flex items-center justify-between rounded-lg border border-[rgba(214,228,243,0.07)] bg-[#101820] p-3"
                     >
                       <div className="min-w-0">
-                        <p className="truncate text-sm font-medium text-[#faf9f5]">
+                        <p className="truncate text-sm font-medium text-[#eef3f8]">
                           {worker.host}:{worker.port}
                         </p>
-                        <p className="text-xs text-[#6c6a64]">
+                        <p className="text-xs text-[#627181]">
                           {worker.os} · {worker.gpuBackend}
                         </p>
                       </div>
@@ -391,7 +391,7 @@ export function AddWorkerModal({ isOpen, onClose, onAdded }: AddWorkerModalProps
                         type="button"
                         onClick={() => void handleAddDiscovered(worker)}
                         disabled={phase !== 'idle'}
-                        className="ml-3 shrink-0 rounded-lg bg-[#C15F3C] px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#a94e2e] disabled:cursor-not-allowed disabled:opacity-60"
+                        className="ml-3 shrink-0 rounded-lg bg-[#f7a41d] px-3 py-1.5 text-xs font-medium text-[#1b1203] transition-colors hover:bg-[#e0920f] disabled:cursor-not-allowed disabled:opacity-60"
                       >
                         Add
                       </button>
@@ -406,7 +406,7 @@ export function AddWorkerModal({ isOpen, onClose, onAdded }: AddWorkerModalProps
             <form onSubmit={handleManualSubmit} className="space-y-3">
               <div className="grid grid-cols-3 gap-3">
                 <div className="col-span-2 space-y-1.5">
-                  <label htmlFor="worker-host" className="text-xs font-medium text-[#a09d96]">
+                  <label htmlFor="worker-host" className="text-xs font-medium text-[#8d9cac]">
                     Host
                   </label>
                   <input
@@ -417,11 +417,11 @@ export function AddWorkerModal({ isOpen, onClose, onAdded }: AddWorkerModalProps
                     onChange={(e) => setManualHost(e.target.value)}
                     placeholder="192.168.1.42"
                     disabled={isSubmitting}
-                    className="block w-full rounded-lg border border-[rgba(250,249,245,0.1)] bg-[#1f1e1b] px-3 py-2 text-sm text-[#faf9f5] placeholder-[#6c6a64] focus:border-[#C15F3C] focus:outline-none disabled:opacity-60"
+                    className="block w-full rounded-lg border border-[rgba(214,228,243,0.1)] bg-[#151e27] px-3 py-2 text-sm text-[#eef3f8] placeholder-[#627181] focus:border-[#f7a41d] focus:outline-none disabled:opacity-60"
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <label htmlFor="worker-port" className="text-xs font-medium text-[#a09d96]">
+                  <label htmlFor="worker-port" className="text-xs font-medium text-[#8d9cac]">
                     Port
                   </label>
                   <input
@@ -432,14 +432,14 @@ export function AddWorkerModal({ isOpen, onClose, onAdded }: AddWorkerModalProps
                     value={manualPort}
                     onChange={(e) => setManualPort(e.target.value)}
                     disabled={isSubmitting}
-                    className="block w-full rounded-lg border border-[rgba(250,249,245,0.1)] bg-[#1f1e1b] px-3 py-2 text-sm text-[#faf9f5] placeholder-[#6c6a64] focus:border-[#C15F3C] focus:outline-none disabled:opacity-60"
+                    className="block w-full rounded-lg border border-[rgba(214,228,243,0.1)] bg-[#151e27] px-3 py-2 text-sm text-[#eef3f8] placeholder-[#627181] focus:border-[#f7a41d] focus:outline-none disabled:opacity-60"
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1.5">
-                  <label htmlFor="worker-os" className="text-xs font-medium text-[#a09d96]">
+                  <label htmlFor="worker-os" className="text-xs font-medium text-[#8d9cac]">
                     OS
                   </label>
                   <select
@@ -447,7 +447,7 @@ export function AddWorkerModal({ isOpen, onClose, onAdded }: AddWorkerModalProps
                     value={manualOs}
                     onChange={(e) => setManualOs(e.target.value)}
                     disabled={isSubmitting}
-                    className="block w-full rounded-lg border border-[rgba(250,249,245,0.1)] bg-[#1f1e1b] px-3 py-2 text-sm text-[#faf9f5] focus:border-[#C15F3C] focus:outline-none disabled:opacity-60"
+                    className="block w-full rounded-lg border border-[rgba(214,228,243,0.1)] bg-[#151e27] px-3 py-2 text-sm text-[#eef3f8] focus:border-[#f7a41d] focus:outline-none disabled:opacity-60"
                   >
                     {osOptions.map((os) => (
                       <option key={os} value={os}>
@@ -457,7 +457,7 @@ export function AddWorkerModal({ isOpen, onClose, onAdded }: AddWorkerModalProps
                   </select>
                 </div>
                 <div className="space-y-1.5">
-                  <label htmlFor="worker-gpu" className="text-xs font-medium text-[#a09d96]">
+                  <label htmlFor="worker-gpu" className="text-xs font-medium text-[#8d9cac]">
                     GPU Backend
                   </label>
                   <select
@@ -465,7 +465,7 @@ export function AddWorkerModal({ isOpen, onClose, onAdded }: AddWorkerModalProps
                     value={manualGpu}
                     onChange={(e) => setManualGpu(e.target.value as ClusterGpuBackend)}
                     disabled={isSubmitting}
-                    className="block w-full rounded-lg border border-[rgba(250,249,245,0.1)] bg-[#1f1e1b] px-3 py-2 text-sm text-[#faf9f5] focus:border-[#C15F3C] focus:outline-none disabled:opacity-60"
+                    className="block w-full rounded-lg border border-[rgba(214,228,243,0.1)] bg-[#151e27] px-3 py-2 text-sm text-[#eef3f8] focus:border-[#f7a41d] focus:outline-none disabled:opacity-60"
                   >
                     {gpuOptions.map((gpu) => (
                       <option key={gpu.value} value={gpu.value}>
@@ -483,7 +483,7 @@ export function AddWorkerModal({ isOpen, onClose, onAdded }: AddWorkerModalProps
               <button
                 type="submit"
                 disabled={isSubmitting}
-                className="w-full rounded-lg bg-[#C15F3C] px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-[#a94e2e] disabled:cursor-not-allowed disabled:opacity-60"
+                className="w-full rounded-lg bg-[#f7a41d] px-3 py-2 text-sm font-medium text-[#1b1203] transition-colors hover:bg-[#e0920f] disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {isSubmitting ? 'Adding…' : 'Add Worker'}
               </button>
@@ -493,21 +493,21 @@ export function AddWorkerModal({ isOpen, onClose, onAdded }: AddWorkerModalProps
       )}
 
       {(phase === 'waiting' || phase === 'connected') && (
-        <div className="space-y-2 rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1a1a18] p-4">
+        <div className="space-y-2 rounded-xl border border-[rgba(214,228,243,0.07)] bg-[#101820] p-4">
           <div className="flex items-center justify-between">
-            <label className="text-xs font-medium text-[#a09d96]">Installer command</label>
+            <label className="text-xs font-medium text-[#8d9cac]">Installer command</label>
             <button
               type="button"
               onClick={() => void handleCopy(installerCommand)}
-              className="text-xs font-medium text-[#C15F3C] transition-colors hover:text-[#a94e2e]"
+              className="text-xs font-medium text-[#f7a41d] transition-colors hover:text-[#e0920f]"
             >
               {copyStatus === 'copied' ? 'Copied' : 'Copy'}
             </button>
           </div>
-          <code className="block whitespace-pre-wrap rounded-lg bg-[#1f1e1b] p-3 text-xs text-[#e8e4dc]">
+          <code className="block whitespace-pre-wrap rounded-lg bg-[#151e27] p-3 text-xs text-[#d6dfe9]">
             {installerCommand}
           </code>
-          <p className="text-xs text-[#6c6a64]">
+          <p className="text-xs text-[#627181]">
             Run this command on the worker node to install and register it with this host.
           </p>
         </div>
@@ -518,7 +518,7 @@ export function AddWorkerModal({ isOpen, onClose, onAdded }: AddWorkerModalProps
           <button
             type="button"
             onClick={handleClose}
-            className="rounded-lg border border-[rgba(250,249,245,0.1)] px-3 py-1.5 text-xs font-medium text-[#a09d96] transition-colors hover:bg-[rgba(250,249,245,0.05)] hover:text-[#faf9f5]"
+            className="rounded-lg border border-[rgba(214,228,243,0.1)] px-3 py-1.5 text-xs font-medium text-[#8d9cac] transition-colors hover:bg-[rgba(214,228,243,0.05)] hover:text-[#eef3f8]"
           >
             Cancel
           </button>
@@ -529,7 +529,7 @@ export function AddWorkerModal({ isOpen, onClose, onAdded }: AddWorkerModalProps
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-      <div className="relative w-full max-w-lg rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1f1e1b] p-6 shadow-xl">
+      <div className="relative w-full max-w-lg rounded-xl border border-[rgba(214,228,243,0.07)] bg-[#151e27] p-6 shadow-xl">
         {modalContent}
       </div>
     </div>

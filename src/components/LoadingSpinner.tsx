@@ -12,7 +12,7 @@ export function LoadingSpinner({ size = 'md', color = 'coral' }: LoadingSpinnerP
 
   const colorClasses = {
     coral: 'border-[#d4d0c6] border-t-[#DE7356]',
-    dark: 'border-[#d4d0c6] border-t-[#1a1a1a]',
+    dark: 'border-[#d4d0c6] border-t-[#101820]',
     gray: 'border-[#d4d0c6] border-t-[#6a6a6a]',
   };
 

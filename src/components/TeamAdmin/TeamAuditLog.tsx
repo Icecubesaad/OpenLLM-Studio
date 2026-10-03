@@ -225,9 +225,9 @@ export function TeamAuditLog() {
   if (!isTeamOrAbove) {
     return (
       <div className="flex flex-col items-center justify-center py-16 text-center">
-        <div className="w-16 h-16 mb-4 rounded-2xl bg-[#252320] border border-[rgba(250,249,245,0.07)] flex items-center justify-center">
+        <div className="w-16 h-16 mb-4 rounded-2xl bg-[#1c2733] border border-[rgba(214,228,243,0.07)] flex items-center justify-center">
           <svg
-            className="w-8 h-8 text-[#6c6a64]"
+            className="w-8 h-8 text-[#627181]"
             fill="none"
             stroke="currentColor"
             viewBox="0 0 24 24"
@@ -240,16 +240,16 @@ export function TeamAuditLog() {
             />
           </svg>
         </div>
-        <h2 className="font-display text-xl tracking-display text-[#e8e4dc] mb-2">
+        <h2 className="font-display text-xl tracking-display text-[#d6dfe9] mb-2">
           Audit Log
         </h2>
-        <p className="text-sm text-[#6c6a64] max-w-md mb-6">
+        <p className="text-sm text-[#627181] max-w-md mb-6">
           Audit logging is available on{' '}
-          <span className="text-[#C15F3C] font-medium">Team</span> and{' '}
-          <span className="text-[#C15F3C] font-medium">Enterprise</span> plans.
+          <span className="text-[#f7a41d] font-medium">Team</span> and{' '}
+          <span className="text-[#f7a41d] font-medium">Enterprise</span> plans.
           Upgrade to track immutable records of every agent action across your team.
         </p>
-        <button className="px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors">
+        <button className="px-4 py-2.5 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-xs font-medium transition-colors">
           Upgrade to Team
         </button>
       </div>
@@ -259,21 +259,21 @@ export function TeamAuditLog() {
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="font-display text-2xl tracking-display text-[#e8e4dc]">Audit Log</h2>
-        <p className="text-sm text-[#a09d96] mt-1">
+        <h2 className="font-display text-2xl tracking-display text-[#d6dfe9]">Audit Log</h2>
+        <p className="text-sm text-[#8d9cac] mt-1">
           Immutable record of all agent actions across the team.
         </p>
       </div>
 
-      <div className="flex flex-wrap gap-3 p-4 bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)]">
+      <div className="flex flex-wrap gap-3 p-4 bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)]">
         <div className="flex-1 min-w-[12rem]">
-          <label className="block text-[10px] uppercase tracking-wider text-[#6c6a64] mb-1.5">
+          <label className="block text-[10px] uppercase tracking-wider text-[#627181] mb-1.5">
             Event Type
           </label>
           <select
             value={filters.event_type}
             onChange={(e) => handleFilterChange('event_type', e.target.value)}
-            className="w-full px-3 py-2 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-lg text-sm text-[#e8e4dc] focus:outline-none focus:border-[#C15F3C] transition-colors appearance-none cursor-pointer"
+            className="w-full px-3 py-2 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-lg text-sm text-[#d6dfe9] focus:outline-none focus:border-[#f7a41d] transition-colors appearance-none cursor-pointer"
           >
             <option value="">All Types</option>
             {eventTypes.map((t) => (
@@ -285,13 +285,13 @@ export function TeamAuditLog() {
         </div>
 
         <div className="flex-1 min-w-[12rem]">
-          <label className="block text-[10px] uppercase tracking-wider text-[#6c6a64] mb-1.5">
+          <label className="block text-[10px] uppercase tracking-wider text-[#627181] mb-1.5">
             Severity
           </label>
           <select
             value={filters.severity}
             onChange={(e) => handleFilterChange('severity', e.target.value)}
-            className="w-full px-3 py-2 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-lg text-sm text-[#e8e4dc] focus:outline-none focus:border-[#C15F3C] transition-colors appearance-none cursor-pointer"
+            className="w-full px-3 py-2 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-lg text-sm text-[#d6dfe9] focus:outline-none focus:border-[#f7a41d] transition-colors appearance-none cursor-pointer"
           >
             <option value="">All Severities</option>
             <option value="info">Info</option>
@@ -301,7 +301,7 @@ export function TeamAuditLog() {
         </div>
 
         <div className="flex-1 min-w-[12rem]">
-          <label className="block text-[10px] uppercase tracking-wider text-[#6c6a64] mb-1.5">
+          <label className="block text-[10px] uppercase tracking-wider text-[#627181] mb-1.5">
             User ID
           </label>
           <input
@@ -309,12 +309,12 @@ export function TeamAuditLog() {
             value={filters.user_id}
             onChange={(e) => handleFilterChange('user_id', e.target.value)}
             placeholder="Filter by user..."
-            className="w-full px-3 py-2 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-lg text-sm text-[#e8e4dc] placeholder-[#6c6a64] focus:outline-none focus:border-[#C15F3C] transition-colors"
+            className="w-full px-3 py-2 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-lg text-sm text-[#d6dfe9] placeholder-[#627181] focus:outline-none focus:border-[#f7a41d] transition-colors"
           />
         </div>
 
         <div className="flex-1 min-w-[12rem]">
-          <label className="block text-[10px] uppercase tracking-wider text-[#6c6a64] mb-1.5">
+          <label className="block text-[10px] uppercase tracking-wider text-[#627181] mb-1.5">
             Session ID
           </label>
           <input
@@ -322,31 +322,31 @@ export function TeamAuditLog() {
             value={filters.session_id}
             onChange={(e) => handleFilterChange('session_id', e.target.value)}
             placeholder="Filter by session..."
-            className="w-full px-3 py-2 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-lg text-sm text-[#e8e4dc] placeholder-[#6c6a64] focus:outline-none focus:border-[#C15F3C] transition-colors"
+            className="w-full px-3 py-2 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-lg text-sm text-[#d6dfe9] placeholder-[#627181] focus:outline-none focus:border-[#f7a41d] transition-colors"
           />
         </div>
 
         <div className="flex-1 min-w-[12rem]">
-          <label className="block text-[10px] uppercase tracking-wider text-[#6c6a64] mb-1.5">
+          <label className="block text-[10px] uppercase tracking-wider text-[#627181] mb-1.5">
             From
           </label>
           <input
             type="datetime-local"
             value={filters.from_timestamp}
             onChange={(e) => handleFilterChange('from_timestamp', e.target.value)}
-            className="w-full px-3 py-2 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-lg text-sm text-[#e8e4dc] placeholder-[#6c6a64] focus:outline-none focus:border-[#C15F3C] transition-colors"
+            className="w-full px-3 py-2 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-lg text-sm text-[#d6dfe9] placeholder-[#627181] focus:outline-none focus:border-[#f7a41d] transition-colors"
           />
         </div>
 
         <div className="flex-1 min-w-[12rem]">
-          <label className="block text-[10px] uppercase tracking-wider text-[#6c6a64] mb-1.5">
+          <label className="block text-[10px] uppercase tracking-wider text-[#627181] mb-1.5">
             To
           </label>
           <input
             type="datetime-local"
             value={filters.to_timestamp}
             onChange={(e) => handleFilterChange('to_timestamp', e.target.value)}
-            className="w-full px-3 py-2 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-lg text-sm text-[#e8e4dc] placeholder-[#6c6a64] focus:outline-none focus:border-[#C15F3C] transition-colors"
+            className="w-full px-3 py-2 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-lg text-sm text-[#d6dfe9] placeholder-[#627181] focus:outline-none focus:border-[#f7a41d] transition-colors"
           />
         </div>
 
@@ -354,7 +354,7 @@ export function TeamAuditLog() {
           <button
             onClick={() => handleExport('json')}
             disabled={exportLoading !== null}
-            className="px-4 py-2.5 bg-[#252320] hover:bg-[#2A2A30] disabled:opacity-50 border border-[rgba(250,249,245,0.07)] text-[#e8e4dc] rounded-lg text-xs font-medium transition-colors flex items-center gap-2"
+            className="px-4 py-2.5 bg-[#1c2733] hover:bg-[#263242] disabled:opacity-50 border border-[rgba(214,228,243,0.07)] text-[#d6dfe9] rounded-lg text-xs font-medium transition-colors flex items-center gap-2"
           >
             <svg
               className="w-3.5 h-3.5"
@@ -374,7 +374,7 @@ export function TeamAuditLog() {
           <button
             onClick={() => handleExport('csv')}
             disabled={exportLoading !== null}
-            className="px-4 py-2.5 bg-[#252320] hover:bg-[#2A2A30] disabled:opacity-50 border border-[rgba(250,249,245,0.07)] text-[#e8e4dc] rounded-lg text-xs font-medium transition-colors flex items-center gap-2"
+            className="px-4 py-2.5 bg-[#1c2733] hover:bg-[#263242] disabled:opacity-50 border border-[rgba(214,228,243,0.07)] text-[#d6dfe9] rounded-lg text-xs font-medium transition-colors flex items-center gap-2"
           >
             <svg
               className="w-3.5 h-3.5"
@@ -394,7 +394,7 @@ export function TeamAuditLog() {
           <button
             onClick={fetchEvents}
             disabled={loading}
-            className="px-4 py-2.5 bg-[#252320] hover:bg-[#2A2A30] disabled:opacity-50 border border-[rgba(250,249,245,0.07)] text-[#e8e4dc] rounded-lg text-xs font-medium transition-colors flex items-center gap-2"
+            className="px-4 py-2.5 bg-[#1c2733] hover:bg-[#263242] disabled:opacity-50 border border-[rgba(214,228,243,0.07)] text-[#d6dfe9] rounded-lg text-xs font-medium transition-colors flex items-center gap-2"
           >
             <svg
               className="w-3.5 h-3.5"
@@ -420,44 +420,44 @@ export function TeamAuditLog() {
         </div>
       )}
 
-      <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] overflow-hidden">
+      <div className="bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)] overflow-hidden">
         {loading ? (
           <div className="p-8 text-center">
-            <p className="text-sm text-[#6c6a64]">Loading audit events...</p>
+            <p className="text-sm text-[#627181]">Loading audit events...</p>
           </div>
         ) : events.length === 0 ? (
           <div className="p-8 text-center">
-            <p className="text-sm text-[#6c6a64]">No audit events found.</p>
+            <p className="text-sm text-[#627181]">No audit events found.</p>
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-[rgba(250,249,245,0.07)]">
-                  <th className="px-4 py-3 text-[11px] font-medium text-[#6c6a64] uppercase tracking-wider">
+                <tr className="border-b border-[rgba(214,228,243,0.07)]">
+                  <th className="px-4 py-3 text-[11px] font-medium text-[#627181] uppercase tracking-wider">
                     Timestamp
                   </th>
-                  <th className="px-4 py-3 text-[11px] font-medium text-[#6c6a64] uppercase tracking-wider">
+                  <th className="px-4 py-3 text-[11px] font-medium text-[#627181] uppercase tracking-wider">
                     Severity
                   </th>
-                  <th className="px-4 py-3 text-[11px] font-medium text-[#6c6a64] uppercase tracking-wider">
+                  <th className="px-4 py-3 text-[11px] font-medium text-[#627181] uppercase tracking-wider">
                     Event Type
                   </th>
-                  <th className="px-4 py-3 text-[11px] font-medium text-[#6c6a64] uppercase tracking-wider">
+                  <th className="px-4 py-3 text-[11px] font-medium text-[#627181] uppercase tracking-wider">
                     User
                   </th>
-                  <th className="px-4 py-3 text-[11px] font-medium text-[#6c6a64] uppercase tracking-wider">
+                  <th className="px-4 py-3 text-[11px] font-medium text-[#627181] uppercase tracking-wider">
                     Session
                   </th>
-                  <th className="px-4 py-3 text-[11px] font-medium text-[#6c6a64] uppercase tracking-wider">
+                  <th className="px-4 py-3 text-[11px] font-medium text-[#627181] uppercase tracking-wider">
                     Details
                   </th>
-                  <th className="px-4 py-3 text-[11px] font-medium text-[#6c6a64] uppercase tracking-wider">
+                  <th className="px-4 py-3 text-[11px] font-medium text-[#627181] uppercase tracking-wider">
                     Integrity
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[rgba(250,249,245,0.05)]">
+              <tbody className="divide-y divide-[rgba(214,228,243,0.05)]">
                 {events.map((event) => {
                   const severityColor = SEVERITY_COLORS[event.severity] ?? SEVERITY_COLORS.info;
                   const typeColor = TYPE_COLORS[event.event_type] ?? 'bg-gray-800/30 text-gray-400 border-gray-700/30';
@@ -468,9 +468,9 @@ export function TeamAuditLog() {
                   return (
                     <tr
                       key={event.id}
-                      className="hover:bg-[rgba(250,249,245,0.03)] transition-colors"
+                      className="hover:bg-[rgba(214,228,243,0.03)] transition-colors"
                     >
-                      <td className="px-4 py-3 text-[11px] text-[#a09d96] font-mono whitespace-nowrap">
+                      <td className="px-4 py-3 text-[11px] text-[#8d9cac] font-mono whitespace-nowrap">
                         {formatTimestamp(event.timestamp)}
                       </td>
                       <td className="px-4 py-3">
@@ -487,14 +487,14 @@ export function TeamAuditLog() {
                           {label}
                         </span>
                       </td>
-                      <td className="px-4 py-3 text-[11px] text-[#a09d96]">
+                      <td className="px-4 py-3 text-[11px] text-[#8d9cac]">
                         {event.user_id ?? '—'}
                       </td>
-                      <td className="px-4 py-3 text-[11px] text-[#6c6a64] font-mono max-w-[12rem] truncate">
+                      <td className="px-4 py-3 text-[11px] text-[#627181] font-mono max-w-[12rem] truncate">
                         {event.session_id ?? '—'}
                       </td>
                       <td className="px-4 py-3">
-                        <pre className="text-[11px] text-[#a09d96] font-mono whitespace-pre-wrap break-words max-w-md">
+                        <pre className="text-[11px] text-[#8d9cac] font-mono whitespace-pre-wrap break-words max-w-md">
                           {details}
                         </pre>
                       </td>
@@ -503,7 +503,7 @@ export function TeamAuditLog() {
                           <button
                             onClick={() => handleVerify(event)}
                             title={event.integrity_hash}
-                            className="inline-flex items-center gap-1.5 text-[11px] text-[#a09d96] hover:text-[#e8e4dc] transition-colors"
+                            className="inline-flex items-center gap-1.5 text-[11px] text-[#8d9cac] hover:text-[#d6dfe9] transition-colors"
                           >
                             {verifyState === true ? (
                               <>
@@ -542,7 +542,7 @@ export function TeamAuditLog() {
                             ) : (
                               <>
                                 <svg
-                                  className="w-4 h-4 text-[#6c6a64]"
+                                  className="w-4 h-4 text-[#627181]"
                                   fill="none"
                                   stroke="currentColor"
                                   viewBox="0 0 24 24"
@@ -559,7 +559,7 @@ export function TeamAuditLog() {
                             )}
                           </button>
                         ) : (
-                          <span className="text-[11px] text-[#6c6a64]">—</span>
+                          <span className="text-[11px] text-[#627181]">—</span>
                         )}
                       </td>
                     </tr>
@@ -572,7 +572,7 @@ export function TeamAuditLog() {
       </div>
 
       <div className="flex items-center justify-between">
-        <div className="text-[11px] text-[#6c6a64]">
+        <div className="text-[11px] text-[#627181]">
           <p>This log is immutable and append-only.</p>
           <p className="mt-1">
             Exports include a per-event integrity hash and an export-level integrity hash for compliance verification.
@@ -582,17 +582,17 @@ export function TeamAuditLog() {
           <button
             onClick={() => setPagination((p) => ({ ...p, offset: Math.max(0, p.offset - p.limit) }))}
             disabled={pagination.offset === 0 || loading}
-            className="px-3 py-1.5 bg-[#252320] hover:bg-[#2A2A30] disabled:opacity-50 border border-[rgba(250,249,245,0.07)] text-[#e8e4dc] rounded-lg text-[11px] font-medium transition-colors"
+            className="px-3 py-1.5 bg-[#1c2733] hover:bg-[#263242] disabled:opacity-50 border border-[rgba(214,228,243,0.07)] text-[#d6dfe9] rounded-lg text-[11px] font-medium transition-colors"
           >
             Previous
           </button>
-          <span className="text-[11px] text-[#6c6a64]">
+          <span className="text-[11px] text-[#627181]">
             Offset {pagination.offset}
           </span>
           <button
             onClick={() => setPagination((p) => ({ ...p, offset: p.offset + p.limit }))}
             disabled={events.length < pagination.limit || loading}
-            className="px-3 py-1.5 bg-[#252320] hover:bg-[#2A2A30] disabled:opacity-50 border border-[rgba(250,249,245,0.07)] text-[#e8e4dc] rounded-lg text-[11px] font-medium transition-colors"
+            className="px-3 py-1.5 bg-[#1c2733] hover:bg-[#263242] disabled:opacity-50 border border-[rgba(214,228,243,0.07)] text-[#d6dfe9] rounded-lg text-[11px] font-medium transition-colors"
           >
             Next
           </button>

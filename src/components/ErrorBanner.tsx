@@ -12,7 +12,7 @@ export function ErrorBanner({ message, onDismiss, onRetry }: ErrorBannerProps) {
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
         </svg>
       </div>
-      <p className="text-sm text-[#e8e4dc] flex-1">{message}</p>
+      <p className="text-sm text-[#d6dfe9] flex-1">{message}</p>
       {onRetry && (
         <button
           onClick={onRetry}

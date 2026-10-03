@@ -218,16 +218,16 @@ export function TeamHostControl({
   return (
     <>
       <div>
-        <h2 className="font-display text-2xl tracking-display text-[#e8e4dc]">Host &amp; Enforcement</h2>
-        <p className="text-sm text-[#a09d96] mt-1">Team coordination server and policy enforcement across all seats.</p>
+        <h2 className="font-display text-2xl tracking-display text-[#d6dfe9]">Host &amp; Enforcement</h2>
+        <p className="text-sm text-[#8d9cac] mt-1">Team coordination server and policy enforcement across all seats.</p>
       </div>
 
       {/* Host Server */}
-      <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-6 space-y-4">
+      <div className="bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)] p-6 space-y-4">
         <div className="flex items-center justify-between">
           <div>
-            <h3 className="text-base font-medium text-[#faf9f5]">Team Host Server</h3>
-            <p className="text-xs text-[#6c6a64] mt-1">A lightweight LAN server for sharing models and sessions with the team.</p>
+            <h3 className="text-base font-medium text-[#eef3f8]">Team Host Server</h3>
+            <p className="text-xs text-[#627181] mt-1">A lightweight LAN server for sharing models and sessions with the team.</p>
           </div>
           <div className="flex items-center gap-3">
             {teamHostStatus.running ? (
@@ -239,7 +239,7 @@ export function TeamHostControl({
                   className="px-4 py-2.5 bg-red-900/20 hover:bg-red-900/30 text-red-400 border border-red-800/30 rounded-lg text-xs font-medium transition-colors disabled:opacity-50">{stopping ? 'Stopping...' : 'Stop'}</button>
               </>
             ) : (
-              <><span className="inline-flex items-center gap-1.5 text-xs text-[#6c6a64]"><span className="w-2 h-2 rounded-full bg-gray-500" />Stopped</span></>
+              <><span className="inline-flex items-center gap-1.5 text-xs text-[#627181]"><span className="w-2 h-2 rounded-full bg-gray-500" />Stopped</span></>
             )}
           </div>
         </div>
@@ -247,22 +247,22 @@ export function TeamHostControl({
         {!teamHostStatus.running && (
           <div className="flex items-end gap-3">
             <div>
-              <label className="text-xs font-medium text-[#a09d96] block mb-2">Port</label>
+              <label className="text-xs font-medium text-[#8d9cac] block mb-2">Port</label>
               <input type="number" value={port} onChange={e => setPort(parseInt(e.target.value) || 9876)} min={1024} max={65535}
-                className="w-24 px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] focus:outline-none focus:border-[#C15F3C] transition-colors font-mono" />
+                className="w-24 px-4 py-3 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-xl text-sm text-[#d6dfe9] focus:outline-none focus:border-[#f7a41d] transition-colors font-mono" />
             </div>
             <button onClick={handleStart} disabled={starting}
-              className="px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors disabled:opacity-50">{starting ? 'Starting...' : 'Start Server'}</button>
+              className="px-4 py-2.5 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-xs font-medium transition-colors disabled:opacity-50">{starting ? 'Starting...' : 'Start Server'}</button>
           </div>
         )}
 
         {/* Auto-start toggle */}
         <label className="flex items-center gap-3 cursor-pointer">
           <input type="checkbox" checked={autoStart} onChange={handleToggleAutoStart}
-            className="w-4 h-4 rounded border-gray-600 bg-[#1a1a18] text-[#C15F3C] focus:ring-[#C15F3C]" />
+            className="w-4 h-4 rounded border-gray-600 bg-[#101820] text-[#f7a41d] focus:ring-[#f7a41d]" />
           <div>
-            <span className="text-xs text-[#e8e4dc]">Auto-start on app launch</span>
-            <p className="text-[10px] text-[#6c6a64]">The team host will start automatically when you open OpenLLM Studio.</p>
+            <span className="text-xs text-[#d6dfe9]">Auto-start on app launch</span>
+            <p className="text-[10px] text-[#627181]">The team host will start automatically when you open OpenLLM Studio.</p>
           </div>
         </label>
 
@@ -270,16 +270,16 @@ export function TeamHostControl({
 
         {teamHostStatus.running && (
           <div className="space-y-3">
-            <div className="bg-[#252320] rounded-xl border border-[rgba(250,249,245,0.07)] p-4 space-y-2">
+            <div className="bg-[#1c2733] rounded-xl border border-[rgba(214,228,243,0.07)] p-4 space-y-2">
               <div>
-                <p className="text-[11px] text-[#6c6a64]">Connection Address</p>
-                <p className="text-sm font-mono text-[#e8e4dc] select-all">http://{window.location.hostname ?? 'localhost'}:{teamHostStatus.port}</p>
+                <p className="text-[11px] text-[#627181]">Connection Address</p>
+                <p className="text-sm font-mono text-[#d6dfe9] select-all">http://{window.location.hostname ?? 'localhost'}:{teamHostStatus.port}</p>
               </div>
               {token && (
                 <div>
-                  <p className="text-[11px] text-[#6c6a64]">Auth Token</p>
+                  <p className="text-[11px] text-[#627181]">Auth Token</p>
                   <p className="text-sm font-mono text-amber-400 select-all break-all">{token}</p>
-                  <p className="text-[10px] text-[#6c6a64] mt-1">Share this with team members. They enter it in Settings → Team Connection.</p>
+                  <p className="text-[10px] text-[#627181] mt-1">Share this with team members. They enter it in Settings → Team Connection.</p>
                 </div>
               )}
             </div>
@@ -288,10 +288,10 @@ export function TeamHostControl({
       </div>
 
       {/* Connect to Team Host (for team members) */}
-      <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-6 space-y-4">
+      <div className="bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)] p-6 space-y-4">
         <div>
-          <h3 className="text-base font-medium text-[#faf9f5]">Connect to Team Host</h3>
-          <p className="text-xs text-[#6c6a64] mt-1">Route inference to your team's shared model host.</p>
+          <h3 className="text-base font-medium text-[#eef3f8]">Connect to Team Host</h3>
+          <p className="text-xs text-[#627181] mt-1">Route inference to your team's shared model host.</p>
         </div>
         {usingRemote ? (
           <div className="space-y-3">
@@ -306,19 +306,19 @@ export function TeamHostControl({
         ) : (
           <div className="space-y-3">
             <div>
-              <label className="text-xs font-medium text-[#a09d96] block mb-2">Host URL</label>
+              <label className="text-xs font-medium text-[#8d9cac] block mb-2">Host URL</label>
               <input type="text" value={remoteHostUrl} onChange={e => setRemoteHostUrl(e.target.value)}
                 placeholder="http://192.168.1.50:9876"
-                className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] focus:outline-none focus:border-[#C15F3C] transition-colors font-mono" />
+                className="w-full px-4 py-3 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-xl text-sm text-[#d6dfe9] focus:outline-none focus:border-[#f7a41d] transition-colors font-mono" />
             </div>
             <div>
-              <label className="text-xs font-medium text-[#a09d96] block mb-2">Auth Token</label>
+              <label className="text-xs font-medium text-[#8d9cac] block mb-2">Auth Token</label>
               <input type="password" value={remoteHostToken} onChange={e => setRemoteHostToken(e.target.value)}
                 placeholder="Token from team admin"
-                className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] focus:outline-none focus:border-[#C15F3C] transition-colors font-mono" />
+                className="w-full px-4 py-3 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-xl text-sm text-[#d6dfe9] focus:outline-none focus:border-[#f7a41d] transition-colors font-mono" />
             </div>
             <button onClick={handleConnectRemote} disabled={connectingRemote || !remoteHostUrl.trim() || !remoteHostToken.trim()}
-              className="px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors disabled:opacity-50">
+              className="px-4 py-2.5 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-xs font-medium transition-colors disabled:opacity-50">
               {connectingRemote ? 'Connecting...' : 'Connect'}
             </button>
           </div>
@@ -326,72 +326,72 @@ export function TeamHostControl({
       </div>
 
       {/* Shared Inference Endpoints */}
-      <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-6 space-y-4">
+      <div className="bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)] p-6 space-y-4">
         <div className="flex items-start justify-between gap-4">
           <div>
-            <h3 className="text-base font-medium text-[#faf9f5]">Shared Inference Endpoints</h3>
-            <p className="text-xs text-[#6c6a64] mt-1">vLLM, SGLang, and llama.cpp servers available to every team seat.</p>
+            <h3 className="text-base font-medium text-[#eef3f8]">Shared Inference Endpoints</h3>
+            <p className="text-xs text-[#627181] mt-1">vLLM, SGLang, and llama.cpp servers available to every team seat.</p>
           </div>
           <button onClick={() => setShowEndpointForm(s => !s)}
-            className="px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors">
+            className="px-4 py-2.5 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-xs font-medium transition-colors">
             {showEndpointForm ? 'Cancel' : 'Add Endpoint'}
           </button>
         </div>
 
-        <p className="text-[11px] text-[#a09d96]">
+        <p className="text-[11px] text-[#8d9cac]">
           When a shared model host is enforced, clients will route inference to the selected endpoint.
         </p>
 
         {showEndpointForm && (
-          <div className="bg-[#252320] rounded-xl border border-[rgba(250,249,245,0.07)] p-4 space-y-3">
+          <div className="bg-[#1c2733] rounded-xl border border-[rgba(214,228,243,0.07)] p-4 space-y-3">
             <div>
-              <label className="text-xs font-medium text-[#a09d96] block mb-2">Name</label>
+              <label className="text-xs font-medium text-[#8d9cac] block mb-2">Name</label>
               <input type="text" value={formEndpoint.name} placeholder="GPU-1 vLLM"
                 onChange={e => setFormEndpoint(f => ({ ...f, name: e.target.value }))}
-                className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] focus:outline-none focus:border-[#C15F3C] transition-colors" />
+                className="w-full px-4 py-3 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-xl text-sm text-[#d6dfe9] focus:outline-none focus:border-[#f7a41d] transition-colors" />
             </div>
             <div>
-              <label className="text-xs font-medium text-[#a09d96] block mb-2">Backend</label>
+              <label className="text-xs font-medium text-[#8d9cac] block mb-2">Backend</label>
               <select value={formEndpoint.backend}
                 onChange={e => setFormEndpoint(f => ({ ...f, backend: e.target.value as InferenceBackend }))}
-                className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] focus:outline-none focus:border-[#C15F3C] transition-colors">
+                className="w-full px-4 py-3 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-xl text-sm text-[#d6dfe9] focus:outline-none focus:border-[#f7a41d] transition-colors">
                 <option value="llama_cpp">llama.cpp</option>
                 <option value="vllm">vLLM</option>
                 <option value="sglang">SGLang</option>
               </select>
             </div>
             <div>
-              <label className="text-xs font-medium text-[#a09d96] block mb-2">Base URL</label>
+              <label className="text-xs font-medium text-[#8d9cac] block mb-2">Base URL</label>
               <input type="text" value={formEndpoint.base_url} placeholder="http://gpu-1:8000/v1"
                 onChange={e => setFormEndpoint(f => ({ ...f, base_url: e.target.value }))}
-                className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] focus:outline-none focus:border-[#C15F3C] transition-colors font-mono" />
+                className="w-full px-4 py-3 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-xl text-sm text-[#d6dfe9] focus:outline-none focus:border-[#f7a41d] transition-colors font-mono" />
             </div>
             <div>
-              <label className="text-xs font-medium text-[#a09d96] block mb-2">Model</label>
+              <label className="text-xs font-medium text-[#8d9cac] block mb-2">Model</label>
               <input type="text" value={formEndpoint.model} placeholder="Qwen/Qwen2.5-7B-Instruct"
                 onChange={e => setFormEndpoint(f => ({ ...f, model: e.target.value }))}
-                className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] focus:outline-none focus:border-[#C15F3C] transition-colors" />
+                className="w-full px-4 py-3 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-xl text-sm text-[#d6dfe9] focus:outline-none focus:border-[#f7a41d] transition-colors" />
             </div>
             <div>
-              <label className="text-xs font-medium text-[#a09d96] block mb-2">API Key <span className="text-[#6c6a64] font-normal">(optional)</span></label>
+              <label className="text-xs font-medium text-[#8d9cac] block mb-2">API Key <span className="text-[#627181] font-normal">(optional)</span></label>
               <input type="password" value={formEndpoint.api_key}
                 placeholder="Leave blank for no authentication"
                 onChange={e => setFormEndpoint(f => ({ ...f, api_key: e.target.value }))}
-                className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] focus:outline-none focus:border-[#C15F3C] transition-colors font-mono" />
+                className="w-full px-4 py-3 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-xl text-sm text-[#d6dfe9] focus:outline-none focus:border-[#f7a41d] transition-colors font-mono" />
             </div>
             <div>
-              <label className="text-xs font-medium text-[#a09d96] block mb-2">Health URL <span className="text-[#6c6a64] font-normal">(optional)</span></label>
+              <label className="text-xs font-medium text-[#8d9cac] block mb-2">Health URL <span className="text-[#627181] font-normal">(optional)</span></label>
               <input type="text" value={formEndpoint.health_url} placeholder="<base_url>/models"
                 onChange={e => setFormEndpoint(f => ({ ...f, health_url: e.target.value }))}
-                className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] focus:outline-none focus:border-[#C15F3C] transition-colors font-mono" />
+                className="w-full px-4 py-3 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-xl text-sm text-[#d6dfe9] focus:outline-none focus:border-[#f7a41d] transition-colors font-mono" />
             </div>
             <div className="flex items-center gap-3 pt-1">
               <button onClick={handleSaveEndpoint} disabled={savingEndpoint}
-                className="px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors disabled:opacity-50">
+                className="px-4 py-2.5 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-xs font-medium transition-colors disabled:opacity-50">
                 {savingEndpoint ? 'Saving...' : (formEndpoint.id ? 'Update Endpoint' : 'Save Endpoint')}
               </button>
               <button onClick={resetEndpointForm}
-                className="px-4 py-2.5 bg-[#1a1a18] hover:bg-[#252320] text-[#a09d96] border border-[rgba(250,249,245,0.07)] rounded-lg text-xs font-medium transition-colors">
+                className="px-4 py-2.5 bg-[#101820] hover:bg-[#1c2733] text-[#8d9cac] border border-[rgba(214,228,243,0.07)] rounded-lg text-xs font-medium transition-colors">
                 Cancel
               </button>
             </div>
@@ -399,16 +399,16 @@ export function TeamHostControl({
         )}
 
         {loadingEndpoints ? (
-          <p className="text-xs text-[#6c6a64]">Loading endpoints...</p>
+          <p className="text-xs text-[#627181]">Loading endpoints...</p>
         ) : endpoints.length === 0 ? (
-          <p className="text-xs text-[#6c6a64]">No shared inference endpoints configured yet.</p>
+          <p className="text-xs text-[#627181]">No shared inference endpoints configured yet.</p>
         ) : (
           <div className="space-y-2">
             {endpoints.map(ep => (
-              <div key={ep.id} className="flex items-center justify-between gap-4 bg-[#252320] rounded-xl border border-[rgba(250,249,245,0.07)] p-4">
+              <div key={ep.id} className="flex items-center justify-between gap-4 bg-[#1c2733] rounded-xl border border-[rgba(214,228,243,0.07)] p-4">
                 <div className="min-w-0 space-y-1">
                   <div className="flex items-center gap-2">
-                    <p className="text-sm font-medium text-[#e8e4dc] truncate">{ep.name}</p>
+                    <p className="text-sm font-medium text-[#d6dfe9] truncate">{ep.name}</p>
                     <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium uppercase tracking-wide ${
                       ep.backend === 'vllm' ? 'bg-purple-900/30 text-purple-300 border border-purple-800/30' :
                       ep.backend === 'sglang' ? 'bg-blue-900/30 text-blue-300 border border-blue-800/30' :
@@ -417,13 +417,13 @@ export function TeamHostControl({
                       {ep.backend === 'llama_cpp' ? 'llama.cpp' : ep.backend}
                     </span>
                   </div>
-                  <p className="text-xs text-[#a09d96] font-mono truncate">{ep.base_url}</p>
-                  <p className="text-[11px] text-[#6c6a64] truncate">Model: {ep.model}</p>
-                  {ep.health_url && <p className="text-[10px] text-[#6c6a64] font-mono truncate">Health: {ep.health_url}</p>}
+                  <p className="text-xs text-[#8d9cac] font-mono truncate">{ep.base_url}</p>
+                  <p className="text-[11px] text-[#627181] truncate">Model: {ep.model}</p>
+                  {ep.health_url && <p className="text-[10px] text-[#627181] font-mono truncate">Health: {ep.health_url}</p>}
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   <button onClick={() => handleEditEndpoint(ep)}
-                    className="px-3 py-2 bg-[#1a1a18] hover:bg-[#2a2926] text-[#a09d96] border border-[rgba(250,249,245,0.07)] rounded-lg text-xs font-medium transition-colors">
+                    className="px-3 py-2 bg-[#101820] hover:bg-[#2a2926] text-[#8d9cac] border border-[rgba(214,228,243,0.07)] rounded-lg text-xs font-medium transition-colors">
                     Edit
                   </button>
                   <button onClick={() => handleDeleteEndpoint(ep.id)}
@@ -438,39 +438,39 @@ export function TeamHostControl({
       </div>
 
       {/* Enforcement Policy */}
-      <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-6 space-y-4">
+      <div className="bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)] p-6 space-y-4">
         <div>
-          <h3 className="text-base font-medium text-[#faf9f5]">Enforcement Policy</h3>
-          <p className="text-xs text-[#6c6a64] mt-1">Push configuration overrides to all team members.</p>
+          <h3 className="text-base font-medium text-[#eef3f8]">Enforcement Policy</h3>
+          <p className="text-xs text-[#627181] mt-1">Push configuration overrides to all team members.</p>
         </div>
         <div className="space-y-3">
           <label className="flex items-center gap-3 cursor-pointer">
             <input type="checkbox" disabled={!teamHostStatus.running}
               checked={enforceSharedModelHost}
               onChange={e => setEnforceSharedModelHost(e.target.checked)}
-              className="w-4 h-4 rounded border-gray-600 bg-[#1a1a18] text-[#C15F3C] focus:ring-[#C15F3C] disabled:opacity-50" />
+              className="w-4 h-4 rounded border-gray-600 bg-[#101820] text-[#f7a41d] focus:ring-[#f7a41d] disabled:opacity-50" />
             <div>
-              <span className="text-xs text-[#e8e4dc]">Enforce shared model host</span>
-              <p className="text-[10px] text-[#6c6a64]">Force all members to use the selected shared inference endpoint.</p>
+              <span className="text-xs text-[#d6dfe9]">Enforce shared model host</span>
+              <p className="text-[10px] text-[#627181]">Force all members to use the selected shared inference endpoint.</p>
             </div>
           </label>
           <label className="flex items-center gap-3 cursor-pointer">
             <input type="checkbox" disabled={!teamHostStatus.running}
               checked={forceLocalOnly}
               onChange={e => setForceLocalOnly(e.target.checked)}
-              className="w-4 h-4 rounded border-gray-600 bg-[#1a1a18] text-[#C15F3C] focus:ring-[#C15F3C] disabled:opacity-50" />
+              className="w-4 h-4 rounded border-gray-600 bg-[#101820] text-[#f7a41d] focus:ring-[#f7a41d] disabled:opacity-50" />
             <div>
-              <span className="text-xs text-[#e8e4dc]">Force local-only mode</span>
-              <p className="text-[10px] text-[#6c6a64]">Disable cloud provider API keys for all members.</p>
+              <span className="text-xs text-[#d6dfe9]">Force local-only mode</span>
+              <p className="text-[10px] text-[#627181]">Disable cloud provider API keys for all members.</p>
             </div>
           </label>
         </div>
         <div>
-          <label className="text-xs font-medium text-[#a09d96] block mb-2">Active shared endpoint</label>
+          <label className="text-xs font-medium text-[#8d9cac] block mb-2">Active shared endpoint</label>
           <select value={activeEndpointId}
             onChange={e => setActiveEndpointId(e.target.value)}
             disabled={!teamHostStatus.running || endpoints.length === 0}
-            className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] focus:outline-none focus:border-[#C15F3C] transition-colors disabled:opacity-50">
+            className="w-full px-4 py-3 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-xl text-sm text-[#d6dfe9] focus:outline-none focus:border-[#f7a41d] transition-colors disabled:opacity-50">
             <option value="">{endpoints.length === 0 ? 'No endpoints configured' : 'Select an endpoint'}</option>
             {endpoints.map(ep => (
               <option key={ep.id} value={ep.id}>{ep.name} ({ep.backend === 'llama_cpp' ? 'llama.cpp' : ep.backend})</option>
@@ -478,19 +478,19 @@ export function TeamHostControl({
           </select>
         </div>
         <button onClick={handlePushPolicy} disabled={!teamHostStatus.running || pushingPolicy}
-          className="px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
+          className="px-4 py-2.5 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
           {pushingPolicy ? 'Pushing...' : 'Push Policy'}
         </button>
         {!teamHostStatus.running && <p className="text-[11px] text-amber-400/80">Start the Team Host to enable enforcement.</p>}
       </div>
 
       {/* Usage Reporting */}
-      <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-6">
-        <h3 className="text-base font-medium text-[#faf9f5] mb-1">Usage Reporting API</h3>
-        <p className="text-xs text-[#6c6a64] mb-3">IT can poll usage metrics without touching each machine.</p>
-        <div className="bg-[#252320] rounded-xl border border-[rgba(250,249,245,0.07)] p-4">
-          <p className="text-[11px] text-[#6c6a64]">Endpoint</p>
-          <p className="text-sm font-mono text-[#e8e4dc] select-all mt-0.5">
+      <div className="bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)] p-6">
+        <h3 className="text-base font-medium text-[#eef3f8] mb-1">Usage Reporting API</h3>
+        <p className="text-xs text-[#627181] mb-3">IT can poll usage metrics without touching each machine.</p>
+        <div className="bg-[#1c2733] rounded-xl border border-[rgba(214,228,243,0.07)] p-4">
+          <p className="text-[11px] text-[#627181]">Endpoint</p>
+          <p className="text-sm font-mono text-[#d6dfe9] select-all mt-0.5">
             {teamHostStatus.running ? `GET http://HOST_LAN_IP:${teamHostStatus.port}/v1/usage` : 'Start server to see endpoint'}
           </p>
         </div>

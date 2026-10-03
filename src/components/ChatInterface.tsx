@@ -371,19 +371,19 @@ export function ChatInterface({
 
   if (availableModels.length === 0 && !(modelOptions && modelOptions.length > 0)) {
     return (
-      <div className="flex items-center justify-center h-full bg-[#141413]">
+      <div className="flex items-center justify-center h-full bg-[#0b1118]">
         <div className="text-center max-w-sm px-6">
-          <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-[#1f1e1b] border border-[rgba(250,249,245,0.10)] flex items-center justify-center">
-            <svg className="w-8 h-8 text-[#B1ADA1]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-[#151e27] border border-[rgba(214,228,243,0.10)] flex items-center justify-center">
+            <svg className="w-8 h-8 text-[#a5b3c1]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4" />
             </svg>
           </div>
           <p className="text-white text-sm mb-1">Getting your models ready…</p>
-          <p className="text-[#B1ADA1] text-xs mb-5">If nothing shows up, grab a free model from the library — it only takes a minute.</p>
+          <p className="text-[#a5b3c1] text-xs mb-5">If nothing shows up, grab a free model from the library — it only takes a minute.</p>
           <button
             type="button"
             onClick={() => window.dispatchEvent(new CustomEvent('navigate-to-library'))}
-            className="px-5 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors"
+            className="px-5 py-2.5 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-xs font-medium transition-colors"
           >
             Browse models
           </button>
@@ -394,7 +394,7 @@ export function ChatInterface({
 
   if (messages.length === 0 && !isStreaming) {
     return (
-      <div className="flex flex-col h-full bg-[#141413]">
+      <div className="flex flex-col h-full bg-[#0b1118]">
         {error && (
           <div className="p-4 w-full max-w-3xl mx-auto">
             <ErrorBanner message={error} onRetry={undefined} onDismiss={() => setError(null)} />
@@ -403,10 +403,10 @@ export function ChatInterface({
         <div className="flex-1 flex flex-col items-center justify-center px-6">
           <div className="flex flex-col items-center gap-6 max-w-2xl w-full animate-fade-in-soft">
             <div className="flex items-center justify-center gap-3">
-              <svg className="w-8 h-8 text-[#C15F3C]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+              <svg className="w-8 h-8 text-[#f7a41d]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/>
               </svg>
-              <h1 className="font-display text-4xl text-[#e8e4dc] tracking-display text-center">
+              <h1 className="font-display text-4xl text-[#d6dfe9] tracking-display text-center">
                 What are we building today?
               </h1>
             </div>
@@ -434,7 +434,7 @@ export function ChatInterface({
   }
 
   return (
-    <div className="flex flex-col h-full bg-[#141413]">
+    <div className="flex flex-col h-full bg-[#0b1118]">
       {error && (
         <div className="p-4 w-full max-w-3xl mx-auto">
           <ErrorBanner

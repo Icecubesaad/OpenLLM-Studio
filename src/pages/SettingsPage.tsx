@@ -84,7 +84,7 @@ const tabs: { id: SettingsTab; label: string; icon: string }[] = [
 
 function SectionCard({ children }: { children: React.ReactNode }) {
   return (
-    <div className="py-7 border-b border-[rgba(250,249,245,0.05)] first:pt-0 last:border-b-0">
+    <div className="py-7 border-b border-[rgba(214,228,243,0.05)] first:pt-0 last:border-b-0">
       {children}
     </div>
   );
@@ -93,9 +93,9 @@ function SectionCard({ children }: { children: React.ReactNode }) {
 function SectionTitle({ children, hint }: { children: React.ReactNode; hint?: string }) {
   return (
     <div className="mb-5">
-      <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">settings</div>
-      <h3 className="mt-1.5 font-display text-lg tracking-display text-[#faf9f5]">{children}</h3>
-      {hint && <p className="mt-1 text-xs leading-relaxed text-[#6c6a64]">{hint}</p>}
+      <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#8d9cac]">settings</div>
+      <h3 className="mt-1.5 font-display text-lg tracking-display text-[#eef3f8]">{children}</h3>
+      {hint && <p className="mt-1 text-xs leading-relaxed text-[#627181]">{hint}</p>}
     </div>
   );
 }
@@ -105,7 +105,7 @@ function PrimaryButton({ onClick, disabled, children, loading }: { onClick: () =
     <button
       onClick={onClick}
       disabled={disabled}
-      className="px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+      className="px-4 py-2.5 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
     >
       {loading && (
         <svg className="w-3.5 h-3.5 animate-spin" fill="none" viewBox="0 0 24 24">
@@ -123,7 +123,7 @@ function SecondaryButton({ onClick, disabled, children }: { onClick: () => void;
     <button
       onClick={onClick}
       disabled={disabled}
-      className="px-4 py-2.5 bg-[#252320] hover:bg-[#2A2A30] border border-[rgba(250,249,245,0.07)] text-[#e8e4dc] rounded-lg text-xs font-medium transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+      className="px-4 py-2.5 bg-[#1c2733] hover:bg-[#263242] border border-[rgba(214,228,243,0.07)] text-[#d6dfe9] rounded-lg text-xs font-medium transition-all disabled:opacity-50 disabled:cursor-not-allowed"
     >
       {children}
     </button>
@@ -149,16 +149,16 @@ function SettingsInput({
 }) {
   return (
     <div>
-      <label className="text-xs font-medium text-[#a09d96] block mb-2">{label}</label>
+      <label className="text-xs font-medium text-[#8d9cac] block mb-2">{label}</label>
       <input
         type={type}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
         disabled={disabled}
-        className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] placeholder-[#6c6a64] focus:outline-none focus:border-[#C15F3C] transition-colors disabled:opacity-50"
+        className="w-full px-4 py-3 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-xl text-sm text-[#d6dfe9] placeholder-[#627181] focus:outline-none focus:border-[#f7a41d] transition-colors disabled:opacity-50"
       />
-      {hint && <p className="text-[11px] text-[#6c6a64] mt-2">{hint}</p>}
+      {hint && <p className="text-[11px] text-[#627181] mt-2">{hint}</p>}
     </div>
   );
 }
@@ -180,18 +180,18 @@ function SettingsSelect({
 }) {
   return (
     <div>
-      <label className="text-xs font-medium text-[#a09d96] block mb-2">{label}</label>
+      <label className="text-xs font-medium text-[#8d9cac] block mb-2">{label}</label>
       <select
         value={value}
         onChange={(e) => onChange(e.target.value)}
         disabled={disabled}
-        className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] focus:outline-none focus:border-[#C15F3C] transition-colors appearance-none cursor-pointer disabled:opacity-50"
+        className="w-full px-4 py-3 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-xl text-sm text-[#d6dfe9] focus:outline-none focus:border-[#f7a41d] transition-colors appearance-none cursor-pointer disabled:opacity-50"
       >
         {options.map((opt) => (
           <option key={opt.value} value={opt.value}>{opt.label}</option>
         ))}
       </select>
-      {hint && <p className="text-[11px] text-[#6c6a64] mt-2">{hint}</p>}
+      {hint && <p className="text-[11px] text-[#627181] mt-2">{hint}</p>}
     </div>
   );
 }
@@ -584,15 +584,15 @@ export function SettingsPage() {
   };
 
   return (
-    <div className="h-full min-h-0 flex bg-[#141413] relative">
+    <div className="h-full min-h-0 flex bg-[#0b1118] relative">
       <CustomTitleBar overlay />
       <div className="flex flex-1 overflow-hidden">
         {/* Sidebar */}
-        <div className={`w-56 pt-10 border-r border-[rgba(250,249,245,0.05)] flex-col bg-[#1a1a18] ${appSidebarOpen ? 'flex' : 'hidden'}`}>
-          <div className="px-5 py-5 border-b border-[rgba(250,249,245,0.05)]">
-            <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">studio</div>
-            <h1 className="mt-1 font-display text-xl tracking-display text-[#e8e4dc]">Settings</h1>
-            <p className="text-[11px] text-[#6c6a64] mt-0.5 font-mono">Configure OpenLLM Studio</p>
+        <div className={`w-56 pt-10 border-r border-[rgba(214,228,243,0.05)] flex-col bg-[#101820] ${appSidebarOpen ? 'flex' : 'hidden'}`}>
+          <div className="px-5 py-5 border-b border-[rgba(214,228,243,0.05)]">
+            <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#8d9cac]">studio</div>
+            <h1 className="mt-1 font-display text-xl tracking-display text-[#d6dfe9]">Settings</h1>
+            <p className="text-[11px] text-[#627181] mt-0.5 font-mono">Configure OpenLLM Studio</p>
           </div>
 
           <nav className="flex-1 px-3 py-3 space-y-0.5">
@@ -604,11 +604,11 @@ export function SettingsPage() {
                   onClick={() => setActiveTab(tab.id)}
                   className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13px] transition-all ${
                     active
-                      ? 'bg-[rgba(250,249,245,0.06)] text-[#faf9f5]'
-                      : 'text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.03)]'
+                      ? 'bg-[rgba(214,228,243,0.06)] text-[#eef3f8]'
+                      : 'text-[#627181] hover:text-[#8d9cac] hover:bg-[rgba(214,228,243,0.03)]'
                   }`}
                 >
-                  <svg className={`w-4 h-4 ${active ? 'text-[#a09d96]' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8}>
+                  <svg className={`w-4 h-4 ${active ? 'text-[#8d9cac]' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8}>
                     <path strokeLinecap="round" strokeLinejoin="round" d={tab.icon} />
                   </svg>
                   {tab.label}
@@ -617,9 +617,9 @@ export function SettingsPage() {
             })}
           </nav>
 
-          <div className="px-4 py-3 border-t border-[rgba(250,249,245,0.05)]">
-            <p className="text-[10px] text-[#4a4844] font-mono uppercase tracking-[0.2em]">OpenLLM Studio</p>
-            <p className="text-[11px] text-[#6c6a64] mt-0.5 font-mono">v{APP_VERSION}</p>
+          <div className="px-4 py-3 border-t border-[rgba(214,228,243,0.05)]">
+            <p className="text-[10px] text-[#3e4a59] font-mono uppercase tracking-[0.2em]">OpenLLM Studio</p>
+            <p className="text-[11px] text-[#627181] mt-0.5 font-mono">v{APP_VERSION}</p>
           </div>
         </div>
 
@@ -629,8 +629,8 @@ export function SettingsPage() {
             {activeTab === 'general' && (
               <>
                 <div className="mb-6">
-                  <h1 className="text-[26px] font-semibold tracking-tight text-[#faf9f5]">General</h1>
-                  <p className="mt-1 text-[13px] text-[#6c6a64]">Your profile, and how the app reaches the internet — most people never need the proxy part</p>
+                  <h1 className="text-[26px] font-semibold tracking-tight text-[#eef3f8]">General</h1>
+                  <p className="mt-1 text-[13px] text-[#627181]">Your profile, and how the app reaches the internet — most people never need the proxy part</p>
                 </div>
                 <GroupHeader title="Your Profile" action={<PrimaryButton onClick={handleSaveProfile}>Save Profile</PrimaryButton>} />
                 <SettingsGroup>
@@ -669,8 +669,8 @@ export function SettingsPage() {
             {activeTab === 'models' && (
               <>
                 <div className="mb-6">
-                  <h1 className="text-[26px] font-semibold tracking-tight text-[#faf9f5]">Models</h1>
-                  <p className="mt-1 text-[13px] text-[#6c6a64]">Where your models are saved, and how to add or remove them</p>
+                  <h1 className="text-[26px] font-semibold tracking-tight text-[#eef3f8]">Models</h1>
+                  <p className="mt-1 text-[13px] text-[#627181]">Where your models are saved, and how to add or remove them</p>
                 </div>
                 {dbPath && <ModelStorageSection dbPath={dbPath} />}
 
@@ -683,8 +683,8 @@ export function SettingsPage() {
             {activeTab === 'connections' && (
               <>
                 <div className="mb-6">
-                  <h1 className="text-[26px] font-semibold tracking-tight text-[#faf9f5]">Connections</h1>
-                  <p className="mt-1 text-[13px] text-[#6c6a64]">Link Hugging Face, cloud AI services, and web search to the app</p>
+                  <h1 className="text-[26px] font-semibold tracking-tight text-[#eef3f8]">Connections</h1>
+                  <p className="mt-1 text-[13px] text-[#627181]">Link Hugging Face, cloud AI services, and web search to the app</p>
                 </div>
 
                 {/* HuggingFace — full width */}
@@ -693,8 +693,8 @@ export function SettingsPage() {
                 <GroupHeader title="Cloud Providers" hint="Manage API keys and default wizard models for cloud providers" />
 
                 {keysBlocked && (
-                  <div className="px-3 py-2 bg-[#C15F3C]/10 border border-[#C15F3C]/20 rounded">
-                    <p className="text-[#B1ADA1] text-sm">
+                  <div className="px-3 py-2 bg-[#f7a41d]/10 border border-[#f7a41d]/20 rounded">
+                    <p className="text-[#a5b3c1] text-sm">
                       Cloud model API keys are disabled by your team policy (local-only mode).
                     </p>
                   </div>
@@ -713,8 +713,8 @@ export function SettingsPage() {
                 {/* OpenRouter */}
                 <SettingsGroup>
                   <SettingsRow title="Status" description="One key unlocks many cloud models — free and paid">
-                    <span className={`flex items-center gap-1.5 text-[11px] ${openRouterApiKey ? 'text-[#7bbf7b]' : 'text-[#6c6a64]'}`}>
-                      <span className={`h-1.5 w-1.5 rounded-full ${openRouterApiKey ? 'bg-[#7bbf7b]' : 'bg-[#6c6a64]'}`} />
+                    <span className={`flex items-center gap-1.5 text-[11px] ${openRouterApiKey ? 'text-[#5fd3b3]' : 'text-[#627181]'}`}>
+                      <span className={`h-1.5 w-1.5 rounded-full ${openRouterApiKey ? 'bg-[#5fd3b3]' : 'bg-[#627181]'}`} />
                       {openRouterApiKey ? 'Connected' : 'Not set'}
                     </span>
                   </SettingsRow>
@@ -763,8 +763,8 @@ export function SettingsPage() {
                 {/* Anthropic Claude */}
                 <SettingsGroup>
                   <SettingsRow title="Status" description="Use Claude cloud models with an Anthropic API key">
-                    <span className={`flex items-center gap-1.5 text-[11px] ${claudeApiKey ? 'text-[#7bbf7b]' : 'text-[#6c6a64]'}`}>
-                      <span className={`h-1.5 w-1.5 rounded-full ${claudeApiKey ? 'bg-[#7bbf7b]' : 'bg-[#6c6a64]'}`} />
+                    <span className={`flex items-center gap-1.5 text-[11px] ${claudeApiKey ? 'text-[#5fd3b3]' : 'text-[#627181]'}`}>
+                      <span className={`h-1.5 w-1.5 rounded-full ${claudeApiKey ? 'bg-[#5fd3b3]' : 'bg-[#627181]'}`} />
                       {claudeApiKey ? 'Connected' : 'Not set'}
                     </span>
                   </SettingsRow>
@@ -787,8 +787,8 @@ export function SettingsPage() {
                 {/* OpenAI */}
                 <SettingsGroup>
                   <SettingsRow title="Status" description="Use GPT cloud models with an OpenAI API key">
-                    <span className={`flex items-center gap-1.5 text-[11px] ${openAiApiKey ? 'text-[#7bbf7b]' : 'text-[#6c6a64]'}`}>
-                      <span className={`h-1.5 w-1.5 rounded-full ${openAiApiKey ? 'bg-[#7bbf7b]' : 'bg-[#6c6a64]'}`} />
+                    <span className={`flex items-center gap-1.5 text-[11px] ${openAiApiKey ? 'text-[#5fd3b3]' : 'text-[#627181]'}`}>
+                      <span className={`h-1.5 w-1.5 rounded-full ${openAiApiKey ? 'bg-[#5fd3b3]' : 'bg-[#627181]'}`} />
                       {openAiApiKey ? 'Connected' : 'Not set'}
                     </span>
                   </SettingsRow>
@@ -820,8 +820,8 @@ export function SettingsPage() {
             {activeTab === 'performance' && (
               <>
                 <div className="mb-6">
-                  <h1 className="text-[26px] font-semibold tracking-tight text-[#faf9f5]">Performance</h1>
-                  <p className="mt-1 text-[13px] text-[#6c6a64]">How fast the AI runs and how much memory it uses — safe to leave at the defaults</p>
+                  <h1 className="text-[26px] font-semibold tracking-tight text-[#eef3f8]">Performance</h1>
+                  <p className="mt-1 text-[13px] text-[#627181]">How fast the AI runs and how much memory it uses — safe to leave at the defaults</p>
                 </div>
 
                 <HardwareInfoSection
@@ -837,7 +837,7 @@ export function SettingsPage() {
                   <SectionCard>
                     <div className="flex flex-col items-center justify-center py-6">
                       <img src="/animation-logo.gif" alt="Loading" className="w-12 h-12 rounded-lg object-contain mb-3" />
-                      <p className="text-sm text-[#a09d96]">Loading optimization settings...</p>
+                      <p className="text-sm text-[#8d9cac]">Loading optimization settings...</p>
                     </div>
                   </SectionCard>
                 ) : currentSettings ? (
@@ -851,11 +851,11 @@ export function SettingsPage() {
                   />
                 ) : (
                   <SectionCard>
-                    <h3 className="text-sm font-medium text-[#faf9f5] mb-2">Optimization Settings</h3>
-                    <p className="text-sm text-[#a09d96] mb-4">
+                    <h3 className="text-sm font-medium text-[#eef3f8] mb-2">Optimization Settings</h3>
+                    <p className="text-sm text-[#8d9cac] mb-4">
                       Could not load optimization preferences.{optimizationError ? ` ${optimizationError}` : ''}
                     </p>
-                    <button onClick={() => { void reloadSettings(); }} className="px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors">
+                    <button onClick={() => { void reloadSettings(); }} className="px-4 py-2.5 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-xs font-medium transition-colors">
                       Retry
                     </button>
                   </SectionCard>
@@ -874,15 +874,15 @@ export function SettingsPage() {
             {activeTab === 'team' && (
               <>
                 <div className="mb-6">
-                  <h1 className="text-[26px] font-semibold tracking-tight text-[#faf9f5]">Team & Enterprise</h1>
-                  <p className="mt-1 text-[13px] text-[#6c6a64]">Team sharing, company sign-in, and admin controls — usually set up once by your IT team</p>
+                  <h1 className="text-[26px] font-semibold tracking-tight text-[#eef3f8]">Team & Enterprise</h1>
+                  <p className="mt-1 text-[13px] text-[#627181]">Team sharing, company sign-in, and admin controls — usually set up once by your IT team</p>
                 </div>
 
                 {/* Team Connection */}
                 <GroupHeader title="Team Connection" hint="Share models, sessions, and prompts from your team's server" />
                 <SettingsGroup>
                   <div className="space-y-4 p-4">
-                    <p className="text-xs text-[#6c6a64]">
+                    <p className="text-xs text-[#627181]">
                       Enter the address and auth token provided by your team admin to connect to the shared workspace.
                     </p>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -920,10 +920,10 @@ export function SettingsPage() {
                       </p>
                     )}
                     {enforcement && (
-                      <div className="bg-[#252320] rounded-xl border border-[rgba(250,249,245,0.07)] p-4 space-y-2">
-                        <p className="text-xs text-[#a09d96]">Disabled Features: {enforcement.disabledFeatures.join(', ') || 'None'}</p>
-                        <p className="text-xs text-[#a09d96]">Model Host: {enforcement.modelHost || 'Not set'}</p>
-                        <p className="text-xs text-[#a09d96]">Force Local Only: {enforcement.forceLocalOnly ? 'Yes' : 'No'}</p>
+                      <div className="bg-[#1c2733] rounded-xl border border-[rgba(214,228,243,0.07)] p-4 space-y-2">
+                        <p className="text-xs text-[#8d9cac]">Disabled Features: {enforcement.disabledFeatures.join(', ') || 'None'}</p>
+                        <p className="text-xs text-[#8d9cac]">Model Host: {enforcement.modelHost || 'Not set'}</p>
+                        <p className="text-xs text-[#8d9cac]">Force Local Only: {enforcement.forceLocalOnly ? 'Yes' : 'No'}</p>
                       </div>
                     )}
                   </div>
@@ -935,13 +935,13 @@ export function SettingsPage() {
                   <div className="space-y-4 p-4">
                     <label className="flex items-center gap-3 cursor-pointer">
                       <input type="checkbox" checked={airGapEnabled} onChange={e => setAirGapEnabled(e.target.checked)}
-                        className="w-4 h-4 rounded border-gray-600 bg-[#1a1a18] text-[#C15F3C] focus:ring-[#C15F3C]" />
-                      <span className="text-xs text-[#e8e4dc]">Enable air-gap mode</span>
+                        className="w-4 h-4 rounded border-gray-600 bg-[#101820] text-[#f7a41d] focus:ring-[#f7a41d]" />
+                      <span className="text-xs text-[#d6dfe9]">Enable air-gap mode</span>
                     </label>
                     <label className="flex items-center gap-3 cursor-pointer">
                       <input type="checkbox" checked={airGapBlockExternal} onChange={e => setAirGapBlockExternal(e.target.checked)}
-                        className="w-4 h-4 rounded border-gray-600 bg-[#1a1a18] text-[#C15F3C] focus:ring-[#C15F3C]" />
-                      <span className="text-xs text-[#e8e4dc]">Block all external URLs</span>
+                        className="w-4 h-4 rounded border-gray-600 bg-[#101820] text-[#f7a41d] focus:ring-[#f7a41d]" />
+                      <span className="text-xs text-[#d6dfe9]">Block all external URLs</span>
                     </label>
                     <SettingsInput label="Allowed Domains (comma-separated)" value={airGapDomains} onChange={setAirGapDomains} placeholder="okta.com, mycompany.com" />
                     <div className="flex gap-2">
@@ -968,11 +968,11 @@ export function SettingsPage() {
                 <SettingsGroup>
                   <div className="space-y-4 p-4">
                     <div className="flex items-center gap-3">
-                      <span className={`text-xs ${ssoEnabled ? 'text-emerald-400' : 'text-[#6c6a64]'}`}>
+                      <span className={`text-xs ${ssoEnabled ? 'text-emerald-400' : 'text-[#627181]'}`}>
                         {ssoEnabled ? 'SSO Enabled' : 'SSO Disabled'}
                       </span>
                       {ssoSession && (
-                        <span className="text-xs text-[#a09d96]">Signed in as {ssoSession.email || ssoSession.userId}</span>
+                        <span className="text-xs text-[#8d9cac]">Signed in as {ssoSession.email || ssoSession.userId}</span>
                       )}
                     </div>
                     <SettingsSelect label="Provider Type" value={ssoProviderType} onChange={setSsoProviderType}
@@ -986,9 +986,9 @@ export function SettingsPage() {
                     <SettingsInput label="Redirect URI" value={ssoRedirectUri} onChange={setSsoRedirectUri} placeholder="http://localhost:1420" />
                     <SettingsInput label="Scopes (comma-separated)" value={ssoScopes} onChange={setSsoScopes} placeholder="openid,email,profile" />
                     <div>
-                      <label className="text-xs font-medium text-[#a09d96] block mb-2">Group-to-Tier Mapping (JSON)</label>
+                      <label className="text-xs font-medium text-[#8d9cac] block mb-2">Group-to-Tier Mapping (JSON)</label>
                       <textarea value={ssoGroupMapping} onChange={e => setSsoGroupMapping(e.target.value)} rows={3}
-                        className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] placeholder-[#6c6a64] focus:outline-none focus:border-[#C15F3C] transition-colors resize-none font-mono" />
+                        className="w-full px-4 py-3 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-xl text-sm text-[#d6dfe9] placeholder-[#627181] focus:outline-none focus:border-[#f7a41d] transition-colors resize-none font-mono" />
                     </div>
                     <div className="flex gap-2 flex-wrap">
                       <PrimaryButton onClick={handleSaveSso}>Save SSO Config</PrimaryButton>
@@ -1005,9 +1005,9 @@ export function SettingsPage() {
                 <SettingsGroup>
                   <div className="space-y-4 p-4">
                     <div>
-                      <label className="text-xs font-medium text-[#a09d96] block mb-2">Deployment Config (JSON)</label>
+                      <label className="text-xs font-medium text-[#8d9cac] block mb-2">Deployment Config (JSON)</label>
                       <textarea value={deploymentJson} onChange={e => setDeploymentJson(e.target.value)} rows={5}
-                        className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] placeholder-[#6c6a64] focus:outline-none focus:border-[#C15F3C] transition-colors resize-none font-mono" />
+                        className="w-full px-4 py-3 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-xl text-sm text-[#d6dfe9] placeholder-[#627181] focus:outline-none focus:border-[#f7a41d] transition-colors resize-none font-mono" />
                     </div>
                     <div className="flex gap-2 flex-wrap">
                       <PrimaryButton onClick={handleApplyDeployment}>Apply Config</PrimaryButton>
@@ -1015,29 +1015,29 @@ export function SettingsPage() {
                       <SecondaryButton onClick={handleExportGpo}>Export GPO Template</SecondaryButton>
                     </div>
                     {autoUpdate && (
-                      <div className="bg-[#252320] rounded-xl border border-[rgba(250,249,245,0.07)] p-4 space-y-3">
+                      <div className="bg-[#1c2733] rounded-xl border border-[rgba(214,228,243,0.07)] p-4 space-y-3">
                         <label className="flex items-center gap-3 cursor-pointer">
                           <input type="checkbox" checked={autoUpdate.enabled} onChange={e => setAutoUpdate({ ...autoUpdate, enabled: e.target.checked })}
-                            className="w-4 h-4 rounded border-gray-600 bg-[#1a1a18] text-[#C15F3C] focus:ring-[#C15F3C]" />
-                          <span className="text-xs text-[#e8e4dc]">Auto-update enabled</span>
+                            className="w-4 h-4 rounded border-gray-600 bg-[#101820] text-[#f7a41d] focus:ring-[#f7a41d]" />
+                          <span className="text-xs text-[#d6dfe9]">Auto-update enabled</span>
                         </label>
                         <SettingsSelect label="Update Channel" value={autoUpdate.updateChannel} onChange={v => setAutoUpdate({ ...autoUpdate, updateChannel: v })}
                           options={[{ value: 'stable', label: 'Stable' }, { value: 'beta', label: 'Beta' }, { value: 'nightly', label: 'Nightly' }]} />
                         <SettingsInput label="Check Interval (hours)" type="number" value={String(autoUpdate.checkIntervalHours)} onChange={v => setAutoUpdate({ ...autoUpdate, checkIntervalHours: parseInt(v) || 24 })} />
                         <label className="flex items-center gap-3 cursor-pointer">
                           <input type="checkbox" checked={autoUpdate.requireAdminApproval} onChange={e => setAutoUpdate({ ...autoUpdate, requireAdminApproval: e.target.checked })}
-                            className="w-4 h-4 rounded border-gray-600 bg-[#1a1a18] text-[#C15F3C] focus:ring-[#C15F3C]" />
-                          <span className="text-xs text-[#e8e4dc]">Require admin approval</span>
+                            className="w-4 h-4 rounded border-gray-600 bg-[#101820] text-[#f7a41d] focus:ring-[#f7a41d]" />
+                          <span className="text-xs text-[#d6dfe9]">Require admin approval</span>
                         </label>
                         <PrimaryButton onClick={handleSaveAutoUpdate}>Save Auto-Update</PrimaryButton>
                       </div>
                     )}
                     {proxyConfig && (
-                      <div className="bg-[#252320] rounded-xl border border-[rgba(250,249,245,0.07)] p-4 space-y-3">
-                        <p className="text-xs text-[#a09d96]">IT Proxy Config</p>
-                        <p className="text-[11px] text-[#6c6a64]">HTTP: {proxyConfig.httpProxy || 'None'}</p>
-                        <p className="text-[11px] text-[#6c6a64]">HTTPS: {proxyConfig.httpsProxy || 'None'}</p>
-                        <p className="text-[11px] text-[#6c6a64]">No Proxy: {proxyConfig.noProxy.join(', ') || 'None'}</p>
+                      <div className="bg-[#1c2733] rounded-xl border border-[rgba(214,228,243,0.07)] p-4 space-y-3">
+                        <p className="text-xs text-[#8d9cac]">IT Proxy Config</p>
+                        <p className="text-[11px] text-[#627181]">HTTP: {proxyConfig.httpProxy || 'None'}</p>
+                        <p className="text-[11px] text-[#627181]">HTTPS: {proxyConfig.httpsProxy || 'None'}</p>
+                        <p className="text-[11px] text-[#627181]">No Proxy: {proxyConfig.noProxy.join(', ') || 'None'}</p>
                       </div>
                     )}
                     <div className="flex gap-2 items-center">
@@ -1052,8 +1052,8 @@ export function SettingsPage() {
             {activeTab === 'usage' && (
               <>
                 <div className="mb-6">
-                  <h1 className="text-[26px] font-semibold tracking-tight text-[#faf9f5]">Usage</h1>
-                  <p className="mt-1 text-[13px] text-[#6c6a64]">See how much you've used each model</p>
+                  <h1 className="text-[26px] font-semibold tracking-tight text-[#eef3f8]">Usage</h1>
+                  <p className="mt-1 text-[13px] text-[#627181]">See how much you've used each model</p>
                 </div>
                   <ModelMetricsPanel variant="page" />
               </>
@@ -1062,18 +1062,18 @@ export function SettingsPage() {
             {activeTab === 'about' && (
               <>
                 <div className="mb-6">
-                  <h1 className="text-[26px] font-semibold tracking-tight text-[#faf9f5]">About</h1>
-                  <p className="mt-1 text-[13px] text-[#6c6a64]">The app itself, plus how to report problems and get in touch</p>
+                  <h1 className="text-[26px] font-semibold tracking-tight text-[#eef3f8]">About</h1>
+                  <p className="mt-1 text-[13px] text-[#627181]">The app itself, plus how to report problems and get in touch</p>
                 </div>
                 <SectionCard>
                   <div className="text-center">
                     <img src="/logo.png" alt="OpenLLM Studio" className="w-16 h-16 mx-auto mb-4 rounded-2xl object-contain" />
-                    <h3 className="font-display text-xl tracking-display text-[#e8e4dc]">OpenLLM Studio</h3>
+                    <h3 className="font-display text-xl tracking-display text-[#d6dfe9]">OpenLLM Studio</h3>
                     <div className="flex items-center justify-center gap-2 mt-1">
-                      <p className="text-sm text-[#a09d96]">Version {APP_VERSION}</p>
+                      <p className="text-sm text-[#8d9cac]">Version {APP_VERSION}</p>
                       <PrioritySupportBadge />
                     </div>
-                    <p className="text-xs text-[#6c6a64] mt-4 max-w-sm mx-auto">
+                    <p className="text-xs text-[#627181] mt-4 max-w-sm mx-auto">
                       Your private AI assistant running entirely on your machine. No data leaves your computer.
                     </p>
                   </div>
@@ -1090,18 +1090,18 @@ export function SettingsPage() {
                   <SectionTitle hint="Found a bug? Report it directly from the app.">Report a Bug</SectionTitle>
                   <div className="space-y-3">
                     <div>
-                      <label className="block text-xs text-[#a09d96] mb-1.5">What happened?</label>
+                      <label className="block text-xs text-[#8d9cac] mb-1.5">What happened?</label>
                       <textarea
                         id="bug-description"
-                        className="w-full bg-[#141413] border border-[rgba(250,249,245,0.08)] rounded-lg p-3 text-sm text-[#e8e4dc] placeholder:text-[#4a4844] focus:outline-none focus:border-[rgba(250,249,245,0.2)] min-h-[100px] resize-y"
+                        className="w-full bg-[#0b1118] border border-[rgba(214,228,243,0.08)] rounded-lg p-3 text-sm text-[#d6dfe9] placeholder:text-[#3e4a59] focus:outline-none focus:border-[rgba(214,228,243,0.2)] min-h-[100px] resize-y"
                         placeholder="Describe the bug — what were you doing, what did you expect, what happened instead?"
                       />
                     </div>
                     <div>
-                      <label className="block text-xs text-[#a09d96] mb-1.5">Steps to reproduce (optional)</label>
+                      <label className="block text-xs text-[#8d9cac] mb-1.5">Steps to reproduce (optional)</label>
                       <textarea
                         id="bug-steps"
-                        className="w-full bg-[#141413] border border-[rgba(250,249,245,0.08)] rounded-lg p-3 text-sm text-[#e8e4dc] placeholder:text-[#4a4844] focus:outline-none focus:border-[rgba(250,249,245,0.2)] min-h-[60px] resize-y"
+                        className="w-full bg-[#0b1118] border border-[rgba(214,228,243,0.08)] rounded-lg p-3 text-sm text-[#d6dfe9] placeholder:text-[#3e4a59] focus:outline-none focus:border-[rgba(214,228,243,0.2)] min-h-[60px] resize-y"
                         placeholder="1. Open project...&#10;2. Click Run...&#10;3. ..."
                       />
                     </div>
@@ -1119,11 +1119,11 @@ export function SettingsPage() {
                           );
                           window.open(`https://github.com/Icecubesaad/OpenLLM-Studio/issues/new?title=${title}&body=${body}`, '_blank');
                         }}
-                        className="px-4 py-2 text-sm font-medium rounded-lg bg-[#C15F3C] text-white hover:bg-[#D06A47] transition-colors"
+                        className="px-4 py-2 text-sm font-medium rounded-lg bg-[#f7a41d] text-[#1b1203] hover:bg-[#D06A47] transition-colors"
                       >
                         Open Bug Report
                       </button>
-                      <span className="text-xs text-[#6c6a64]">
+                      <span className="text-xs text-[#627181]">
                         Opens a pre-filled GitHub issue with your app version and OS info
                       </span>
                     </div>
@@ -1147,7 +1147,7 @@ export function SettingsPage() {
                             const url = item.template ? `${base}?template=${item.template}` : base;
                             window.open(url, '_blank');
                           }}
-                          className="flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-lg bg-[#252320] hover:bg-[#2c2a26] text-[#B1ADA1] hover:text-[#e8e4dc] transition-colors border border-[rgba(250,249,245,0.06)]"
+                          className="flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-lg bg-[#1c2733] hover:bg-[#223041] text-[#a5b3c1] hover:text-[#d6dfe9] transition-colors border border-[rgba(214,228,243,0.06)]"
                         >
                           <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
                             <path strokeLinecap="round" strokeLinejoin="round" d={item.icon} />
@@ -1156,9 +1156,9 @@ export function SettingsPage() {
                         </button>
                       ))}
                     </div>
-                    <p className="text-xs text-[#6c6a64]">
+                    <p className="text-xs text-[#627181]">
                       Feedback opens a GitHub issue. You can also email{' '}
-                      <a href="mailto:hello@openllm.studio" className="text-[#a09d96] hover:underline">hello@openllm.studio</a>
+                      <a href="mailto:hello@openllm.studio" className="text-[#8d9cac] hover:underline">hello@openllm.studio</a>
                     </p>
                   </div>
                 </SectionCard>
@@ -1178,12 +1178,12 @@ export function SettingsPage() {
                         href={link.url}
                         target={link.url.startsWith('mailto') ? undefined : '_blank'}
                         rel="noopener noreferrer"
-                        className="flex items-center gap-3 px-4 py-3 rounded-lg bg-[#252320] hover:bg-[#2c2a26] border border-[rgba(250,249,245,0.06)] hover:border-[rgba(250,249,245,0.12)] transition-all group"
+                        className="flex items-center gap-3 px-4 py-3 rounded-lg bg-[#1c2733] hover:bg-[#223041] border border-[rgba(214,228,243,0.06)] hover:border-[rgba(214,228,243,0.12)] transition-all group"
                       >
-                        <svg className="w-5 h-5 text-[#6c6a64] group-hover:text-[#a09d96] transition-colors" fill="currentColor" viewBox="0 0 24 24">
+                        <svg className="w-5 h-5 text-[#627181] group-hover:text-[#8d9cac] transition-colors" fill="currentColor" viewBox="0 0 24 24">
                           <path d={link.icon} />
                         </svg>
-                        <span className="text-sm text-[#B1ADA1] group-hover:text-[#e8e4dc] transition-colors">{link.label}</span>
+                        <span className="text-sm text-[#a5b3c1] group-hover:text-[#d6dfe9] transition-colors">{link.label}</span>
                       </a>
                     ))}
                   </div>
@@ -1193,7 +1193,7 @@ export function SettingsPage() {
                 <SectionCard>
                   <SectionTitle hint="Export a diagnostic bundle if the app crashed or is misbehaving.">Export Diagnostics</SectionTitle>
                   <div className="space-y-3">
-                    <p className="text-xs text-[#a09d96] leading-relaxed">
+                    <p className="text-xs text-[#8d9cac] leading-relaxed">
                       Generates a text summary with your app version, OS, hardware info, and recent agent logs.
                       No personal data, API keys, or file contents are included. Attach this to your bug report.
                     </p>
@@ -1231,7 +1231,7 @@ export function SettingsPage() {
                         a.click();
                         URL.revokeObjectURL(url);
                       }}
-                      className="px-4 py-2 text-sm font-medium rounded-lg bg-[#252320] hover:bg-[#2c2a26] text-[#B1ADA1] hover:text-[#e8e4dc] transition-colors border border-[rgba(250,249,245,0.08)] flex items-center gap-2"
+                      className="px-4 py-2 text-sm font-medium rounded-lg bg-[#1c2733] hover:bg-[#223041] text-[#a5b3c1] hover:text-[#d6dfe9] transition-colors border border-[rgba(214,228,243,0.08)] flex items-center gap-2"
                     >
                       <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
                         <path strokeLinecap="round" strokeLinejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />

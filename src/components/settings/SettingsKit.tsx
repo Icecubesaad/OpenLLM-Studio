@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 /** zcode-style setting group: one boxed card, hairline-divided rows. */
 export function SettingsGroup({ children }: { children: ReactNode }) {
   return (
-    <div className="rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1f1e1b] divide-y divide-[rgba(250,249,245,0.05)] overflow-hidden">
+    <div className="rounded-xl border border-[rgba(214,228,243,0.07)] bg-[#151e27] divide-y divide-[rgba(214,228,243,0.05)] overflow-hidden">
       {children}
     </div>
   );
@@ -29,8 +29,8 @@ export function SettingsRow({
       <div className="px-4 py-3.5">
         <div className="flex items-center justify-between gap-6">
           <div className="min-w-0">
-            <div className="text-[13px] font-medium text-[#e8e4dc]">{title}</div>
-            {description && <p className="text-[12px] text-[#6c6a64] mt-0.5 leading-relaxed">{description}</p>}
+            <div className="text-[13px] font-medium text-[#d6dfe9]">{title}</div>
+            {description && <p className="text-[12px] text-[#627181] mt-0.5 leading-relaxed">{description}</p>}
           </div>
         </div>
         <div className="mt-3">{children}</div>
@@ -40,8 +40,8 @@ export function SettingsRow({
   return (
     <div className="flex items-center justify-between gap-6 px-4 py-3.5">
       <div className="min-w-0">
-        <div className="text-[13px] font-medium text-[#e8e4dc]">{title}</div>
-        {description && <p className="text-[12px] text-[#6c6a64] mt-0.5 leading-relaxed">{description}</p>}
+        <div className="text-[13px] font-medium text-[#d6dfe9]">{title}</div>
+        {description && <p className="text-[12px] text-[#627181] mt-0.5 leading-relaxed">{description}</p>}
       </div>
       <div className="shrink-0 flex items-center gap-2">{children}</div>
     </div>
@@ -61,8 +61,8 @@ export function GroupHeader({
   return (
     <div className="flex items-center justify-between gap-4 mb-2">
       <div className="flex items-baseline gap-2 min-w-0">
-        <span className="text-[13px] font-medium text-[#e8e4dc]">{title}</span>
-        {hint && <span className="text-[12px] text-[#6c6a64] truncate">{hint}</span>}
+        <span className="text-[13px] font-medium text-[#d6dfe9]">{title}</span>
+        {hint && <span className="text-[12px] text-[#627181] truncate">{hint}</span>}
       </div>
       {action && <div className="shrink-0 flex items-center gap-2">{action}</div>}
     </div>
@@ -72,7 +72,7 @@ export function GroupHeader({
 /** Muted footnote row pinned inside a group card. */
 export function GroupFootnote({ children }: { children: ReactNode }) {
   return (
-    <div className="px-4 py-2.5 text-[11px] text-[#6c6a64] leading-relaxed border-t border-[rgba(250,249,245,0.05)]">
+    <div className="px-4 py-2.5 text-[11px] text-[#627181] leading-relaxed border-t border-[rgba(214,228,243,0.05)]">
       {children}
     </div>
   );
@@ -80,5 +80,5 @@ export function GroupFootnote({ children }: { children: ReactNode }) {
 
 /** Compact control styles so inputs/selects sit cleanly inside a row. */
 export const rowInputClass =
-  'h-9 rounded-lg bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] px-3 text-[13px] text-[#e8e4dc] placeholder-[#6c6a64] focus:outline-none focus:border-[rgba(250,249,245,0.25)] transition-colors disabled:opacity-50';
+  'h-9 rounded-lg bg-[#101820] border border-[rgba(214,228,243,0.07)] px-3 text-[13px] text-[#d6dfe9] placeholder-[#627181] focus:outline-none focus:border-[rgba(214,228,243,0.25)] transition-colors disabled:opacity-50';
 export const rowSelectClass = `${rowInputClass} appearance-none cursor-pointer pr-8`;

@@ -101,7 +101,7 @@ export function BackupSection() {
           <button
             onClick={() => void handleBackup()}
             disabled={backingUp}
-            className="h-9 px-4 text-[11px] font-medium rounded-lg bg-[#5a9a6e] hover:bg-[#4A8460] text-white transition-colors disabled:opacity-50"
+            className="h-9 px-4 text-[11px] font-medium rounded-lg bg-[#3fb596] hover:bg-[#4A8460] text-white transition-colors disabled:opacity-50"
           >
             {backingUp ? 'Backing up…' : 'Back up now'}
           </button>
@@ -113,7 +113,7 @@ export function BackupSection() {
           className={`mt-3 p-3 rounded-xl border text-xs ${
             notice.tone === 'ok'
               ? 'bg-[rgba(90,154,110,0.08)] border-[rgba(90,154,110,0.25)] text-[#8ecba4]'
-              : 'bg-[#252320] border-[rgba(250,249,245,0.08)] text-red-400'
+              : 'bg-[#1c2733] border-[rgba(214,228,243,0.08)] text-red-400'
           }`}
         >
           {notice.text}
@@ -122,11 +122,11 @@ export function BackupSection() {
 
       <div className="mt-4">
         {loading ? (
-          <p className="text-[11px] text-[#6c6a64]">Loading backups…</p>
+          <p className="text-[11px] text-[#627181]">Loading backups…</p>
         ) : backups.length === 0 ? (
-          <div className="p-4 rounded-lg border border-dashed border-[rgba(250,249,245,0.08)] text-center">
-            <p className="text-[12px] text-[#6c6a64]">No backups yet.</p>
-            <p className="text-[11px] text-[#4a4844] mt-0.5">
+          <div className="p-4 rounded-lg border border-dashed border-[rgba(214,228,243,0.08)] text-center">
+            <p className="text-[12px] text-[#627181]">No backups yet.</p>
+            <p className="text-[11px] text-[#3e4a59] mt-0.5">
               Backups live in <span className="font-mono">app-data/backups/</span>
             </p>
           </div>
@@ -140,24 +140,24 @@ export function BackupSection() {
               >
                 {confirmingPath === backup.path ? (
                   <div className="flex items-center gap-1.5 flex-shrink-0">
-                    <span className="text-[10px] text-[#a09d96] mr-1">Restore this backup?</span>
+                    <span className="text-[10px] text-[#8d9cac] mr-1">Restore this backup?</span>
                     <button
                       onClick={() => void handleRestore(backup.path)}
                       disabled={restoringPath === backup.path}
-                      className="px-2.5 py-1 text-[10px] font-medium rounded-md bg-[#C15F3C] hover:bg-[#A84E2F] text-white transition-colors disabled:opacity-50"
+                      className="px-2.5 py-1 text-[10px] font-medium rounded-md bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] transition-colors disabled:opacity-50"
                     >
                       {restoringPath === backup.path ? 'Restoring…' : 'Confirm'}
                     </button>
                     <button
                       onClick={() => setConfirmingPath(null)}
-                      className="px-2.5 py-1 text-[10px] font-medium rounded-md bg-[#3a3833] hover:bg-[#4a4844] text-[#e8e4dc] transition-colors"
+                      className="px-2.5 py-1 text-[10px] font-medium rounded-md bg-[#2c3a4b] hover:bg-[#3e4a59] text-[#d6dfe9] transition-colors"
                     >
                       Cancel
                     </button>
                   </div>
                 ) : confirmingDeletePath === backup.path ? (
                   <div className="flex items-center gap-1.5 flex-shrink-0">
-                    <span className="text-[10px] text-[#a09d96] mr-1">Delete this backup?</span>
+                    <span className="text-[10px] text-[#8d9cac] mr-1">Delete this backup?</span>
                     <button
                       onClick={() => {
                         setConfirmingDeletePath(null);
@@ -169,7 +169,7 @@ export function BackupSection() {
                     </button>
                     <button
                       onClick={() => setConfirmingDeletePath(null)}
-                      className="px-2.5 py-1 text-[10px] font-medium rounded-md bg-[#3a3833] hover:bg-[#4a4844] text-[#e8e4dc] transition-colors"
+                      className="px-2.5 py-1 text-[10px] font-medium rounded-md bg-[#2c3a4b] hover:bg-[#3e4a59] text-[#d6dfe9] transition-colors"
                     >
                       Cancel
                     </button>
@@ -178,14 +178,14 @@ export function BackupSection() {
                   <div className="flex items-center gap-1.5 flex-shrink-0">
                     <button
                       onClick={() => setConfirmingPath(backup.path)}
-                      className="px-2.5 py-1 text-[10px] font-medium rounded-md bg-[#3a3833] hover:bg-[#4a4844] text-[#e8e4dc] transition-colors"
+                      className="px-2.5 py-1 text-[10px] font-medium rounded-md bg-[#2c3a4b] hover:bg-[#3e4a59] text-[#d6dfe9] transition-colors"
                       title="Restore this backup"
                     >
                       Restore
                     </button>
                     <button
                       onClick={() => setConfirmingDeletePath(backup.path)}
-                      className="px-2.5 py-1 text-[10px] font-medium rounded-md bg-[#3a3833] hover:bg-[rgba(190,80,80,0.2)] hover:text-red-400 text-[#a09d96] transition-colors"
+                      className="px-2.5 py-1 text-[10px] font-medium rounded-md bg-[#2c3a4b] hover:bg-[rgba(190,80,80,0.2)] hover:text-red-400 text-[#8d9cac] transition-colors"
                       title="Delete this backup"
                     >
                       Delete

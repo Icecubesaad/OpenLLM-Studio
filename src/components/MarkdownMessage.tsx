@@ -68,11 +68,11 @@ function CodeBlock({
           type="button"
           data-testid="code-copy-button"
           onClick={handleCopy}
-          className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[#303846] px-2 text-[11px] font-medium text-[#D8DEE9] transition-all hover:border-[#C15F3C] hover:text-white"
+          className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[#303846] px-2 text-[11px] font-medium text-[#D8DEE9] transition-all hover:border-[#f7a41d] hover:text-white"
           title="Copy code"
         >
           {copied ? (
-            <svg className="h-3.5 w-3.5 text-[#7AC090]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <svg className="h-3.5 w-3.5 text-[#5fd3b3]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M5 13l4 4L19 7" />
             </svg>
           ) : (
@@ -98,9 +98,9 @@ export function MarkdownMessage({ content, streaming = false, className }: Markd
         '[&>:first-child]:mt-0 [&>:last-child]:mb-0 [&_p]:my-3 [&_ul]:my-3 [&_ol]:my-3 [&_li]:my-1',
         '[&_h1]:text-xl [&_h1]:font-semibold [&_h2]:text-lg [&_h2]:font-semibold [&_h3]:text-base [&_h3]:font-semibold',
         '[&_a]:text-[#E28B68] [&_a]:no-underline hover:[&_a]:underline',
-        '[&_blockquote]:border-l-2 [&_blockquote]:border-[#C15F3C] [&_blockquote]:pl-3 [&_blockquote]:text-[#B8C0CC]',
+        '[&_blockquote]:border-l-2 [&_blockquote]:border-[#f7a41d] [&_blockquote]:pl-3 [&_blockquote]:text-[#B8C0CC]',
         '[&_:not(pre)>code]:rounded-md [&_:not(pre)>code]:border [&_:not(pre)>code]:border-[#2A2F38] [&_:not(pre)>code]:bg-[#11161D] [&_:not(pre)>code]:px-1.5 [&_:not(pre)>code]:py-0.5 [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-[12px] [&_:not(pre)>code]:text-[#F0B58D] [&_:not(pre)>code]:before:content-[\'\'] [&_:not(pre)>code]:after:content-[\'\']',
-        streaming && 'after:ml-1 after:inline-block after:h-4 after:w-1.5 after:animate-pulse after:rounded-sm after:bg-[#C15F3C] after:align-middle',
+        streaming && 'after:ml-1 after:inline-block after:h-4 after:w-1.5 after:animate-pulse after:rounded-sm after:bg-[#f7a41d] after:align-middle',
         className,
       )}
       components={{

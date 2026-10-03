@@ -15,19 +15,19 @@ export function ModelLibraryPage() {
   }, []);
 
   return (
-    <div className="flex flex-col h-full min-h-0 bg-[#141413]">
+    <div className="flex flex-col h-full min-h-0 bg-[#0b1118]">
       <CustomTitleBar />
 
-      <div className="flex items-center justify-between px-8 py-5 border-b border-[rgba(250,249,245,0.05)] bg-[#1a1a18]">
+      <div className="flex items-center justify-between px-8 py-5 border-b border-[rgba(214,228,243,0.05)] bg-[#101820]">
         <div>
-          <h1 className="font-display text-2xl tracking-display text-[#e8e4dc]">Model Library</h1>
-          <p className="text-xs text-[#6c6a64] font-mono mt-0.5">Download and manage your AI models</p>
+          <h1 className="font-display text-2xl tracking-display text-[#d6dfe9]">Model Library</h1>
+          <p className="text-xs text-[#627181] font-mono mt-0.5">Download and manage your AI models</p>
         </div>
         <div className="flex items-center gap-3">
           <img src="/animation-logo.gif" alt="" className="w-8 h-8 object-contain" />
           <button
             onClick={() => setShowWizard(true)}
-            className="px-5 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors"
+            className="px-5 py-2.5 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-xs font-medium transition-colors"
           >
             Get your first model — guided setup
           </button>
@@ -40,15 +40,15 @@ export function ModelLibraryPage() {
 
       {showWizard && (
         <div className="fixed inset-x-0 top-10 bottom-0 bg-black/70 flex items-center justify-center z-50 p-6">
-          <div className="bg-[#1a1a18] rounded-2xl shadow-2xl max-w-4xl w-full max-h-[90vh] overflow-hidden border border-[rgba(250,249,245,0.08)] flex flex-col">
-            <div className="flex items-center justify-between px-8 py-5 border-b border-[rgba(250,249,245,0.05)]">
+          <div className="bg-[#101820] rounded-2xl shadow-2xl max-w-4xl w-full max-h-[90vh] overflow-hidden border border-[rgba(214,228,243,0.08)] flex flex-col">
+            <div className="flex items-center justify-between px-8 py-5 border-b border-[rgba(214,228,243,0.05)]">
               <div>
-                <h2 className="font-display text-xl tracking-display text-[#e8e4dc]">Model Setup Wizard</h2>
-                <p className="text-xs text-[#6c6a64] font-mono mt-0.5">Answer a few questions — we'll suggest a model that fits your computer</p>
+                <h2 className="font-display text-xl tracking-display text-[#d6dfe9]">Model Setup Wizard</h2>
+                <p className="text-xs text-[#627181] font-mono mt-0.5">Answer a few questions — we'll suggest a model that fits your computer</p>
               </div>
               <button
                 onClick={() => setShowWizard(false)}
-                className="text-[#a09d96] hover:text-[#e8e4dc] hover:bg-[#252320] rounded-lg p-2 transition-colors"
+                className="text-[#8d9cac] hover:text-[#d6dfe9] hover:bg-[#1c2733] rounded-lg p-2 transition-colors"
                 aria-label="Close wizard"
               >
                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">

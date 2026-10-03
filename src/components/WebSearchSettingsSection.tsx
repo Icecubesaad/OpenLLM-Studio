@@ -7,7 +7,7 @@ interface WebSearchSettingsSectionProps {
 
 function SectionCard({ children }: { children: React.ReactNode }) {
   return (
-    <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-6">
+    <div className="bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)] p-6">
       {children}
     </div>
   );
@@ -17,10 +17,10 @@ function SectionTitle({ children, hint }: { children: React.ReactNode; hint?: st
   return (
     <div className="mb-5">
       <>
-            <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">search</div>
-            <h3 className="mt-1 font-display text-lg tracking-display text-[#faf9f5]">{children}</h3>
+            <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#8d9cac]">search</div>
+            <h3 className="mt-1 font-display text-lg tracking-display text-[#eef3f8]">{children}</h3>
           </>
-      {hint && <p className="text-xs text-[#6c6a64] mt-1">{hint}</p>}
+      {hint && <p className="text-xs text-[#627181] mt-1">{hint}</p>}
     </div>
   );
 }
@@ -44,16 +44,16 @@ function SettingsInput({
 }) {
   return (
     <div>
-      <label className="text-xs font-medium text-[#a09d96] block mb-2">{label}</label>
+      <label className="text-xs font-medium text-[#8d9cac] block mb-2">{label}</label>
       <input
         type={type}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
         disabled={disabled}
-        className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] placeholder-[#6c6a64] focus:outline-none focus:border-[rgba(250,249,245,0.25)] transition-colors disabled:opacity-50"
+        className="w-full px-4 py-3 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-xl text-sm text-[#d6dfe9] placeholder-[#627181] focus:outline-none focus:border-[rgba(214,228,243,0.25)] transition-colors disabled:opacity-50"
       />
-      {hint && <p className="text-[11px] text-[#6c6a64] mt-2">{hint}</p>}
+      {hint && <p className="text-[11px] text-[#627181] mt-2">{hint}</p>}
     </div>
   );
 }
@@ -75,18 +75,18 @@ function SettingsSelect({
 }) {
   return (
     <div>
-      <label className="text-xs font-medium text-[#a09d96] block mb-2">{label}</label>
+      <label className="text-xs font-medium text-[#8d9cac] block mb-2">{label}</label>
       <select
         value={value}
         onChange={(e) => onChange(e.target.value)}
         disabled={disabled}
-        className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] focus:outline-none focus:border-[rgba(250,249,245,0.25)] transition-colors appearance-none cursor-pointer disabled:opacity-50"
+        className="w-full px-4 py-3 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-xl text-sm text-[#d6dfe9] focus:outline-none focus:border-[rgba(214,228,243,0.25)] transition-colors appearance-none cursor-pointer disabled:opacity-50"
       >
         {options.map((opt) => (
           <option key={opt.value} value={opt.value}>{opt.label}</option>
         ))}
       </select>
-      {hint && <p className="text-[11px] text-[#6c6a64] mt-2">{hint}</p>}
+      {hint && <p className="text-[11px] text-[#627181] mt-2">{hint}</p>}
     </div>
   );
 }

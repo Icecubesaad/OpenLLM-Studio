@@ -58,12 +58,12 @@ export function TeamAdminPage() {
 
   if (!isTeamOrAbove) {
     return (
-      <div className="h-full flex flex-col bg-[#141413]">
+      <div className="h-full flex flex-col bg-[#0b1118]">
         <CustomTitleBar />
         <div className="flex-1 flex items-center justify-center">
           <div className="text-center max-w-md p-8">
-            <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-[#252320] border border-[rgba(250,249,245,0.07)] flex items-center justify-center">
-              <svg className="w-8 h-8 text-[#6c6a64]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.6}>
+            <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-[#1c2733] border border-[rgba(214,228,243,0.07)] flex items-center justify-center">
+              <svg className="w-8 h-8 text-[#627181]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.6}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
               </svg>
             </div>
@@ -75,14 +75,14 @@ export function TeamAdminPage() {
   }
 
   return (
-    <div className="h-full min-h-0 flex flex-col bg-[#141413]">
+    <div className="h-full min-h-0 flex flex-col bg-[#0b1118]">
       <CustomTitleBar />
       <div className="flex flex-1 overflow-hidden">
         {/* Sidebar — matches SettingsPage exactly */}
-        <div className="w-56 border-r border-[rgba(250,249,245,0.05)] flex flex-col bg-[#1a1a18]">
-          <div className="px-5 py-5 border-b border-[rgba(250,249,245,0.05)]">
-            <h1 className="font-display text-xl tracking-display text-[#e8e4dc]">Team Admin</h1>
-            <p className="text-[11px] text-[#6c6a64] mt-0.5 font-mono">
+        <div className="w-56 border-r border-[rgba(214,228,243,0.05)] flex flex-col bg-[#101820]">
+          <div className="px-5 py-5 border-b border-[rgba(214,228,243,0.05)]">
+            <h1 className="font-display text-xl tracking-display text-[#d6dfe9]">Team Admin</h1>
+            <p className="text-[11px] text-[#627181] mt-0.5 font-mono">
               {licenseTier === 'team' ? 'Team' : 'Enterprise'} · {teamHostStatus.running ? 'Host Active' : 'Host Offline'}
             </p>
           </div>
@@ -95,11 +95,11 @@ export function TeamAdminPage() {
                   onClick={() => setActiveTab(tab.id)}
                   className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-[13px] transition-all ${
                     active
-                      ? 'bg-[#1f1e1b] text-[#faf9f5]'
-                      : 'text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.03)]'
+                      ? 'bg-[#151e27] text-[#eef3f8]'
+                      : 'text-[#627181] hover:text-[#8d9cac] hover:bg-[rgba(214,228,243,0.03)]'
                   }`}
                 >
-                  <svg className={`w-4 h-4 ${active ? 'text-[#C15F3C]' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8}>
+                  <svg className={`w-4 h-4 ${active ? 'text-[#f7a41d]' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8}>
                     <path strokeLinecap="round" strokeLinejoin="round" d={tab.icon} />
                   </svg>
                   {tab.label}

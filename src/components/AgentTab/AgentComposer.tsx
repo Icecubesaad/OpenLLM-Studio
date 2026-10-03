@@ -819,8 +819,8 @@ export function AgentComposer({
       {/* Main input box — single calm surface; all state lives in the footer row */}
         <div className={`rounded-xl transition-colors duration-150 ${
           variant === 'inline'
-            ? 'bg-[#171716] border border-white/[0.07] focus-within:border-white/[0.14]'
-            : 'bg-[#171716]'
+            ? 'bg-[#0f161d] border border-white/[0.07] focus-within:border-white/[0.14]'
+            : 'bg-[#0f161d]'
         }`}>
           <div className={`relative p-4 pb-2 ${hasMessages ? 'pr-12' : ''}`}>
             <textarea
@@ -835,7 +835,7 @@ export function AgentComposer({
                   : `${placeholder}  (@ files/folders)`
               }
               rows={1}
-              className="w-full bg-transparent text-[14px] text-[#faf9f5] placeholder-[#4a4844] resize-none outline-none border-none focus:ring-0 min-h-[28px] max-h-[160px] leading-relaxed"
+              className="w-full bg-transparent text-[14px] text-[#eef3f8] placeholder-[#3e4a59] resize-none outline-none border-none focus:ring-0 min-h-[28px] max-h-[160px] leading-relaxed"
             />
             {/* Slash command picker — minimal, matches app chrome */}
             {slashQuery !== null && (() => {
@@ -846,7 +846,7 @@ export function AgentComposer({
               );
               if (filtered.length === 0) return null;
               return (
-                <div className="absolute left-2 bottom-full mb-1.5 w-[260px] bg-[#1a1a18] border border-[rgba(250,249,245,0.08)] rounded-lg shadow-[0_8px_24px_-8px_rgba(0,0,0,0.55)] overflow-hidden z-20 py-0.5 max-h-[260px] overflow-y-auto">
+                <div className="absolute left-2 bottom-full mb-1.5 w-[260px] bg-[#101820] border border-[rgba(214,228,243,0.08)] rounded-lg shadow-[0_8px_24px_-8px_rgba(0,0,0,0.55)] overflow-hidden z-20 py-0.5 max-h-[260px] overflow-y-auto">
                   {filtered.map((entry, idx) => (
                     <button
                       key={entry.id}
@@ -861,12 +861,12 @@ export function AgentComposer({
                       }}
                       className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-left transition-colors ${
                         idx === slashIndex
-                          ? 'bg-[rgba(250,249,245,0.06)] text-[#faf9f5]'
-                          : 'text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] hover:text-[#e8e4dc]'
+                          ? 'bg-[rgba(214,228,243,0.06)] text-[#eef3f8]'
+                          : 'text-[#8d9cac] hover:bg-[rgba(214,228,243,0.04)] hover:text-[#d6dfe9]'
                       }`}
                     >
                       <span className="font-mono text-[12px]">{entry.id}</span>
-                      <span className="text-[10px] text-[#4a4844] truncate">{entry.label}</span>
+                      <span className="text-[10px] text-[#3e4a59] truncate">{entry.label}</span>
                     </button>
                   ))}
                 </div>
@@ -881,7 +881,7 @@ export function AgentComposer({
               );
               if (filteredSkills.length === 0) return null;
               return (
-                <div className="absolute left-2 bottom-full mb-1 min-w-[240px] max-w-[320px] bg-[#141413] border border-[rgba(250,249,245,0.07)] rounded-xl shadow-2xl overflow-hidden z-20 flex flex-col max-h-[200px] overflow-y-auto">
+                <div className="absolute left-2 bottom-full mb-1 min-w-[240px] max-w-[320px] bg-[#0b1118] border border-[rgba(214,228,243,0.07)] rounded-xl shadow-2xl overflow-hidden z-20 flex flex-col max-h-[200px] overflow-y-auto">
                   {filteredSkills.map((skill, idx) => (
                     <button
                       key={skill.id}
@@ -889,12 +889,12 @@ export function AgentComposer({
                       onClick={(e) => { e.preventDefault(); applySkill(skill.id); }}
                       onMouseDown={(e) => { e.preventDefault(); applySkill(skill.id); }}
                       className={`flex items-center gap-3 px-3 py-2 text-left text-[13px] ${
-                        idx === skillIndex ? 'bg-[rgba(193,95,60,0.15)] text-[#e8e4dc]' : 'text-[#a09d96] hover:bg-[rgba(250,249,245,0.05)]'
+                        idx === skillIndex ? 'bg-[rgba(247,164,29,0.15)] text-[#d6dfe9]' : 'text-[#8d9cac] hover:bg-[rgba(214,228,243,0.05)]'
                       }`}
                     >
                       <div className="flex flex-col overflow-hidden">
-                        <span className="font-mono text-[12px] text-[#e8e4dc] leading-tight truncate">{skill.name}</span>
-                        <span className="text-[11px] text-[#6c6a64] truncate mt-0.5">{skill.description}</span>
+                        <span className="font-mono text-[12px] text-[#d6dfe9] leading-tight truncate">{skill.name}</span>
+                        <span className="text-[11px] text-[#627181] truncate mt-0.5">{skill.description}</span>
                       </div>
                     </button>
                   ))}
@@ -909,14 +909,14 @@ export function AgentComposer({
                 (s) => (s.name ?? '').toLowerCase().includes(q) || (s.transport ?? '').toLowerCase().includes(q),
               );
               return (
-                <div className="absolute left-2 bottom-full mb-1 min-w-[260px] max-w-[340px] bg-[#141413] border border-[rgba(250,249,245,0.07)] rounded-xl shadow-2xl overflow-hidden z-20 flex flex-col max-h-[220px]">
-                  <div className="px-3 py-1.5 border-b border-[rgba(250,249,245,0.06)] flex items-center justify-between">
-                    <span className="text-[10px] uppercase tracking-wider text-[#6c6a64] font-semibold">
+                <div className="absolute left-2 bottom-full mb-1 min-w-[260px] max-w-[340px] bg-[#0b1118] border border-[rgba(214,228,243,0.07)] rounded-xl shadow-2xl overflow-hidden z-20 flex flex-col max-h-[220px]">
+                  <div className="px-3 py-1.5 border-b border-[rgba(214,228,243,0.06)] flex items-center justify-between">
+                    <span className="text-[10px] uppercase tracking-wider text-[#627181] font-semibold">
                       MCP servers
                     </span>
                     <button
                       type="button"
-                      className="text-[10px] text-[#C15F3C] hover:underline"
+                      className="text-[10px] text-[#f7a41d] hover:underline"
                       onMouseDown={(e) => {
                         e.preventDefault();
                         setMcpQuery(null);
@@ -929,7 +929,7 @@ export function AgentComposer({
                   </div>
                   <div className="overflow-y-auto max-h-[180px]">
                     {filteredMcps.length === 0 ? (
-                      <div className="px-3 py-3 text-[12px] text-[#6c6a64]">
+                      <div className="px-3 py-3 text-[12px] text-[#627181]">
                         {availableMcps.length === 0
                           ? 'No MCP servers configured. Open Manage to add one.'
                           : 'No match — try another name.'}
@@ -949,21 +949,21 @@ export function AgentComposer({
                           }}
                           className={`w-full flex items-center gap-3 px-3 py-2 text-left text-[13px] ${
                             idx === mcpIndex
-                              ? 'bg-[rgba(193,95,60,0.15)] text-[#e8e4dc]'
-                              : 'text-[#a09d96] hover:bg-[rgba(250,249,245,0.05)]'
+                              ? 'bg-[rgba(247,164,29,0.15)] text-[#d6dfe9]'
+                              : 'text-[#8d9cac] hover:bg-[rgba(214,228,243,0.05)]'
                           }`}
                         >
                           <span
                             className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
-                              server.running ? 'bg-[#7AC090]' : 'bg-[#4a4844]'
+                              server.running ? 'bg-[#5fd3b3]' : 'bg-[#3e4a59]'
                             }`}
                             title={server.running ? 'Running' : 'Stopped'}
                           />
                           <div className="flex flex-col overflow-hidden min-w-0">
-                            <span className="font-mono text-[12px] text-[#e8e4dc] leading-tight truncate">
+                            <span className="font-mono text-[12px] text-[#d6dfe9] leading-tight truncate">
                               {server.name}
                             </span>
-                            <span className="text-[11px] text-[#6c6a64] truncate mt-0.5">
+                            <span className="text-[11px] text-[#627181] truncate mt-0.5">
                               {server.transport}
                               {server.tool_count > 0 ? ` · ${server.tool_count} tools` : ''}
                               {server.error ? ` · ${server.error}` : ''}
@@ -979,7 +979,7 @@ export function AgentComposer({
 
             {mentionQuery !== null && mentionResults.length > 0 && (
               <ul
-                className="absolute left-3 right-12 bottom-full z-30 mb-1 max-h-48 overflow-y-auto rounded-lg border border-[rgba(250,249,245,0.10)] bg-[#1a1a18] shadow-xl py-1"
+                className="absolute left-3 right-12 bottom-full z-30 mb-1 max-h-48 overflow-y-auto rounded-lg border border-[rgba(214,228,243,0.10)] bg-[#101820] shadow-xl py-1"
                 role="listbox"
               >
                 {mentionResults.map((s, i) => (
@@ -990,20 +990,20 @@ export function AgentComposer({
                       aria-selected={i === mentionIndex}
                       className={`w-full text-left px-3 py-1.5 text-[12px] flex items-center gap-2 ${
                         i === mentionIndex
-                          ? 'bg-[rgba(193,95,60,0.15)] text-[#e8e4dc]'
-                          : 'text-[#a09d96] hover:bg-[rgba(250,249,245,0.05)]'
+                          ? 'bg-[rgba(247,164,29,0.15)] text-[#d6dfe9]'
+                          : 'text-[#8d9cac] hover:bg-[rgba(214,228,243,0.05)]'
                       }`}
                       onMouseDown={(ev) => {
                         ev.preventDefault();
                         applyMention(s.value);
                       }}
                     >
-                      <span className="text-[10px] uppercase text-[#6c6a64] w-12 flex-shrink-0">
+                      <span className="text-[10px] uppercase text-[#627181] w-12 flex-shrink-0">
                         {s.type}
                       </span>
                       <span className="font-mono truncate">@{s.value}</span>
                       {s.detail && (
-                        <span className="text-[10px] text-[#4a4844] truncate ml-auto">{s.detail}</span>
+                        <span className="text-[10px] text-[#3e4a59] truncate ml-auto">{s.detail}</span>
                       )}
                     </button>
                   </li>
@@ -1014,12 +1014,12 @@ export function AgentComposer({
             {(attachment || attachError) && (
               <div className="mt-2 flex items-center gap-2 flex-wrap">
                 {attachment && (
-                  <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-[rgba(193,95,60,0.10)] text-[#e8e4dc] text-[11px] border border-[rgba(193,95,60,0.25)]">
+                  <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-[rgba(247,164,29,0.10)] text-[#d6dfe9] text-[11px] border border-[rgba(247,164,29,0.25)]">
                     {attachment.dataUrl ? (
                       <img
                         src={attachment.dataUrl}
                         alt={attachment.name}
-                        className="w-5 h-5 rounded object-cover flex-shrink-0 border border-[rgba(250,249,245,0.10)]"
+                        className="w-5 h-5 rounded object-cover flex-shrink-0 border border-[rgba(214,228,243,0.10)]"
                       />
                     ) : (
                     <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
@@ -1030,7 +1030,7 @@ export function AgentComposer({
                     <button
                       type="button"
                       onClick={() => setAttachment(null)}
-                      className="text-[#a09d96] hover:text-white transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+                      className="text-[#8d9cac] hover:text-white transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
                       title="Remove attachment"
                       aria-label="Remove attachment"
                     >
@@ -1128,7 +1128,7 @@ export function AgentComposer({
                   </button>
                   {modeDropdownOpen && (
                     <div
-                      className="absolute left-0 bottom-full mb-1.5 w-52 bg-[#171716] border border-white/[0.09] rounded-lg shadow-xl py-1 z-20"
+                      className="absolute left-0 bottom-full mb-1.5 w-52 bg-[#0f161d] border border-white/[0.09] rounded-lg shadow-xl py-1 z-20"
                       role="listbox"
                       aria-label="Agent access modes"
                     >
@@ -1196,7 +1196,7 @@ export function AgentComposer({
                       )}
                     </button>
                     {personaDropdownOpen && (
-                      <div className="absolute right-0 bottom-full mb-1.5 w-60 max-h-72 overflow-auto bg-[#171716] border border-white/[0.09] rounded-lg shadow-xl py-1 z-20" role="listbox" aria-label="Agent personas">
+                      <div className="absolute right-0 bottom-full mb-1.5 w-60 max-h-72 overflow-auto bg-[#0f161d] border border-white/[0.09] rounded-lg shadow-xl py-1 z-20" role="listbox" aria-label="Agent personas">
                         {/* No-persona option */}
                         <button
                           type="button"
@@ -1275,7 +1275,7 @@ export function AgentComposer({
                   </button>
                   {modelDropdownOpen && (
                     <div
-                      className="absolute right-0 bottom-full mb-1.5 w-64 max-h-72 overflow-auto bg-[#171716] border border-white/[0.09] rounded-lg shadow-xl py-1 z-20"
+                      className="absolute right-0 bottom-full mb-1.5 w-64 max-h-72 overflow-auto bg-[#0f161d] border border-white/[0.09] rounded-lg shadow-xl py-1 z-20"
                       role="listbox"
                       aria-label="Models"
                     >
@@ -1380,7 +1380,7 @@ export function AgentComposer({
                     disabled={(!text.trim() && !attachment) || disabled || isRunning}
                     title="Send message"
                     aria-label="Send message"
-                    className="w-7 h-7 flex items-center justify-center rounded-full bg-[#f0ede6] text-[#111110] hover:bg-white disabled:opacity-30 disabled:cursor-not-allowed transition-all shadow-sm font-bold"
+                    className="w-7 h-7 flex items-center justify-center rounded-full bg-[#f0ede6] text-[#090e14] hover:bg-white disabled:opacity-30 disabled:cursor-not-allowed transition-all shadow-sm font-bold"
                   >
                     <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5}>
                       <path strokeLinecap="round" strokeLinejoin="round" d="M5 10l7-7m0 0l7 7m-7-7v18" />
@@ -1432,25 +1432,25 @@ export function AgentComposer({
                 } : onBranchClick}
               />
               {branchDropdownOpen && (
-                <div className="absolute left-0 bottom-full mb-1.5 w-56 max-h-64 overflow-y-auto bg-[#141413] border border-[rgba(250,249,245,0.10)] rounded-xl shadow-[0_8px_32px_-8px_rgba(0,0,0,0.6)] py-1 z-20 animate-rise-in">
+                <div className="absolute left-0 bottom-full mb-1.5 w-56 max-h-64 overflow-y-auto bg-[#0b1118] border border-[rgba(214,228,243,0.10)] rounded-xl shadow-[0_8px_32px_-8px_rgba(0,0,0,0.6)] py-1 z-20 animate-rise-in">
                   {branchLoading ? (
-                    <div className="px-3 py-2 text-[11px] text-[#4a4844]">Loading branches…</div>
+                    <div className="px-3 py-2 text-[11px] text-[#3e4a59]">Loading branches…</div>
                   ) : branchError ? (
                     <div className="px-3 py-2 text-[11px] text-[#E07070] break-words">
                       {branchError}
                     </div>
                   ) : branches.length === 0 ? (
-                    <div className="px-3 py-2 text-[11px] text-[#4a4844]">No branches found</div>
+                    <div className="px-3 py-2 text-[11px] text-[#3e4a59]">No branches found</div>
                   ) : (
                     branches.map((b) => (
                       <button
                         key={b}
                         type="button"
                         onClick={() => switchBranch(b)}
-                        className={`w-full text-left px-3 py-1.5 text-[11px] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] ${
+                        className={`w-full text-left px-3 py-1.5 text-[11px] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d] ${
                           b === branchName
-                            ? 'bg-[rgba(193,95,60,0.10)] text-[#e8e4dc]'
-                            : 'text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] hover:text-[#e8e4dc]'
+                            ? 'bg-[rgba(247,164,29,0.10)] text-[#d6dfe9]'
+                            : 'text-[#8d9cac] hover:bg-[rgba(214,228,243,0.04)] hover:text-[#d6dfe9]'
                         }`}
                       >
                         {b}
@@ -1475,7 +1475,7 @@ export function AgentComposer({
   }
 
   return (
-    <div className="flex-shrink-0 px-4 py-3 bg-[#141413]">
+    <div className="flex-shrink-0 px-4 py-3 bg-[#0b1118]">
       <div className="max-w-[680px] mx-auto">
         {composerContent}
       </div>
@@ -1486,10 +1486,10 @@ export function AgentComposer({
 function ContextPill({ icon, label, onClick }: { icon: React.ReactNode; label: string; onClick?: () => void }) {
   const content = (
     <>
-      <span className="text-[#6c6a64]">{icon}</span>
+      <span className="text-[#627181]">{icon}</span>
       <span className="truncate max-w-[110px]">{label}</span>
       {onClick && (
-        <svg className="w-2.5 h-2.5 text-[#4a4844]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+        <svg className="w-2.5 h-2.5 text-[#3e4a59]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
           <path strokeLinecap="round" strokeLinejoin="round" d="M6 9l6 6 6-6" />
         </svg>
       )}
@@ -1497,7 +1497,7 @@ function ContextPill({ icon, label, onClick }: { icon: React.ReactNode; label: s
   );
   if (!onClick) {
     return (
-      <div className="flex items-center gap-1 px-2 py-1 rounded-md bg-[rgba(250,249,245,0.03)] text-[11px] text-[#6c6a64] border border-[rgba(250,249,245,0.04)]">
+      <div className="flex items-center gap-1 px-2 py-1 rounded-md bg-[rgba(214,228,243,0.03)] text-[11px] text-[#627181] border border-[rgba(214,228,243,0.04)]">
         {content}
       </div>
     );
@@ -1505,7 +1505,7 @@ function ContextPill({ icon, label, onClick }: { icon: React.ReactNode; label: s
   return (
     <button
       onClick={onClick}
-      className="flex items-center gap-1 px-2 py-1 rounded-md bg-[rgba(250,249,245,0.03)] text-[11px] text-[#6c6a64] border border-[rgba(250,249,245,0.04)] transition-all duration-150 hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.06)] hover:border-[rgba(250,249,245,0.08)] cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+      className="flex items-center gap-1 px-2 py-1 rounded-md bg-[rgba(214,228,243,0.03)] text-[11px] text-[#627181] border border-[rgba(214,228,243,0.04)] transition-all duration-150 hover:text-[#8d9cac] hover:bg-[rgba(214,228,243,0.06)] hover:border-[rgba(214,228,243,0.08)] cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
     >
       {content}
     </button>

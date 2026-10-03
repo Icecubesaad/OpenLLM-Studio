@@ -129,19 +129,19 @@ export function ClusterModePanel() {
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="font-display text-2xl tracking-display text-[#e8e4dc]">Cluster Mode</h2>
-        <p className="text-sm text-[#a09d96] mt-1">Distribute inference across multiple worker nodes</p>
+        <h2 className="font-display text-2xl tracking-display text-[#d6dfe9]">Cluster Mode</h2>
+        <p className="text-sm text-[#8d9cac] mt-1">Distribute inference across multiple worker nodes</p>
       </div>
 
       {showCoachmark && (
-        <div className="rounded-xl border border-[rgba(193,95,60,0.24)] bg-[rgba(193,95,60,0.08)] p-4">
+        <div className="rounded-xl border border-[rgba(247,164,29,0.24)] bg-[rgba(247,164,29,0.08)] p-4">
           <div className="flex items-start gap-3">
-            <div className="mt-0.5 h-4 w-4 rounded-full bg-[#C15F3C] flex items-center justify-center flex-shrink-0">
+            <div className="mt-0.5 h-4 w-4 rounded-full bg-[#f7a41d] flex items-center justify-center flex-shrink-0">
               <span className="text-[9px] font-bold text-white">?</span>
             </div>
             <div className="flex-1">
-              <h3 className="text-sm font-medium text-[#e8e4dc]">Welcome to Cluster Mode</h3>
-              <p className="text-xs text-[#a09d96] mt-1">
+              <h3 className="text-sm font-medium text-[#d6dfe9]">Welcome to Cluster Mode</h3>
+              <p className="text-xs text-[#8d9cac] mt-1">
                 Cluster Mode lets you spread inference across multiple worker GPUs on your LAN.
                 Start by enabling cluster mode, then add a worker from the{' '}
                 <button
@@ -150,7 +150,7 @@ export function ClusterModePanel() {
                     setActiveSubTab('workers');
                     handleAddWorker();
                   }}
-                  className="text-[#C15F3C] hover:underline font-medium"
+                  className="text-[#f7a41d] hover:underline font-medium"
                 >
                   Workers tab
                 </button>{' '}
@@ -160,7 +160,7 @@ export function ClusterModePanel() {
             <button
               type="button"
               onClick={dismissCoachmark}
-              className="text-[#a09d96] hover:text-[#e8e4dc] transition-colors"
+              className="text-[#8d9cac] hover:text-[#d6dfe9] transition-colors"
               aria-label="Dismiss cluster mode coachmark"
             >
               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -171,15 +171,15 @@ export function ClusterModePanel() {
         </div>
       )}
 
-      <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-6">
-        <div className="flex items-center gap-2 mb-5 border-b border-[rgba(250,249,245,0.07)] pb-3">
+      <div className="bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)] p-6">
+        <div className="flex items-center gap-2 mb-5 border-b border-[rgba(214,228,243,0.07)] pb-3">
           {subTabs.map((tab) => {
             const active = activeSubTab === tab.id;
             return (
               <button
                 key={tab.id}
                 onClick={() => setActiveSubTab(tab.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${active ? 'bg-[#C15F3C] text-white' : 'text-[#a09d96] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.05)]'}`}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${active ? 'bg-[#f7a41d] text-[#1b1203]' : 'text-[#8d9cac] hover:text-[#1b1203] hover:bg-[rgba(214,228,243,0.05)]'}`}
               >
                 {tab.label}
               </button>
@@ -203,7 +203,7 @@ export function ClusterModePanel() {
       </div>
 
       {isLoading && (
-        <div className="fixed bottom-4 right-4 rounded-lg bg-[#1f1e1b] border border-[rgba(250,249,245,0.07)] px-3 py-2 text-xs text-[#a09d96]">
+        <div className="fixed bottom-4 right-4 rounded-lg bg-[#151e27] border border-[rgba(214,228,243,0.07)] px-3 py-2 text-xs text-[#8d9cac]">
           Loading cluster…
         </div>
       )}

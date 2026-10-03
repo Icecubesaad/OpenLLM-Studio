@@ -27,13 +27,13 @@ export function HfTokenSection({ token, username, onValidate, onClear, isValidat
         title="HuggingFace"
         hint="Connect to download models straight from the Hub"
         action={username ? (
-          <span className="flex items-center gap-1.5 text-[11px] text-[#7bbf7b]">
-            <span className="h-1.5 w-1.5 rounded-full bg-[#5a9a6e]" />
+          <span className="flex items-center gap-1.5 text-[11px] text-[#5fd3b3]">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#3fb596]" />
             Connected as {username}
           </span>
         ) : (
-          <span className="flex items-center gap-1.5 text-[11px] text-[#6c6a64]">
-            <span className="h-1.5 w-1.5 rounded-full bg-[#6c6a64]" />
+          <span className="flex items-center gap-1.5 text-[11px] text-[#627181]">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#627181]" />
             Not connected
           </span>
         )}
@@ -53,14 +53,14 @@ export function HfTokenSection({ token, username, onValidate, onClear, isValidat
             />
             <button
               onClick={handleClear}
-              className="h-9 px-4 text-xs font-medium text-[#a09d96] hover:text-[#e8e4dc] rounded-lg transition-colors"
+              className="h-9 px-4 text-xs font-medium text-[#8d9cac] hover:text-[#d6dfe9] rounded-lg transition-colors"
             >
               Clear
             </button>
             <button
               onClick={handleValidate}
               disabled={isValidating || !tokenInput.trim()}
-              className="h-9 px-4 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
+              className="h-9 px-4 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
             >
               {isValidating ? 'Validating…' : 'Validate'}
             </button>

@@ -193,19 +193,19 @@ export function ChatPage({ dbPath }: ChatPageProps) {
   const activeConversation = currentConversation ?? syntheticConversation;
 
   return (
-    <div className="flex flex-col h-full min-h-0 bg-[#141413]">
+    <div className="flex flex-col h-full min-h-0 bg-[#0b1118]">
       <CustomTitleBar />
 
       <div className="flex flex-1 overflow-hidden">
-        <div data-testid="conversation-list" className={`w-64 border-r border-[rgba(250,249,245,0.07)] flex-col bg-[#1a1a18] ${appSidebarOpen ? 'flex' : 'hidden'}`}>
+        <div data-testid="conversation-list" className={`w-64 border-r border-[rgba(214,228,243,0.07)] flex-col bg-[#101820] ${appSidebarOpen ? 'flex' : 'hidden'}`}>
           <div className="p-4 pb-3">
             <div className="flex items-center justify-between">
-              <span className="text-[12px] font-medium uppercase tracking-wider text-[#6c6a64]">Recents</span>
+              <span className="text-[12px] font-medium uppercase tracking-wider text-[#627181]">Recents</span>
               <button
                 data-testid="new-chat"
                 onClick={createNewSession}
                 disabled={installedModels.length === 0 && modelOptions.length === 0}
-                className="p-1 rounded-md text-[#6c6a64] hover:text-[#C15F3C] hover:bg-[rgba(193,95,60,0.08)] transition-all disabled:opacity-40 disabled:cursor-not-allowed"
+                className="p-1 rounded-md text-[#627181] hover:text-[#f7a41d] hover:bg-[rgba(247,164,29,0.08)] transition-all disabled:opacity-40 disabled:cursor-not-allowed"
                 title="New chat"
               >
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -218,11 +218,11 @@ export function ChatPage({ dbPath }: ChatPageProps) {
           <div className="flex-1 overflow-y-auto px-2 py-1">
             {isLoadingConversations ? (
               <div className="text-center py-8">
-                <p className="text-[#6c6a64] text-xs">Loading conversations...</p>
+                <p className="text-[#627181] text-xs">Loading conversations...</p>
               </div>
             ) : conversations.length === 0 ? (
               <div className="text-center py-8">
-                <p className="text-[#6c6a64] text-xs">No conversations yet</p>
+                <p className="text-[#627181] text-xs">No conversations yet</p>
               </div>
             ) : (
               <div className="space-y-px">
@@ -234,19 +234,19 @@ export function ChatPage({ dbPath }: ChatPageProps) {
                       data-testid="conversation-item"
                       className={`group relative flex items-center rounded-lg transition-all duration-150 ${
                         isActive
-                          ? 'bg-[rgba(193,95,60,0.10)]'
-                          : 'hover:bg-[rgba(250,249,245,0.03)]'
+                          ? 'bg-[rgba(247,164,29,0.10)]'
+                          : 'hover:bg-[rgba(214,228,243,0.03)]'
                       }`}
                     >
                       {isActive && (
-                        <div className="absolute left-0 top-1/2 -translate-y-1/2 w-[3px] h-4 rounded-r-full bg-[#C15F3C]" />
+                        <div className="absolute left-0 top-1/2 -translate-y-1/2 w-[3px] h-4 rounded-r-full bg-[#f7a41d]" />
                       )}
                       <button
                         onClick={() => selectConversation(conversation.id)}
                         className="flex-1 text-left py-2.5 px-3 text-[13px] min-w-0"
                       >
                         <span className={`block truncate transition-colors ${
-                          isActive ? 'text-[#faf9f5] font-medium' : 'text-[#a09d96]'
+                          isActive ? 'text-[#eef3f8] font-medium' : 'text-[#8d9cac]'
                         }`}>
                           {conversation.title}
                         </span>
@@ -259,7 +259,7 @@ export function ChatPage({ dbPath }: ChatPageProps) {
                           e.stopPropagation();
                           void handleDeleteConversation(conversation.id);
                         }}
-                        className="mr-2 p-1 rounded-md opacity-0 group-hover:opacity-100 hover:bg-[rgba(239,68,68,0.12)] hover:text-[#ef4444] transition-all text-[#6c6a64]"
+                        className="mr-2 p-1 rounded-md opacity-0 group-hover:opacity-100 hover:bg-[rgba(239,68,68,0.12)] hover:text-[#ef4444] transition-all text-[#627181]"
                       >
                         <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -272,16 +272,16 @@ export function ChatPage({ dbPath }: ChatPageProps) {
             )}
           </div>
 
-          <div className="p-2 pt-4 border-t border-[rgba(250,249,245,0.07)]">
+          <div className="p-2 pt-4 border-t border-[rgba(214,228,243,0.07)]">
             <SemanticSearchPanel dbPath={dbPath} workspacePath="" />
           </div>
         </div>
 
-        <div className="flex-1 bg-[#141413]">
+        <div className="flex-1 bg-[#0b1118]">
           {isLoadingConversations ? (
             <div className="flex items-center justify-center h-full">
-              <div className="flex flex-col items-center gap-3 text-[#6c6a64]">
-                <div className="w-6 h-6 border-2 border-[#C15F3C] border-t-transparent rounded-full animate-spin" />
+              <div className="flex flex-col items-center gap-3 text-[#627181]">
+                <div className="w-6 h-6 border-2 border-[#f7a41d] border-t-transparent rounded-full animate-spin" />
                 <p className="text-sm">Loading conversations…</p>
               </div>
             </div>

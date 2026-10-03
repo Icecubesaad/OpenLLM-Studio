@@ -26,11 +26,11 @@ function formatElapsed(startedAt: number, endedAt?: number): string {
 function statusMeta(status: SubagentActivity['status']) {
   switch (status) {
     case 'running':
-      return { label: 'Running', dot: 'bg-[#a09d96] animate-pulse', text: 'text-[#a09d96]', tint: 'border-[rgba(250,249,245,0.12)] bg-[rgba(250,249,245,0.04)]' };
+      return { label: 'Running', dot: 'bg-[#8d9cac] animate-pulse', text: 'text-[#8d9cac]', tint: 'border-[rgba(214,228,243,0.12)] bg-[rgba(214,228,243,0.04)]' };
     case 'starting':
-      return { label: 'Starting', dot: 'bg-[#a09d96] animate-pulse', text: 'text-[#a09d96]', tint: 'border-[rgba(250,249,245,0.1)] bg-[rgba(250,249,245,0.03)]' };
+      return { label: 'Starting', dot: 'bg-[#8d9cac] animate-pulse', text: 'text-[#8d9cac]', tint: 'border-[rgba(214,228,243,0.1)] bg-[rgba(214,228,243,0.03)]' };
     case 'completed':
-      return { label: 'Completed', dot: 'bg-[#7AC090]', text: 'text-[#7AC090]', tint: 'border-[rgba(250,249,245,0.07)] bg-[rgba(250,249,245,0.015)]' };
+      return { label: 'Completed', dot: 'bg-[#5fd3b3]', text: 'text-[#5fd3b3]', tint: 'border-[rgba(214,228,243,0.07)] bg-[rgba(214,228,243,0.015)]' };
     default:
       return { label: 'Failed', dot: 'bg-[#E07070]', text: 'text-[#E07070]', tint: 'border-[rgba(224,112,112,0.25)] bg-[rgba(224,112,112,0.03)]' };
   }
@@ -47,13 +47,13 @@ function ToolCallRow({ call }: { call: SubagentToolCall }) {
   return (
     <div className="flex items-center gap-1.5 text-[11px] font-mono min-w-0">
       {running ? (
-        <Spinner className="w-3 h-3 text-[#a09d96] flex-shrink-0" />
+        <Spinner className="w-3 h-3 text-[#8d9cac] flex-shrink-0" />
       ) : failed ? (
         <svg className="w-3 h-3 text-[#E07070] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2} aria-hidden="true"><path strokeLinecap="round" d="m6 6 12 12M18 6 6 18" /></svg>
       ) : (
-        <svg className="w-3 h-3 text-[#7AC090] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2} aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" d="m5 13 4 4L19 7" /></svg>
+        <svg className="w-3 h-3 text-[#5fd3b3] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2} aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" d="m5 13 4 4L19 7" /></svg>
       )}
-      <span className={cn('flex-shrink-0', failed ? 'text-[#E07070]' : running ? 'text-[#a09d96]' : 'text-ink-muted')}>{call.name}</span>
+      <span className={cn('flex-shrink-0', failed ? 'text-[#E07070]' : running ? 'text-[#8d9cac]' : 'text-ink-muted')}>{call.name}</span>
       {call.summary && <span className="text-ink-faint truncate min-w-0" title={call.summary}>{call.summary}</span>}
     </div>
   );
@@ -62,13 +62,13 @@ function ToolCallRow({ call }: { call: SubagentToolCall }) {
 function reviewMeta(review: SubagentWorktreeReview) {
   switch (review.status) {
     case 'pending':
-      return { label: 'Pending review', text: 'text-[#a09d96]', border: 'border-[rgba(250,249,245,0.12)]', background: 'bg-[rgba(250,249,245,0.04)]' };
+      return { label: 'Pending review', text: 'text-[#8d9cac]', border: 'border-[rgba(214,228,243,0.12)]', background: 'bg-[rgba(214,228,243,0.04)]' };
     case 'blocked':
       return { label: 'Blocked', text: 'text-[#E07070]', border: 'border-[rgba(224,112,112,0.25)]', background: 'bg-[rgba(224,112,112,0.04)]' };
     case 'merged':
-      return { label: 'Merged', text: 'text-[#7AC090]', border: 'border-[rgba(122,192,144,0.2)]', background: 'bg-[rgba(122,192,144,0.04)]' };
+      return { label: 'Merged', text: 'text-[#5fd3b3]', border: 'border-[rgba(122,192,144,0.2)]', background: 'bg-[rgba(122,192,144,0.04)]' };
     case 'discarded':
-      return { label: 'Discarded', text: 'text-ink-muted', border: 'border-[rgba(250,249,245,0.08)]', background: 'bg-[rgba(250,249,245,0.025)]' };
+      return { label: 'Discarded', text: 'text-ink-muted', border: 'border-[rgba(214,228,243,0.08)]', background: 'bg-[rgba(214,228,243,0.025)]' };
   }
 }
 
@@ -117,25 +117,25 @@ function SubagentCard({ activity, onOpenFile }: { activity: SubagentActivity; on
         onClick={() => setExpanded((value) => !value)}
         aria-expanded={expanded}
         aria-label={`${expanded ? 'Collapse' : 'Expand'} ${activity.agentName}: ${activity.description}`}
-        className="w-full flex items-center gap-2 px-2.5 py-2 text-left min-w-0 hover:bg-[rgba(250,249,245,0.025)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+        className="w-full flex items-center gap-2 px-2.5 py-2 text-left min-w-0 hover:bg-[rgba(214,228,243,0.025)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
       >
         <StatusDot status={activity.status} />
         <span className={cn('flex-shrink-0 px-1.5 py-0.5 rounded-cta border text-[10px] font-mono font-medium', meta.tint, meta.text)}>{activity.agentName}</span>
         <span className="text-[12px] text-ink-muted truncate min-w-0 flex-1">{activity.description}</span>
-        {live && <span className="text-[10px] text-[#a09d96] font-mono tabular-nums flex-shrink-0">{activity.step}/{activity.maxSteps}</span>}
-        {activity.toolCalls.length > 0 && <span className="text-[10px] text-ink-faint font-mono flex-shrink-0 px-1 py-0.5 rounded bg-[rgba(250,249,245,0.04)]">{activity.toolCalls.length} tools</span>}
+        {live && <span className="text-[10px] text-[#8d9cac] font-mono tabular-nums flex-shrink-0">{activity.step}/{activity.maxSteps}</span>}
+        {activity.toolCalls.length > 0 && <span className="text-[10px] text-ink-faint font-mono flex-shrink-0 px-1 py-0.5 rounded bg-[rgba(214,228,243,0.04)]">{activity.toolCalls.length} tools</span>}
         <svg className={cn('w-3 h-3 text-ink-faint flex-shrink-0 transition-transform', expanded && 'rotate-180')} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2} aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" d="m19 9-7 7-7-7" /></svg>
       </button>
 
       {expanded && (
-        <div className="px-2.5 pb-2.5 space-y-2 min-w-0 border-t border-[rgba(250,249,245,0.06)] pt-2">
+        <div className="px-2.5 pb-2.5 space-y-2 min-w-0 border-t border-[rgba(214,228,243,0.06)] pt-2">
           {activity.toolCalls.length > 0 && (
             <section aria-label="Tool calls" className="space-y-1">
               <p className="text-[10px] text-ink-faint uppercase tracking-wide">Tool calls</p>
               <div className="space-y-1 pl-1">{activity.toolCalls.map((call, index) => <ToolCallRow key={`${call.name}-${index}`} call={call} />)}</div>
             </section>
           )}
-          {live && activity.currentTool && <div className="flex items-center gap-1.5 text-[11px] text-[#a09d96]"><Spinner className="w-3 h-3" /><span className="font-mono truncate">{activity.currentTool}</span></div>}
+          {live && activity.currentTool && <div className="flex items-center gap-1.5 text-[11px] text-[#8d9cac]"><Spinner className="w-3 h-3" /><span className="font-mono truncate">{activity.currentTool}</span></div>}
           {activity.filesRead.length > 0 && (
             <section aria-label="Files read" className="space-y-1">
               <p className="text-[10px] text-ink-faint uppercase tracking-wide">Files read</p>
@@ -148,7 +148,7 @@ function SubagentCard({ activity, onOpenFile }: { activity: SubagentActivity; on
                     type="button"
                     onClick={() => onOpenFile(path)}
                     title={`Open ${path}`}
-                    className="block w-full text-left text-[11px] text-ink-muted font-mono truncate pl-1 rounded hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.04)] transition-colors cursor-pointer"
+                    className="block w-full text-left text-[11px] text-ink-muted font-mono truncate pl-1 rounded hover:text-[#eef3f8] hover:bg-[rgba(214,228,243,0.04)] transition-colors cursor-pointer"
                   >
                     {name}
                   </button>
@@ -161,7 +161,7 @@ function SubagentCard({ activity, onOpenFile }: { activity: SubagentActivity; on
           )}
           <div className="flex items-center gap-1.5 text-[11px] text-ink-faint"><ClockIcon /><span>{formatElapsed(activity.startedAt, activity.endedAt)}</span></div>
           {activity.resultPreview && (
-            <div className={cn('rounded-cta p-2 border', activity.status === 'failed' ? 'border-[rgba(224,112,112,0.2)] bg-[rgba(224,112,112,0.04)]' : 'border-[rgba(250,249,245,0.06)] bg-[rgba(250,249,245,0.02)]')}>
+            <div className={cn('rounded-cta p-2 border', activity.status === 'failed' ? 'border-[rgba(224,112,112,0.2)] bg-[rgba(224,112,112,0.04)]' : 'border-[rgba(214,228,243,0.06)] bg-[rgba(214,228,243,0.02)]')}>
               <p className={cn('text-[10px] uppercase tracking-wide mb-1', activity.status === 'failed' ? 'text-[#E07070]' : 'text-ink-faint')}>{activity.status === 'failed' ? 'Error' : 'Result'}</p>
               <p className={cn('text-[12px] whitespace-pre-wrap break-words line-clamp-6', activity.status === 'failed' ? 'text-[#E07070]' : 'text-ink-soft')}>{activity.resultPreview}</p>
             </div>
@@ -184,7 +184,7 @@ function SubagentCard({ activity, onOpenFile }: { activity: SubagentActivity; on
                         key={path}
                         type="button"
                         onClick={() => onOpenFile(path)}
-                        className="block w-full text-left text-[11px] text-ink-muted font-mono truncate rounded px-1 hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.04)]"
+                        className="block w-full text-left text-[11px] text-ink-muted font-mono truncate rounded px-1 hover:text-[#eef3f8] hover:bg-[rgba(214,228,243,0.04)]"
                         title={`Open ${path}`}
                       >
                         {path}
@@ -286,20 +286,20 @@ export function SubagentsPanel({ sessionId, onOpenFile }: SubagentsPanelProps) {
   const failed = activities.filter((activity) => activity.status === 'failed').length;
 
   return (
-    <div className="h-full flex flex-col overflow-hidden min-w-0 bg-[#111110]">
-      <header className="flex-shrink-0 flex items-center gap-2 px-3 h-10 border-b border-[rgba(250,249,245,0.06)] min-w-0">
-        <SubagentIcon className="w-4 h-4 text-[#a09d96] flex-shrink-0" />
-        <h2 className="text-[12px] font-medium text-[#e8e4dc] flex-shrink-0">Subagents</h2>
+    <div className="h-full flex flex-col overflow-hidden min-w-0 bg-[#090e14]">
+      <header className="flex-shrink-0 flex items-center gap-2 px-3 h-10 border-b border-[rgba(214,228,243,0.06)] min-w-0">
+        <SubagentIcon className="w-4 h-4 text-[#8d9cac] flex-shrink-0" />
+        <h2 className="text-[12px] font-medium text-[#d6dfe9] flex-shrink-0">Subagents</h2>
         <div className="flex items-center gap-2 min-w-0 text-[10px]" aria-live="polite">
-          {running > 0 && <span className="text-[#a09d96] flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-[#a09d96] animate-pulse" />{running} running</span>}
-          {completed > 0 && <span className="text-[#7AC090]">{completed} done</span>}
+          {running > 0 && <span className="text-[#8d9cac] flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-[#8d9cac] animate-pulse" />{running} running</span>}
+          {completed > 0 && <span className="text-[#5fd3b3]">{completed} done</span>}
           {failed > 0 && <span className="text-[#E07070]">{failed} failed</span>}
         </div>
       </header>
       <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-2" aria-live="polite">
         {activities.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full text-center px-4">
-            <div className="w-10 h-10 rounded-xl bg-[rgba(250,249,245,0.03)] flex items-center justify-center mb-3"><SubagentIcon className="w-5 h-5 text-ink-faint" /></div>
+            <div className="w-10 h-10 rounded-xl bg-[rgba(214,228,243,0.03)] flex items-center justify-center mb-3"><SubagentIcon className="w-5 h-5 text-ink-faint" /></div>
             <p className="text-[13px] text-ink-muted">No subagent activity yet</p>
             <p className="text-[11px] text-ink-faint mt-1 max-w-[240px]">When the agent delegates work, live progress and completed results appear here for this chat.</p>
           </div>

@@ -49,7 +49,7 @@ interface ApprovalDialogProps {
 
 const TIER_STYLES: Record<ApprovalTier, { badge: string; label: string; icon: React.ReactNode }> = {
   'read-only': {
-    badge: 'bg-[#5a9a6e]/20 text-[#7AC090]',
+    badge: 'bg-[#3fb596]/20 text-[#5fd3b3]',
     label: 'Read-only',
     icon: (
       <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -59,7 +59,7 @@ const TIER_STYLES: Record<ApprovalTier, { badge: string; label: string; icon: Re
     ),
   },
   'workspace-write': {
-    badge: 'bg-[#D4A843]/20 text-[#D4A843]',
+    badge: 'bg-[#e6d25a]/20 text-[#e6d25a]',
     label: 'Workspace write',
     icon: (
       <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -106,23 +106,23 @@ export function ApprovalDialog({ request, onResolve }: ApprovalDialogProps): Rea
   const prefix = getCommandPrefix(request.command);
   const preview = request.preview;
   return (
-    <div className="rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1a1a18] overflow-hidden" data-testid="approval-dialog">
-      <div className="flex items-center gap-2 px-3 py-2 border-b border-[rgba(250,249,245,0.07)]">
+    <div className="rounded-xl border border-[rgba(214,228,243,0.07)] bg-[#101820] overflow-hidden" data-testid="approval-dialog">
+      <div className="flex items-center gap-2 px-3 py-2 border-b border-[rgba(214,228,243,0.07)]">
         {style.icon}
-        <span className="text-[11px] text-[#B1ADA1] font-medium">Approve action</span>
+        <span className="text-[11px] text-[#a5b3c1] font-medium">Approve action</span>
         <span className={`text-[11px] font-mono px-1.5 py-0.5 rounded ${style.badge}`}>{style.label}</span>
       </div>
-      <div className="px-3 py-2 bg-[#141413] space-y-1">
-        <p className="text-[12px] text-[#e8e4dc]">{request.title}</p>
-        <p className="text-[11px] text-[#B1ADA1]">{request.description}</p>
+      <div className="px-3 py-2 bg-[#0b1118] space-y-1">
+        <p className="text-[12px] text-[#d6dfe9]">{request.title}</p>
+        <p className="text-[11px] text-[#a5b3c1]">{request.description}</p>
         {(request.displayCommand || request.command) && (
-          <code className="block mt-1 text-[11px] text-[#e8e4dc] font-mono break-all">
+          <code className="block mt-1 text-[11px] text-[#d6dfe9] font-mono break-all">
             {request.displayCommand || request.command}
           </code>
         )}
         {preview && (
-          <div className="mt-2 rounded-lg border border-[rgba(250,249,245,0.08)] bg-[#1a1a18] overflow-hidden">
-            <div className="px-2.5 py-1.5 text-[10px] uppercase tracking-[0.12em] text-[#8e8a82] border-b border-[rgba(250,249,245,0.06)]">
+          <div className="mt-2 rounded-lg border border-[rgba(214,228,243,0.08)] bg-[#101820] overflow-hidden">
+            <div className="px-2.5 py-1.5 text-[10px] uppercase tracking-[0.12em] text-[#8e8a82] border-b border-[rgba(214,228,243,0.06)]">
               Proposed {preview.path ? `change · ${preview.path}` : 'change'}
             </div>
             {preview.kind === 'replacement' ? (
@@ -146,7 +146,7 @@ export function ApprovalDialog({ request, onResolve }: ApprovalDialogProps): Rea
         {/* Allow once */}
         <button
           onClick={() => onResolve('allow')}
-          className="click-scale flex items-center gap-1 px-3 py-1.5 bg-[#5a9a6e]/20 hover:bg-[#5a9a6e]/30 text-[#7AC090] text-[11px] font-medium rounded-lg transition-all"
+          className="click-scale flex items-center gap-1 px-3 py-1.5 bg-[#3fb596]/20 hover:bg-[#3fb596]/30 text-[#5fd3b3] text-[11px] font-medium rounded-lg transition-all"
           title="Run this command once"
         >
           <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -159,7 +159,7 @@ export function ApprovalDialog({ request, onResolve }: ApprovalDialogProps): Rea
         {prefix && !request.command?.startsWith('__') && (
           <button
             onClick={() => onResolve('allow-prefix')}
-            className="click-scale flex items-center gap-1 px-3 py-1.5 bg-[#D4A843]/10 hover:bg-[#D4A843]/20 text-[#D4A843] text-[11px] font-medium rounded-lg transition-all"
+            className="click-scale flex items-center gap-1 px-3 py-1.5 bg-[#e6d25a]/10 hover:bg-[#e6d25a]/20 text-[#e6d25a] text-[11px] font-medium rounded-lg transition-all"
             title={`Allow all "${prefix}" commands for the rest of this session`}
           >
             <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -184,7 +184,7 @@ export function ApprovalDialog({ request, onResolve }: ApprovalDialogProps): Rea
         {/* Deny — agent must try a different approach */}
         <button
           onClick={() => onResolve('deny')}
-          className="click-scale flex items-center gap-1 px-3 py-1.5 bg-[#252320] hover:bg-[#2c2a26] text-[#B1ADA1] text-[11px] font-medium rounded-lg transition-all"
+          className="click-scale flex items-center gap-1 px-3 py-1.5 bg-[#1c2733] hover:bg-[#223041] text-[#a5b3c1] text-[11px] font-medium rounded-lg transition-all"
           title="Reject — the agent will try a different approach"
         >
           <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">

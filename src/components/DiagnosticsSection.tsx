@@ -6,10 +6,10 @@ import { SettingsGroup, SettingsRow, GroupHeader } from './settings/SettingsKit'
 
 function StatusBadge({ tone, children }: { tone: 'green' | 'orange' | 'red' | 'muted'; children: React.ReactNode }) {
   const tones: Record<string, string> = {
-    green: 'bg-[rgba(90,154,110,0.12)] text-[#5a9a6e]',
-    orange: 'bg-[rgba(250,249,245,0.04)] text-[#a09d96]',
+    green: 'bg-[rgba(90,154,110,0.12)] text-[#3fb596]',
+    orange: 'bg-[rgba(214,228,243,0.04)] text-[#8d9cac]',
     red: 'bg-[rgba(190,80,80,0.12)] text-[#BE5050]',
-    muted: 'bg-[rgba(250,249,245,0.05)] text-[#6c6a64]',
+    muted: 'bg-[rgba(214,228,243,0.05)] text-[#627181]',
   };
   return (
     <span className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${tones[tone]}`}>
@@ -71,7 +71,7 @@ export function DiagnosticsSection() {
       <SettingsGroup>
 
       {error && (
-        <div className="mt-3 p-3 bg-[#252320] border border-[rgba(250,249,245,0.08)] rounded-xl">
+        <div className="mt-3 p-3 bg-[#1c2733] border border-[rgba(214,228,243,0.08)] rounded-xl">
           <p className="text-xs text-red-400">{error}</p>
         </div>
       )}
@@ -89,13 +89,13 @@ export function DiagnosticsSection() {
         <button
           onClick={() => void handleCheck()}
           disabled={checking}
-          className="h-8 px-3 text-[11px] font-medium rounded-lg bg-[#C15F3C] hover:bg-[#A84E2F] text-white transition-colors disabled:opacity-50"
+          className="h-8 px-3 text-[11px] font-medium rounded-lg bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] transition-colors disabled:opacity-50"
         >
           {checking ? 'Checking…' : 'Check for updates'}
         </button>
       </SettingsRow>
       {checkResult?.status === 'update-available' && checkResult.update.body && (
-        <p className="px-5 py-3 text-[11px] text-[#a09d96] whitespace-pre-wrap">
+        <p className="px-5 py-3 text-[11px] text-[#8d9cac] whitespace-pre-wrap">
           {checkResult.update.body.slice(0, 500)}
         </p>
       )}
@@ -105,13 +105,13 @@ export function DiagnosticsSection() {
         <button
           onClick={() => void handleViewLog()}
           disabled={logLoading}
-          className="h-8 px-3 text-[11px] font-medium rounded-lg bg-[#3a3833] hover:bg-[#4a4844] text-[#e8e4dc] transition-colors disabled:opacity-50"
+          className="h-8 px-3 text-[11px] font-medium rounded-lg bg-[#2c3a4b] hover:bg-[#3e4a59] text-[#d6dfe9] transition-colors disabled:opacity-50"
         >
           {logLoading ? 'Reading…' : log ? 'Refresh' : 'View log'}
         </button>
       </SettingsRow>
       {log && (
-        <pre className="mx-5 mb-3 p-3 bg-[#111110] rounded-lg text-[11px] font-mono text-[#a09d96] whitespace-pre-wrap break-all max-h-64 overflow-auto">
+        <pre className="mx-5 mb-3 p-3 bg-[#090e14] rounded-lg text-[11px] font-mono text-[#8d9cac] whitespace-pre-wrap break-all max-h-64 overflow-auto">
           {log}
         </pre>
       )}
@@ -131,7 +131,7 @@ export function DiagnosticsSection() {
         )}
         <button
           onClick={() => void handleSandboxStatus()}
-          className="h-8 px-3 text-[11px] font-medium rounded-lg bg-[#3a3833] hover:bg-[#4a4844] text-[#e8e4dc] transition-colors"
+          className="h-8 px-3 text-[11px] font-medium rounded-lg bg-[#2c3a4b] hover:bg-[#3e4a59] text-[#d6dfe9] transition-colors"
         >
           Refresh
         </button>

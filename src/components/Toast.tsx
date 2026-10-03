@@ -16,15 +16,15 @@ export function Toast({ message, type, onClose, duration = 3000 }: ToastProps) {
   }, [onClose, duration]);
 
   const bgColor = {
-    success: 'bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] text-[#e8e4dc]',
-    error: 'bg-[#1a1a18] border border-[#c64545]/30 text-[#e8e4dc]',
-    info: 'bg-[#1a1a18] border border-[#C15F3C]/30 text-[#e8e4dc]',
+    success: 'bg-[#101820] border border-[rgba(214,228,243,0.07)] text-[#d6dfe9]',
+    error: 'bg-[#101820] border border-[#c64545]/30 text-[#d6dfe9]',
+    info: 'bg-[#101820] border border-[#f7a41d]/30 text-[#d6dfe9]',
   }[type];
 
   const iconColor = {
     success: 'text-[#5db872]',
     error: 'text-[#c64545]',
-    info: 'text-[#C15F3C]',
+    info: 'text-[#f7a41d]',
   }[type];
 
   const icon = {
@@ -51,7 +51,7 @@ export function Toast({ message, type, onClose, duration = 3000 }: ToastProps) {
       <p className="flex-1 text-[13.5px] leading-snug">{message}</p>
       <button
         onClick={onClose}
-        className="flex-shrink-0 text-[#6c6a64] hover:text-[#e8e4dc] transition-colors"
+        className="flex-shrink-0 text-[#627181] hover:text-[#d6dfe9] transition-colors"
         aria-label="Close notification"
       >
         <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">

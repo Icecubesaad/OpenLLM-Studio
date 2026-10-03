@@ -95,7 +95,7 @@ export function ExternalModelsSection({ dbPath }: ExternalModelsSectionProps) {
           <button
             onClick={handleAdd}
             disabled={isAdding}
-            className="h-9 px-4 bg-[#faf9f5] hover:bg-white text-[#141413] rounded-lg text-xs font-medium transition-colors disabled:opacity-50 flex items-center gap-1.5"
+            className="h-9 px-4 bg-[#eef3f8] hover:bg-white text-[#0b1118] rounded-lg text-xs font-medium transition-colors disabled:opacity-50 flex items-center gap-1.5"
           >
             <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
@@ -106,14 +106,14 @@ export function ExternalModelsSection({ dbPath }: ExternalModelsSectionProps) {
       />
 
       {error && (
-        <div className="mb-4 p-3 bg-[rgba(250,249,245,0.03)] border border-[rgba(250,249,245,0.1)] rounded-lg">
-          <p className="text-xs text-[#a09d96]">{error}</p>
+        <div className="mb-4 p-3 bg-[rgba(214,228,243,0.03)] border border-[rgba(214,228,243,0.1)] rounded-lg">
+          <p className="text-xs text-[#8d9cac]">{error}</p>
         </div>
       )}
 
       <div>
         {isLoading ? (
-          <p className="text-xs text-[#6c6a64]">Loading...</p>
+          <p className="text-xs text-[#627181]">Loading...</p>
         ) : paths.length === 0 ? (
           <SettingsGroup>
             <SettingsRow title="No external directories" description="Added directories must contain .gguf files to be detected.">
@@ -128,7 +128,7 @@ export function ExternalModelsSection({ dbPath }: ExternalModelsSectionProps) {
                 title={<span className="font-mono text-[12.5px]">{extPath.path}</span>}
                 description={extPath.label || undefined}
               >
-                <span className="px-2 py-0.5 bg-[rgba(250,249,245,0.04)] border border-[rgba(250,249,245,0.08)] rounded-full text-[10px] text-[#a09d96] font-mono">
+                <span className="px-2 py-0.5 bg-[rgba(214,228,243,0.04)] border border-[rgba(214,228,243,0.08)] rounded-full text-[10px] text-[#8d9cac] font-mono">
                   {extPath.model_count} {extPath.model_count === 1 ? 'model' : 'models'}
                 </span>
                 <button

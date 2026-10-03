@@ -117,12 +117,12 @@ export function PlanPanel({ workspaceRoot, planRefreshKey, plan }: PlanPanelProp
         <div className="w-12 h-12 rounded-xl bg-[rgba(224,112,112,0.06)] flex items-center justify-center mb-3">
           <PlanIcon className="w-5 h-5 text-[#E07070]" />
         </div>
-        <p className="text-[13px] text-[#a09d96] mb-1.5">Failed to load plans</p>
-        <p className="text-[11px] text-[#6c6a64] max-w-[240px] break-words">{error}</p>
+        <p className="text-[13px] text-[#8d9cac] mb-1.5">Failed to load plans</p>
+        <p className="text-[11px] text-[#627181] max-w-[240px] break-words">{error}</p>
         <button
           type="button"
           onClick={() => void loadDiskPlans()}
-          className="mt-3 px-3 py-1.5 rounded-lg bg-[rgba(250,249,245,0.06)] text-[11px] font-medium text-[#a09d96] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.1)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+          className="mt-3 px-3 py-1.5 rounded-lg bg-[rgba(214,228,243,0.06)] text-[11px] font-medium text-[#8d9cac] hover:text-[#eef3f8] hover:bg-[rgba(214,228,243,0.1)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
         >
           Retry
         </button>
@@ -132,7 +132,7 @@ export function PlanPanel({ workspaceRoot, planRefreshKey, plan }: PlanPanelProp
 
   if (loading && !hasAny) {
     return (
-      <div className="flex items-center justify-center h-full gap-2 text-[12px] text-[#6c6a64]">
+      <div className="flex items-center justify-center h-full gap-2 text-[12px] text-[#627181]">
         <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24" aria-hidden="true">
           <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
           <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
@@ -145,27 +145,27 @@ export function PlanPanel({ workspaceRoot, planRefreshKey, plan }: PlanPanelProp
   if (!hasAny && !loading) {
     return (
       <div className="flex flex-col items-center justify-center h-full px-6 text-center">
-        <div className="w-12 h-12 rounded-xl bg-[rgba(250,249,245,0.03)] flex items-center justify-center mb-3">
-          <PlanIcon className="w-5 h-5 text-[#4a4844]" />
+        <div className="w-12 h-12 rounded-xl bg-[rgba(214,228,243,0.03)] flex items-center justify-center mb-3">
+          <PlanIcon className="w-5 h-5 text-[#3e4a59]" />
         </div>
-        <p className="text-[13px] text-[#6c6a64] mb-1.5">No plans yet</p>
-        <p className="text-[11px] text-[#4a4844] max-w-[240px]">
+        <p className="text-[13px] text-[#627181] mb-1.5">No plans yet</p>
+        <p className="text-[11px] text-[#3e4a59] max-w-[240px]">
           Plans written in Plan mode appear here from{' '}
-          <span className="font-mono text-[#6c6a64]">{OPENLLM_PLANS_DIR}/</span>.
+          <span className="font-mono text-[#627181]">{OPENLLM_PLANS_DIR}/</span>.
         </p>
       </div>
     );
   }
 
   return (
-    <div className="h-full flex flex-col bg-[#111110] min-h-0">
+    <div className="h-full flex flex-col bg-[#090e14] min-h-0">
       {/* Plan list — every file under .openllm/plans */}
-      <div className="shrink-0 border-b border-[rgba(250,249,245,0.06)] max-h-[40%] overflow-y-auto">
+      <div className="shrink-0 border-b border-[rgba(214,228,243,0.06)] max-h-[40%] overflow-y-auto">
         <div className="px-3 py-2 flex items-center gap-2">
-          <span className="text-[10px] font-semibold text-[#6c6a64] tracking-[0.12em] uppercase">
+          <span className="text-[10px] font-semibold text-[#627181] tracking-[0.12em] uppercase">
             Plans
           </span>
-          <span className="text-[10px] text-[#4a4844] font-mono">
+          <span className="text-[10px] text-[#3e4a59] font-mono">
             ({diskPlans.length + (liveContent && !diskPlans.some((p) => p.content === liveContent) ? 1 : 0)})
           </span>
         </div>
@@ -176,12 +176,12 @@ export function PlanPanel({ workspaceRoot, planRefreshKey, plan }: PlanPanelProp
               onClick={() => setSelectedPath('__live__')}
               className={`w-full text-left px-2.5 py-1.5 rounded-lg text-[12px] transition-colors ${
                 selectedPath === '__live__'
-                  ? 'bg-[rgba(193,95,60,0.12)] text-[#e8e4dc]'
-                  : 'text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)]'
+                  ? 'bg-[rgba(247,164,29,0.12)] text-[#d6dfe9]'
+                  : 'text-[#8d9cac] hover:bg-[rgba(214,228,243,0.04)]'
               }`}
             >
               <div className="font-medium truncate">{liveTitle || 'Current plan'}</div>
-              <div className="text-[10px] text-[#6c6a64] font-mono truncate">this chat</div>
+              <div className="text-[10px] text-[#627181] font-mono truncate">this chat</div>
             </button>
           )}
           {diskPlans.map((entry) => (
@@ -191,16 +191,16 @@ export function PlanPanel({ workspaceRoot, planRefreshKey, plan }: PlanPanelProp
               onClick={() => setSelectedPath(entry.path)}
               className={`w-full text-left px-2.5 py-1.5 rounded-lg text-[12px] transition-colors ${
                 selectedPath === entry.path
-                  ? 'bg-[rgba(193,95,60,0.12)] text-[#e8e4dc]'
-                  : 'text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)]'
+                  ? 'bg-[rgba(247,164,29,0.12)] text-[#d6dfe9]'
+                  : 'text-[#8d9cac] hover:bg-[rgba(214,228,243,0.04)]'
               }`}
             >
               <div className="font-medium truncate">{entry.title}</div>
-              <div className="text-[10px] text-[#6c6a64] font-mono truncate">{entry.name}</div>
+              <div className="text-[10px] text-[#627181] font-mono truncate">{entry.name}</div>
             </button>
           ))}
           {loading && diskPlans.length === 0 && (
-            <p className="px-2.5 py-1 text-[11px] text-[#6c6a64]">Loading plans…</p>
+            <p className="px-2.5 py-1 text-[11px] text-[#627181]">Loading plans…</p>
           )}
         </div>
       </div>
@@ -210,7 +210,7 @@ export function PlanPanel({ workspaceRoot, planRefreshKey, plan }: PlanPanelProp
         {displayContent ? (
           <MarkdownContent content={displayContent} />
         ) : (
-          <p className="text-[12px] text-[#6c6a64]">Select a plan to view it.</p>
+          <p className="text-[12px] text-[#627181]">Select a plan to view it.</p>
         )}
       </div>
     </div>

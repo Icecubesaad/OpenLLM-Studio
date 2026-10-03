@@ -85,7 +85,7 @@ export function RuntimeSection() {
         action={
           <button
             onClick={() => setExpanded(!expanded)}
-            className="h-9 px-4 bg-[#252320] hover:bg-[#2A2A30] border border-[rgba(250,249,245,0.07)] text-[#e8e4dc] rounded-lg text-xs font-medium transition-colors"
+            className="h-9 px-4 bg-[#1c2733] hover:bg-[#263242] border border-[rgba(214,228,243,0.07)] text-[#d6dfe9] rounded-lg text-xs font-medium transition-colors"
           >
             {expanded ? 'Collapse' : 'Manage backends'}
           </button>
@@ -95,34 +95,34 @@ export function RuntimeSection() {
       {statuses === null && (
         <div className="mt-4 space-y-2" data-testid="runtime-loading">
           {[0, 1, 2, 3, 4].map((i) => (
-            <div key={i} className="p-3 rounded-lg border border-[rgba(250,249,245,0.05)] bg-[#1a1a18] animate-pulse">
+            <div key={i} className="p-3 rounded-lg border border-[rgba(214,228,243,0.05)] bg-[#101820] animate-pulse">
               <div className="flex items-center gap-3">
-                <div className="w-7 h-7 rounded-md bg-[#252320]" />
+                <div className="w-7 h-7 rounded-md bg-[#1c2733]" />
                 <div className="flex-1 space-y-1.5">
-                  <div className="h-2.5 w-40 rounded bg-[#252320]" />
+                  <div className="h-2.5 w-40 rounded bg-[#1c2733]" />
                   <div className="h-2 w-56 rounded bg-[#202020]" />
                 </div>
               </div>
             </div>
           ))}
-          <p className="text-center font-mono text-[11px] text-[#6c6a64]">loading runtime engines…</p>
+          <p className="text-center font-mono text-[11px] text-[#627181]">loading runtime engines…</p>
         </div>
       )}
 
       {error && (
-        <div className="mt-3 p-3 bg-[#252320] border border-[rgba(250,249,245,0.08)] rounded-xl">
+        <div className="mt-3 p-3 bg-[#1c2733] border border-[rgba(214,228,243,0.08)] rounded-xl">
           <p className="text-xs text-red-400">{error}</p>
         </div>
       )}
 
       {downloading && progress && (
-        <div className="mt-4 p-4 bg-[#252320] rounded-xl border border-[rgba(250,249,245,0.07)]">
+        <div className="mt-4 p-4 bg-[#1c2733] rounded-xl border border-[rgba(214,228,243,0.07)]">
           <div className="flex justify-between text-xs mb-2">
-            <span className="text-[#e8e4dc] font-medium">{VARIANT_LABELS[downloading]?.name || downloading}</span>
-            <span className="text-[#6c6a64] font-mono">{progress.percentage.toFixed(0)}%</span>
+            <span className="text-[#d6dfe9] font-medium">{VARIANT_LABELS[downloading]?.name || downloading}</span>
+            <span className="text-[#627181] font-mono">{progress.percentage.toFixed(0)}%</span>
           </div>
-          <div className="h-1.5 bg-[#1a1a18] rounded-full overflow-hidden">
-            <div className="h-full bg-[#C15F3C] transition-all duration-300" style={{ width: `${progress.percentage}%` }} />
+          <div className="h-1.5 bg-[#101820] rounded-full overflow-hidden">
+            <div className="h-full bg-[#f7a41d] transition-all duration-300" style={{ width: `${progress.percentage}%` }} />
           </div>
         </div>
       )}
@@ -141,21 +141,21 @@ export function RuntimeSection() {
                 title={
                   <span className="flex items-center gap-2">
                     <span
-                      className={`h-1.5 w-1.5 rounded-full ${status.installed ? 'bg-[#5a9a6e]' : 'bg-[#4a4844]'}`}
+                      className={`h-1.5 w-1.5 rounded-full ${status.installed ? 'bg-[#3fb596]' : 'bg-[#3e4a59]'}`}
                     />
                     {info.name}
-                    {isRecommended && <span className="px-1.5 py-0.5 text-[10px] font-medium bg-[rgba(250,249,245,0.04)] text-[#a09d96] rounded-full">Recommended</span>}
+                    {isRecommended && <span className="px-1.5 py-0.5 text-[10px] font-medium bg-[rgba(214,228,243,0.04)] text-[#8d9cac] rounded-full">Recommended</span>}
                   </span>
                 }
                 description={info.description}
               >
                 {status.installed ? (
-                  <span className="text-[11px] font-mono text-[#5a9a6e]">installed</span>
+                  <span className="text-[11px] font-mono text-[#3fb596]">installed</span>
                 ) : (
                   <button
                     onClick={() => handleDownload(variantKey)}
                     disabled={downloading !== null}
-                    className={`h-8 px-3 text-[11px] font-medium rounded-lg transition-colors disabled:opacity-50 ${isDownloading ? 'bg-[#C15F3C]/50 text-white cursor-wait' : 'bg-[#C15F3C] hover:bg-[#A84E2F] text-white'}`}
+                    className={`h-8 px-3 text-[11px] font-medium rounded-lg transition-colors disabled:opacity-50 ${isDownloading ? 'bg-[#f7a41d]/50 text-[#1b1203] cursor-wait' : 'bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203]'}`}
                   >
                     {isDownloading ? 'Downloading…' : `Download ${info.size}`}
                   </button>
@@ -163,7 +163,7 @@ export function RuntimeSection() {
               </SettingsRow>
             );
           })}
-          <p className="text-[11px] text-[#6c6a64] px-5 py-3">Binaries are stored in your app data folder and used for local inference.</p>
+          <p className="text-[11px] text-[#627181] px-5 py-3">Binaries are stored in your app data folder and used for local inference.</p>
         </SettingsGroup>
       )}
     </div>

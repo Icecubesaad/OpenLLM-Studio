@@ -94,7 +94,7 @@ export function OptimizationSettingsSection({
             type="button"
             onClick={() => setExpanded((e) => !e)}
             aria-expanded={expanded}
-            className="h-9 px-4 bg-[#252320] hover:bg-[#2A2A30] border border-[rgba(250,249,245,0.07)] text-[#e8e4dc] rounded-lg text-xs font-medium transition-colors"
+            className="h-9 px-4 bg-[#1c2733] hover:bg-[#263242] border border-[rgba(214,228,243,0.07)] text-[#d6dfe9] rounded-lg text-xs font-medium transition-colors"
           >
             {expanded ? 'Collapse' : 'Tune'}
           </button>
@@ -105,7 +105,7 @@ export function OptimizationSettingsSection({
 
         <div>
           <div className="flex justify-between items-center mb-3 gap-3">
-            <label className="text-sm text-[#B1ADA1]">Context Length</label>
+            <label className="text-sm text-[#a5b3c1]">Context Length</label>
             <div className="flex items-center gap-2">
               <input
                 type="number"
@@ -120,10 +120,10 @@ export function OptimizationSettingsSection({
                   const snapped = Math.max(2048, Math.min(262144, Math.round(raw / 1024) * 1024));
                   handleChange('num_ctx', snapped);
                 }}
-                className="w-[7.5rem] bg-[#1F1F1F] text-white text-sm font-medium text-right rounded-lg px-2 py-1 border border-[#333333] focus:outline-none focus:border-[rgba(250,249,245,0.25)]"
+                className="w-[7.5rem] bg-[#18222d] text-white text-sm font-medium text-right rounded-lg px-2 py-1 border border-[#2c3a4b] focus:outline-none focus:border-[rgba(214,228,243,0.25)]"
                 aria-label="Context length tokens"
               />
-              <span className="text-xs text-[#6c6a64]">tokens</span>
+              <span className="text-xs text-[#627181]">tokens</span>
             </div>
           </div>
           <input
@@ -143,7 +143,7 @@ export function OptimizationSettingsSection({
               if (!Number.isFinite(raw)) return;
               handleChange('num_ctx', raw);
             }}
-            className="w-full h-2 bg-[#2A2A2A] rounded-lg appearance-none cursor-pointer accent-[#e8e4dc] [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-[#e8e4dc] [&::-webkit-slider-thumb]:cursor-pointer [&::-webkit-slider-thumb]:transition-all [&::-webkit-slider-thumb]:hover:scale-110 [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-[#e8e4dc] [&::-moz-range-thumb]:border-0"
+            className="w-full h-2 bg-[#243040] rounded-lg appearance-none cursor-pointer accent-[#d6dfe9] [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-[#d6dfe9] [&::-webkit-slider-thumb]:cursor-pointer [&::-webkit-slider-thumb]:transition-all [&::-webkit-slider-thumb]:hover:scale-110 [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-[#d6dfe9] [&::-moz-range-thumb]:border-0"
           />
           <div className="flex flex-wrap gap-1.5 mt-2">
             {[4096, 8192, 16384, 32768, 65536, 131072, 262144].map((n) => (
@@ -153,29 +153,29 @@ export function OptimizationSettingsSection({
                 onClick={() => handleChange('num_ctx', n)}
                 className={`px-2 py-0.5 text-[10px] font-mono rounded-md border transition-colors ${
                   settings.num_ctx === n
-                    ? 'bg-[rgba(250,249,245,0.06)] border-[#C15F3C] text-[#e8e4dc]'
-                    : 'bg-[#1F1F1F] border-[#333333] text-[#6c6a64] hover:text-[#a09d96] hover:border-[#444]'
+                    ? 'bg-[rgba(214,228,243,0.06)] border-[#f7a41d] text-[#d6dfe9]'
+                    : 'bg-[#18222d] border-[#2c3a4b] text-[#627181] hover:text-[#8d9cac] hover:border-[#444]'
                 }`}
               >
                 {(n / 1024).toFixed(0)}k
               </button>
             ))}
           </div>
-          <p className="text-xs text-[#B1ADA1] mt-2">
-            Conversation history the model can process (agent dial, compaction, local server). Drag the slider, type a value, or pick a preset — then click <strong className="text-[#a09d96]">Save Settings</strong>. Reload the local model after saving so llama-server picks up a new size.
+          <p className="text-xs text-[#a5b3c1] mt-2">
+            Conversation history the model can process (agent dial, compaction, local server). Drag the slider, type a value, or pick a preset — then click <strong className="text-[#8d9cac]">Save Settings</strong>. Reload the local model after saving so llama-server picks up a new size.
           </p>
         </div>
 
         <div>
           <div className="flex justify-between items-center mb-3">
-            <label className="text-sm text-[#B1ADA1]">GPU Mode</label>
-            <div className="flex bg-[#1F1F1F] rounded-lg p-0.5">
+            <label className="text-sm text-[#a5b3c1]">GPU Mode</label>
+            <div className="flex bg-[#18222d] rounded-lg p-0.5">
               <button
                 onClick={() => handleChange('gpu_mode', 'balanced')}
                 className={`px-3 py-1.5 text-xs font-medium rounded-md transition-all ${
                   settings.gpu_mode !== 'gpu_intensive'
-                    ? 'bg-[#C15F3C] text-white'
-                    : 'text-[#B1ADA1] hover:text-white'
+                    ? 'bg-[#f7a41d] text-[#1b1203]'
+                    : 'text-[#a5b3c1] hover:text-white'
                 }`}
               >
                 Balanced
@@ -185,15 +185,15 @@ export function OptimizationSettingsSection({
                 disabled={isCpuOnly}
                 className={`px-3 py-1.5 text-xs font-medium rounded-md transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
                   settings.gpu_mode === 'gpu_intensive'
-                    ? 'bg-[#C15F3C] text-white'
-                    : 'text-[#B1ADA1] hover:text-white'
+                    ? 'bg-[#f7a41d] text-[#1b1203]'
+                    : 'text-[#a5b3c1] hover:text-white'
                 }`}
               >
                 GPU Intensive
               </button>
             </div>
           </div>
-          <p className="text-xs text-[#B1ADA1] mt-2">
+          <p className="text-xs text-[#a5b3c1] mt-2">
             {isCpuOnly
               ? 'GPU acceleration not available'
               : settings.gpu_mode === 'gpu_intensive'
@@ -202,15 +202,15 @@ export function OptimizationSettingsSection({
           </p>
         </div>
 
-        <div className="flex items-center justify-between py-4 border-t border-[#2A2A2A]">
+        <div className="flex items-center justify-between py-4 border-t border-[#243040]">
           <div>
-            <label className="text-sm text-[#B1ADA1] block">Flash Attention</label>
-            <p className="text-xs text-[#B1ADA1] mt-1">Reduces memory usage by ~20%</p>
+            <label className="text-sm text-[#a5b3c1] block">Flash Attention</label>
+            <p className="text-xs text-[#a5b3c1] mt-1">Reduces memory usage by ~20%</p>
           </div>
           <button
             onClick={() => handleChange('flash_attention', !settings.flash_attention)}
             className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
-              settings.flash_attention ? 'bg-[#C15F3C]' : 'bg-[#2A2A2A]'
+              settings.flash_attention ? 'bg-[#f7a41d]' : 'bg-[#243040]'
             }`}
           >
             <span
@@ -221,15 +221,15 @@ export function OptimizationSettingsSection({
           </button>
         </div>
 
-        <div className="flex items-center justify-between py-4 border-t border-[#2A2A2A]">
+        <div className="flex items-center justify-between py-4 border-t border-[#243040]">
           <div>
-            <label className="text-sm text-[#B1ADA1] block">Speculative Decoding</label>
-            <p className="text-xs text-[#B1ADA1] mt-1">20-50% faster generation, no extra VRAM</p>
+            <label className="text-sm text-[#a5b3c1] block">Speculative Decoding</label>
+            <p className="text-xs text-[#a5b3c1] mt-1">20-50% faster generation, no extra VRAM</p>
           </div>
           <button
             onClick={() => handleChange('speculative_decoding', !settings.speculative_decoding)}
             className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
-              settings.speculative_decoding ? 'bg-[#C15F3C]' : 'bg-[#2A2A2A]'
+              settings.speculative_decoding ? 'bg-[#f7a41d]' : 'bg-[#243040]'
             }`}
           >
             <span
@@ -240,15 +240,15 @@ export function OptimizationSettingsSection({
           </button>
         </div>
 
-        <div className="flex items-center justify-between py-4 border-t border-[#2A2A2A]">
+        <div className="flex items-center justify-between py-4 border-t border-[#243040]">
           <div>
-            <label className="text-sm text-[#B1ADA1] block">Auto VRAM Fit</label>
-            <p className="text-xs text-[#B1ADA1] mt-1">Experimental — auto layer placement (--fit)</p>
+            <label className="text-sm text-[#a5b3c1] block">Auto VRAM Fit</label>
+            <p className="text-xs text-[#a5b3c1] mt-1">Experimental — auto layer placement (--fit)</p>
           </div>
           <button
             onClick={() => handleChange('use_fit', !settings.use_fit)}
             className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
-              settings.use_fit ? 'bg-[#C15F3C]' : 'bg-[#2A2A2A]'
+              settings.use_fit ? 'bg-[#f7a41d]' : 'bg-[#243040]'
             }`}
           >
             <span
@@ -260,14 +260,14 @@ export function OptimizationSettingsSection({
         </div>
 
         {/* KV cache type */}
-        <div className="pt-4 border-t border-[#2A2A2A]">
+        <div className="pt-4 border-t border-[#243040]">
           <div className="flex justify-between items-center mb-3">
-            <label className="text-sm text-[#B1ADA1]">KV Cache Type</label>
+            <label className="text-sm text-[#a5b3c1]">KV Cache Type</label>
             <div className="flex gap-2">
               <select
                 value={settings.cache_type_k}
                 onChange={(e) => handleChange('cache_type_k', e.target.value)}
-                className="bg-[#1F1F1F] text-white text-xs rounded-lg px-2 py-1.5 border border-[#333333] focus:outline-none focus:border-[rgba(250,249,245,0.25)]"
+                className="bg-[#18222d] text-white text-xs rounded-lg px-2 py-1.5 border border-[#2c3a4b] focus:outline-none focus:border-[rgba(214,228,243,0.25)]"
               >
                 <option value="auto">K: auto</option>
                 <option value="f16">f16</option>
@@ -277,7 +277,7 @@ export function OptimizationSettingsSection({
               <select
                 value={settings.cache_type_v}
                 onChange={(e) => handleChange('cache_type_v', e.target.value)}
-                className="bg-[#1F1F1F] text-white text-xs rounded-lg px-2 py-1.5 border border-[#333333] focus:outline-none focus:border-[rgba(250,249,245,0.25)]"
+                className="bg-[#18222d] text-white text-xs rounded-lg px-2 py-1.5 border border-[#2c3a4b] focus:outline-none focus:border-[rgba(214,228,243,0.25)]"
               >
                 <option value="auto">V: auto</option>
                 <option value="f16">f16</option>
@@ -286,34 +286,34 @@ export function OptimizationSettingsSection({
               </select>
             </div>
           </div>
-          <p className="text-xs text-[#B1ADA1] mt-2">
+          <p className="text-xs text-[#a5b3c1] mt-2">
             Lower precision frees VRAM for more layers. "auto" picks by context length.
           </p>
         </div>
 
         {/* MoE CPU experts */}
-        <div className="pt-4 border-t border-[#2A2A2A]">
+        <div className="pt-4 border-t border-[#243040]">
           <div className="flex justify-between items-center mb-3">
-            <label className="text-sm text-[#B1ADA1]">MoE CPU Experts (--n-cpu-moe)</label>
+            <label className="text-sm text-[#a5b3c1]">MoE CPU Experts (--n-cpu-moe)</label>
             <input
               type="number"
               min="0"
               placeholder="auto"
               value={settings.n_cpu_moe ?? ''}
               onChange={(e) => handleChange('n_cpu_moe', e.target.value === '' ? null : parseInt(e.target.value))}
-              className="w-20 bg-[#1F1F1F] text-white text-xs rounded-lg px-2 py-1.5 border border-[#333333] focus:outline-none focus:border-[rgba(250,249,245,0.25)]"
+              className="w-20 bg-[#18222d] text-white text-xs rounded-lg px-2 py-1.5 border border-[#2c3a4b] focus:outline-none focus:border-[rgba(214,228,243,0.25)]"
             />
           </div>
-          <p className="text-xs text-[#B1ADA1] mt-2">
+          <p className="text-xs text-[#a5b3c1] mt-2">
             Keep Mixture-of-Experts on CPU for large MoE models. Empty = default placement.
           </p>
         </div>
 
         {/* Batch Size */}
-        <div className="pt-4 border-t border-[#2A2A2A]">
+        <div className="pt-4 border-t border-[#243040]">
           <div className="flex justify-between items-center mb-3">
-            <label className="text-sm text-[#B1ADA1]">Batch Size</label>
-            <span className="text-sm text-white font-medium bg-[#1F1F1F] px-2 py-1 rounded-lg">
+            <label className="text-sm text-[#a5b3c1]">Batch Size</label>
+            <span className="text-sm text-white font-medium bg-[#18222d] px-2 py-1 rounded-lg">
               {settings.num_batch}
             </span>
           </div>
@@ -324,18 +324,18 @@ export function OptimizationSettingsSection({
             step="128"
             value={settings.num_batch}
             onChange={(e) => handleChange('num_batch', parseInt(e.target.value))}
-            className="w-full h-2 bg-[#2A2A2A] rounded-lg appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-[#e8e4dc] [&::-webkit-slider-thumb]:cursor-pointer [&::-webkit-slider-thumb]:hover:scale-110"
+            className="w-full h-2 bg-[#243040] rounded-lg appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-[#d6dfe9] [&::-webkit-slider-thumb]:cursor-pointer [&::-webkit-slider-thumb]:hover:scale-110"
           />
-          <p className="text-xs text-[#B1ADA1] mt-2">
+          <p className="text-xs text-[#a5b3c1] mt-2">
             Higher = faster prompt processing on GPU. Lower = less VRAM usage.
           </p>
         </div>
 
         {/* Thread Count */}
-        <div className="pt-4 border-t border-[#2A2A2A]">
+        <div className="pt-4 border-t border-[#243040]">
           <div className="flex justify-between items-center mb-3">
-            <label className="text-sm text-[#B1ADA1]">CPU Threads</label>
-            <span className="text-sm text-white font-medium bg-[#1F1F1F] px-2 py-1 rounded-lg">
+            <label className="text-sm text-[#a5b3c1]">CPU Threads</label>
+            <span className="text-sm text-white font-medium bg-[#18222d] px-2 py-1 rounded-lg">
               {settings.num_thread}
             </span>
           </div>
@@ -346,23 +346,23 @@ export function OptimizationSettingsSection({
             step="1"
             value={settings.num_thread}
             onChange={(e) => handleChange('num_thread', parseInt(e.target.value))}
-            className="w-full h-2 bg-[#2A2A2A] rounded-lg appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-[#e8e4dc] [&::-webkit-slider-thumb]:cursor-pointer [&::-webkit-slider-thumb]:hover:scale-110"
+            className="w-full h-2 bg-[#243040] rounded-lg appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-[#d6dfe9] [&::-webkit-slider-thumb]:cursor-pointer [&::-webkit-slider-thumb]:hover:scale-110"
           />
-          <p className="text-xs text-[#B1ADA1] mt-2">
+          <p className="text-xs text-[#a5b3c1] mt-2">
             CPU cores used for inference. Match your physical core count for best results.
           </p>
         </div>
 
         {/* Memory Lock */}
-        <div className="flex items-center justify-between py-4 border-t border-[#2A2A2A]">
+        <div className="flex items-center justify-between py-4 border-t border-[#243040]">
           <div>
-            <label className="text-sm text-[#B1ADA1] block">Memory Lock (mlock)</label>
-            <p className="text-xs text-[#B1ADA1] mt-1">Locks model in RAM — lower latency but less memory for other apps</p>
+            <label className="text-sm text-[#a5b3c1] block">Memory Lock (mlock)</label>
+            <p className="text-xs text-[#a5b3c1] mt-1">Locks model in RAM — lower latency but less memory for other apps</p>
           </div>
           <button
             onClick={() => handleChange('num_gpu', settings.num_gpu === -1 ? 0 : -1)}
             className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all ${
-              settings.num_gpu === -1 ? 'bg-[#C15F3C] text-white' : 'bg-[#2A2A2A] text-[#B1ADA1]'
+              settings.num_gpu === -1 ? 'bg-[#f7a41d] text-[#1b1203]' : 'bg-[#243040] text-[#a5b3c1]'
             }`}
           >
             {settings.num_gpu === -1 ? 'GPU ON' : 'GPU OFF'}
@@ -370,17 +370,17 @@ export function OptimizationSettingsSection({
         </div>
 
         {hardwareInfo && (
-          <div className="pt-4 border-t border-[#2A2A2A]">
+          <div className="pt-4 border-t border-[#243040]">
             <div className="flex justify-between items-center mb-3">
-              <span className="text-sm text-[#B1ADA1]">Estimated GPU KV Cache</span>
+              <span className="text-sm text-[#a5b3c1]">Estimated GPU KV Cache</span>
               <span className={`text-sm font-medium ${vramExceeded ? 'text-[#c45c5c]' : 'text-white'}`}>
                 {gpuCacheUsage.toFixed(2)} GB / {availableGpuMemory.toFixed(1)} GB
               </span>
             </div>
-            <div className="w-full bg-[#2A2A2A] rounded-full h-2">
+            <div className="w-full bg-[#243040] rounded-full h-2">
               <div
                 className={`h-2 rounded-full transition-all ${
-                  vramExceeded ? 'bg-[#c45c5c]' : 'bg-gradient-to-r from-[#C15F3C] to-[#D47A5A]'
+                  vramExceeded ? 'bg-[#c45c5c]' : 'bg-gradient-to-r from-[#f7a41d] to-[#ffc15e]'
                 }`}
                 style={{ width: `${Math.min((gpuCacheUsage / Math.max(availableGpuMemory, 0.1)) * 100, 100)}%` }}
               />
@@ -389,11 +389,11 @@ export function OptimizationSettingsSection({
               Cache estimate only. Real memory depends on selected model and quantization.
             </p>
             {vramExceeded && (
-              <div className="mt-4 p-4 bg-[#1F1F1F] border border-[#c45c5c] rounded-xl">
+              <div className="mt-4 p-4 bg-[#18222d] border border-[#c45c5c] rounded-xl">
                 <p className="text-[#c45c5c] text-xs font-medium mb-2">
                   WARNING: Estimated GPU cache exceeds available memory
                 </p>
-                <p className="text-[#B1ADA1] text-xs">
+                <p className="text-[#a5b3c1] text-xs">
                   Try lowering context length, enabling Flash Attention, or running with CPU only.
                 </p>
               </div>
@@ -402,17 +402,17 @@ export function OptimizationSettingsSection({
         )}
 
         {settings.recommended_quantization && (
-          <div className="flex justify-between items-center py-3 border-t border-[#2A2A2A]">
-            <span className="text-sm text-[#B1ADA1]">Recommended Quantization</span>
-            <span className="text-sm text-white font-medium bg-[#1F1F1F] px-2 py-1 rounded-lg">
+          <div className="flex justify-between items-center py-3 border-t border-[#243040]">
+            <span className="text-sm text-[#a5b3c1]">Recommended Quantization</span>
+            <span className="text-sm text-white font-medium bg-[#18222d] px-2 py-1 rounded-lg">
               {settings.recommended_quantization}
             </span>
           </div>
         )}
 
         {/* Built-in bench (plan §9) */}
-        <div className="pt-4 border-t border-[#2A2A2A]">
-          <label className="text-sm text-[#B1ADA1] block mb-3">Inference Benchmark</label>
+        <div className="pt-4 border-t border-[#243040]">
+          <label className="text-sm text-[#a5b3c1] block mb-3">Inference Benchmark</label>
           {runtimeVer && (
             <div className="text-[10px] text-[#777] font-mono mb-2">
               llama.cpp runtime: {runtimeVer}
@@ -423,29 +423,29 @@ export function OptimizationSettingsSection({
             value={benchModel}
             placeholder="Path to model GGUF (e.g. C:/models/llama.gguf)"
             onChange={(e) => setBenchModel(e.target.value)}
-            className="w-full bg-[#1F1F1F] text-white text-xs rounded-lg px-2 py-2 border border-[#333333] focus:outline-none focus:border-[rgba(250,249,245,0.25)] mb-2"
+            className="w-full bg-[#18222d] text-white text-xs rounded-lg px-2 py-2 border border-[#2c3a4b] focus:outline-none focus:border-[rgba(214,228,243,0.25)] mb-2"
           />
           <div className="flex items-center gap-2 mb-3">
-            <label className="text-xs text-[#B1ADA1]">pp</label>
+            <label className="text-xs text-[#a5b3c1]">pp</label>
             <input
               type="number"
               min="1"
               value={benchPp}
               onChange={(e) => setBenchPp(parseInt(e.target.value) || 0)}
-              className="w-20 bg-[#1F1F1F] text-white text-xs rounded-lg px-2 py-1.5 border border-[#333333] focus:outline-none focus:border-[rgba(250,249,245,0.25)]"
+              className="w-20 bg-[#18222d] text-white text-xs rounded-lg px-2 py-1.5 border border-[#2c3a4b] focus:outline-none focus:border-[rgba(214,228,243,0.25)]"
             />
-            <label className="text-xs text-[#B1ADA1]">tg</label>
+            <label className="text-xs text-[#a5b3c1]">tg</label>
             <input
               type="number"
               min="1"
               value={benchTg}
               onChange={(e) => setBenchTg(parseInt(e.target.value) || 0)}
-              className="w-20 bg-[#1F1F1F] text-white text-xs rounded-lg px-2 py-1.5 border border-[#333333] focus:outline-none focus:border-[rgba(250,249,245,0.25)]"
+              className="w-20 bg-[#18222d] text-white text-xs rounded-lg px-2 py-1.5 border border-[#2c3a4b] focus:outline-none focus:border-[rgba(214,228,243,0.25)]"
             />
             <button
               onClick={runBench}
               disabled={benchBusy || !benchModel.trim()}
-              className="ml-auto px-3 py-1.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white text-xs font-medium rounded-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+              className="ml-auto px-3 py-1.5 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] text-xs font-medium rounded-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {benchBusy ? 'Running…' : 'Run bench'}
             </button>
@@ -456,7 +456,7 @@ export function OptimizationSettingsSection({
             </div>
           )}
           {benchResult && (
-            <div className="px-3 py-2 rounded-md bg-[#1F1F1F] border border-[#333333] text-[11px] text-[#B1ADA1] font-mono">
+            <div className="px-3 py-2 rounded-md bg-[#18222d] border border-[#2c3a4b] text-[11px] text-[#a5b3c1] font-mono">
               <div>Prompt: {benchResult.prompt_tok_s != null ? `${benchResult.prompt_tok_s.toFixed(1)} tok/s` : 'n/a'}</div>
               <div>Generate: {benchResult.model_tok_s != null ? `${benchResult.model_tok_s.toFixed(1)} tok/s` : 'n/a'}</div>
               <details className="mt-1">
@@ -465,7 +465,7 @@ export function OptimizationSettingsSection({
               </details>
             </div>
           )}
-          <p className="text-xs text-[#B1ADA1] mt-2">
+          <p className="text-xs text-[#a5b3c1] mt-2">
             Runs llama-bench (next to llama-server). Measure before/after tuning to verify speedups.
           </p>
         </div>
@@ -476,14 +476,14 @@ export function OptimizationSettingsSection({
           <button
             onClick={onReset}
             disabled={isSaving}
-            className="h-9 px-4 text-xs font-medium text-[#a09d96] hover:text-[#e8e4dc] rounded-lg transition-colors disabled:opacity-50"
+            className="h-9 px-4 text-xs font-medium text-[#8d9cac] hover:text-[#d6dfe9] rounded-lg transition-colors disabled:opacity-50"
           >
             Reset
           </button>
           <button
             onClick={onSave}
             disabled={isSaving}
-            className="h-9 px-4 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+            className="h-9 px-4 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-xs font-medium transition-all disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {isSaving ? 'Saving…' : 'Save Settings'}
           </button>

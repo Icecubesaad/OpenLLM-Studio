@@ -49,8 +49,8 @@ export function ModelStorageSection({ dbPath }: ModelStorageSectionProps) {
       <GroupHeader title="Model Storage" />
 
       {error && (
-        <div className="mb-4 p-3 bg-[rgba(250,249,245,0.03)] border border-[rgba(250,249,245,0.1)] rounded-lg">
-          <p className="text-xs text-[#a09d96]">{error}</p>
+        <div className="mb-4 p-3 bg-[rgba(214,228,243,0.03)] border border-[rgba(214,228,243,0.1)] rounded-lg">
+          <p className="text-xs text-[#8d9cac]">{error}</p>
         </div>
       )}
 
@@ -59,13 +59,13 @@ export function ModelStorageSection({ dbPath }: ModelStorageSectionProps) {
           title="Download location"
           description="Previously installed models remain in their current directory and can still be used. Directories are not moved."
         >
-          <span className="text-[12px] font-mono text-[#a09d96] max-w-[300px] truncate" title={currentPath}>
+          <span className="text-[12px] font-mono text-[#8d9cac] max-w-[300px] truncate" title={currentPath}>
             {isLoading ? 'Loading…' : currentPath || 'Not set'}
           </span>
           <button
             onClick={handleChangeLocation}
             disabled={isSaving || isLoading}
-            className="h-9 px-4 bg-[#252320] hover:bg-[#2a2a30] border border-[rgba(250,249,245,0.07)] text-[#e8e4dc] rounded-lg text-xs font-medium transition-colors disabled:opacity-50 whitespace-nowrap"
+            className="h-9 px-4 bg-[#1c2733] hover:bg-[#263242] border border-[rgba(214,228,243,0.07)] text-[#d6dfe9] rounded-lg text-xs font-medium transition-colors disabled:opacity-50 whitespace-nowrap"
           >
             {isSaving ? 'Saving…' : 'Change'}
           </button>

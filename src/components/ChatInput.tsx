@@ -108,14 +108,14 @@ export function ChatInput({
     }
     if (ext === 'pdf') {
       return (
-        <div className="w-10 h-10 rounded-md bg-[#3a3a3a] flex flex-col items-center justify-center flex-shrink-0">
+        <div className="w-10 h-10 rounded-md bg-[#2f3d4f] flex flex-col items-center justify-center flex-shrink-0">
           <span className="text-[10px] font-bold text-white leading-none">PDF</span>
         </div>
       );
     }
     const label = ext.toUpperCase().slice(0, 4) || 'FILE';
     return (
-      <div className="w-10 h-10 rounded-md bg-[#3a3a3a] flex flex-col items-center justify-center flex-shrink-0">
+      <div className="w-10 h-10 rounded-md bg-[#2f3d4f] flex flex-col items-center justify-center flex-shrink-0">
         <span className="text-[10px] font-bold text-white leading-none">{label}</span>
       </div>
     );
@@ -128,13 +128,13 @@ export function ChatInput({
           <div className="p-4 pt-5 pb-3">
             {attachment && (
               <div className="mb-3 relative group inline-block">
-                <div className="bg-[#2a2a2a] rounded-lg p-2 pr-8 flex items-center gap-3 max-w-[280px]">
+                <div className="bg-[#243040] rounded-lg p-2 pr-8 flex items-center gap-3 max-w-[280px]">
                   {getFilePreview(attachment.name)}
                   <div className="flex flex-col min-w-0">
-                    <span className="text-[13px] text-[#e8e4dc] truncate font-medium">
+                    <span className="text-[13px] text-[#d6dfe9] truncate font-medium">
                       {attachment.name}
                     </span>
-                    <span className="text-[11px] text-[#8a8a85]">
+                    <span className="text-[11px] text-[#7a8a9c]">
                       Attached document
                     </span>
                   </div>
@@ -164,7 +164,7 @@ export function ChatInput({
               onKeyDown={handleKeyDown}
               disabled={disabled || isGenerating}
               placeholder={isGenerating ? 'Generating…' : 'Write a message...'}
-              className="w-full bg-transparent border-0 ring-0 text-[#e8e4dc] text-[16px] placeholder-[#6c6a64] resize-none focus:outline-none focus:ring-0 focus:border-0 leading-relaxed mb-4"
+              className="w-full bg-transparent border-0 ring-0 text-[#d6dfe9] text-[16px] placeholder-[#627181] resize-none focus:outline-none focus:ring-0 focus:border-0 leading-relaxed mb-4"
               rows={2}
               style={{ minHeight: '52px', maxHeight: '150px' }}
             />
@@ -181,7 +181,7 @@ export function ChatInput({
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={disabled || isGenerating || attaching}
-                className="w-9 h-9 rounded-full hover:bg-[rgba(255,255,255,0.06)] text-[#e8e4dc] hover:text-white transition-all flex items-center justify-center disabled:opacity-30"
+                className="w-9 h-9 rounded-full hover:bg-[rgba(255,255,255,0.06)] text-[#d6dfe9] hover:text-white transition-all flex items-center justify-center disabled:opacity-30"
                 title={attaching ? 'Reading file…' : 'Attach file'}
               >
                 {attaching ? (
@@ -209,7 +209,7 @@ export function ChatInput({
                 <button
                   onClick={isGenerating ? onStop : handleSend}
                   disabled={disabled || (!isGenerating && !value.trim())}
-                  className="h-9 w-9 rounded-full transition-all flex items-center justify-center disabled:bg-transparent disabled:text-[#444] bg-white hover:bg-[#e8e4dc] text-black"
+                  className="h-9 w-9 rounded-full transition-all flex items-center justify-center disabled:bg-transparent disabled:text-[#444] bg-white hover:bg-[#d6dfe9] text-black"
                   title={isGenerating ? 'Stop generating' : 'Send'}
                 >
                   {isGenerating ? (
@@ -233,7 +233,7 @@ export function ChatInput({
               <button
                 key={action.label}
                 onClick={() => handleQuickAction(action.prompt)}
-                className="px-4 py-2 flex items-center gap-2 rounded-xl border-0 bg-[#2a2a2a] hover:bg-[#363636] text-sm text-[#e8e4dc] transition-all"
+                className="px-4 py-2 flex items-center gap-2 rounded-xl border-0 bg-[#243040] hover:bg-[#363636] text-sm text-[#d6dfe9] transition-all"
               >
                 {action.label}
               </button>

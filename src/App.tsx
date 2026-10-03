@@ -223,10 +223,10 @@ function App() {
 
   if (!secretsReady) {
     return (
-      <div className="flex items-center justify-center h-full bg-[#141413]">
+      <div className="flex items-center justify-center h-full bg-[#0b1118]">
         <div className="flex flex-col items-center gap-4 animate-fade-in-soft">
           <img src="/animation-logo.gif" alt="OpenLLM Studio" className="w-20 h-20 rounded-md object-contain" />
-          <p className="font-display text-2xl text-[#e8e4dc] tracking-display">OpenLLM Studio</p>
+          <p className="font-display text-2xl text-[#d6dfe9] tracking-display">OpenLLM Studio</p>
           {secretsError ? (
             <>
               <p className="text-xs text-[#E07070] font-mono max-w-[420px] text-center">
@@ -235,13 +235,13 @@ function App() {
               <button
                 type="button"
                 onClick={() => setSecretHydrationRetry((attempt) => attempt + 1)}
-                className="rounded-lg bg-[#252320] px-3 py-1.5 text-xs text-[#e8e4dc] hover:bg-[#302d29]"
+                className="rounded-lg bg-[#1c2733] px-3 py-1.5 text-xs text-[#d6dfe9] hover:bg-[#243040]"
               >
                 Retry secret storage
               </button>
             </>
           ) : (
-            <p className="text-xs text-[#6c6a64] font-mono">loading secure storage…</p>
+            <p className="text-xs text-[#627181] font-mono">loading secure storage…</p>
           )}
         </div>
       </div>
@@ -250,21 +250,21 @@ function App() {
 
   if (!dbPath) {
     return (
-      <div className="flex items-center justify-center h-full bg-[#141413]">
+      <div className="flex items-center justify-center h-full bg-[#0b1118]">
         <div className="flex flex-col items-center gap-4 animate-fade-in-soft">
           <img src="/animation-logo.gif" alt="OpenLLM Studio" className="w-20 h-20 rounded-md object-contain" />
-          <p className="font-display text-2xl text-[#e8e4dc] tracking-display">OpenLLM Studio</p>
-          <p className="text-xs text-[#6c6a64] font-mono">loading workspace…</p>
+          <p className="font-display text-2xl text-[#d6dfe9] tracking-display">OpenLLM Studio</p>
+          <p className="text-xs text-[#627181] font-mono">loading workspace…</p>
           {dbVitals && (
             <div className="mt-2 flex flex-col items-center gap-1 font-mono text-[11px]">
-              <span className={dbVitals.ok ? 'text-[#7bbf7b]' : 'text-[#E07070]'}>
+              <span className={dbVitals.ok ? 'text-[#5fd3b3]' : 'text-[#E07070]'}>
                 {dbVitals.ok ? '✓' : '✗'} database {' '}
-                <span className="text-[#6c6a64]">
+                <span className="text-[#627181]">
                   open {dbVitals.open_ms}ms · schema {dbVitals.schema_ms}ms · write {dbVitals.write_ms}ms
                 </span>
               </span>
               {dbVitals.ok && (
-                <span className="text-[#4a4843]">
+                <span className="text-[#3e4a59]">
                   journal {dbVitals.journal_mode || '?'} · v{dbVitals.user_version} · {dbVitals.agent_sessions} sessions · {dbVitals.agent_messages} messages
                 </span>
               )}
@@ -282,7 +282,7 @@ function App() {
                   setDbPathError(null);
                   setDbPathRetry((attempt) => attempt + 1);
                 }}
-                className="rounded-lg bg-[#252320] px-3 py-1.5 text-xs text-[#e8e4dc] hover:bg-[#302d29]"
+                className="rounded-lg bg-[#1c2733] px-3 py-1.5 text-xs text-[#d6dfe9] hover:bg-[#243040]"
               >
                 Retry database connection
               </button>
@@ -296,7 +296,7 @@ function App() {
               <button
                 type="button"
                 onClick={() => { setDbVitals(null); setVitalsRetry((n) => n + 1); }}
-                className="rounded-lg bg-[#252320] px-3 py-1.5 text-xs text-[#e8e4dc] hover:bg-[#302d29]"
+                className="rounded-lg bg-[#1c2733] px-3 py-1.5 text-xs text-[#d6dfe9] hover:bg-[#243040]"
               >
                 Run database check again
               </button>
@@ -308,7 +308,7 @@ function App() {
   }
 
   return (
-    <div className="h-full overflow-hidden bg-[#141413]">
+    <div className="h-full overflow-hidden bg-[#0b1118]">
       <ToastContainer toasts={toasts} onRemove={removeToast} />
       {/* P1-3: surfaces the upgrade modal when a Rust gate error fires. */}
       <UpgradeModal />
@@ -386,14 +386,14 @@ function App() {
 
 function PageLoader() {
   return (
-    <div className="flex items-center justify-center h-full bg-[#1a1a18]">
+    <div className="flex items-center justify-center h-full bg-[#101820]">
       <div className="flex flex-col items-center gap-3 animate-fade-in-soft">
         <img
           src="/animation-logo.gif"
           alt="Loading"
           className="w-32 h-32 object-contain"
         />
-        <p className="text-xs text-[#6c6a64] font-mono">loading…</p>
+        <p className="text-xs text-[#627181] font-mono">loading…</p>
       </div>
     </div>
   );
@@ -489,27 +489,27 @@ function SideNav({
         <button
           onClick={handleClick}
           data-testid={`nav-${item.id}`}
-          className={`group/btn relative w-12 h-12 mx-auto flex flex-col items-center justify-center gap-1 rounded-xl transition-[background-color,color,transform] duration-200 ease-editorial focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] active:scale-[0.96] ${
+          className={`group/btn relative w-12 h-12 mx-auto flex flex-col items-center justify-center gap-1 rounded-xl transition-[background-color,color,transform] duration-200 ease-editorial focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d] active:scale-[0.96] ${
             active
-              ? 'text-[#faf9f5]'
-              : 'text-[#6c6a64] hover:text-[#e8e4dc] hover:bg-[#1f1e1b]'
+              ? 'text-[#eef3f8]'
+              : 'text-[#627181] hover:text-[#d6dfe9] hover:bg-[#151e27]'
           }`}
           aria-label={item.label}
           aria-current={active ? 'page' : undefined}
         >
           <span
-            className={`absolute -left-2 top-1/2 -translate-y-1/2 h-5 w-0.5 rounded-r-full bg-[#C15F3C] transition-all duration-300 ease-editorial ${
+            className={`absolute -left-2 top-1/2 -translate-y-1/2 h-5 w-0.5 rounded-r-full bg-[#f7a41d] transition-all duration-300 ease-editorial ${
               active ? 'opacity-100 scale-y-100' : 'opacity-0 scale-y-50'
             }`}
           />
           {showUpdateDot && (
-            <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[#C15F3C] ring-2 ring-[#1a1a18]" />
+            <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[#f7a41d] ring-2 ring-[#101820]" />
           )}
-          <span className={`transition-transform duration-300 ease-editorial ${active ? 'text-[#C15F3C]' : ''}`}>
+          <span className={`transition-transform duration-300 ease-editorial ${active ? 'text-[#f7a41d]' : ''}`}>
             {item.icon}
           </span>
         </button>
-        <span className="pointer-events-none absolute left-full top-1/2 -translate-y-1/2 ml-2 px-2 py-1 rounded-md bg-[#252320] border border-[rgba(250,249,245,0.07)] text-[11px] font-medium text-[#e8e4dc] whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-150 z-50">
+        <span className="pointer-events-none absolute left-full top-1/2 -translate-y-1/2 ml-2 px-2 py-1 rounded-md bg-[#1c2733] border border-[rgba(214,228,243,0.07)] text-[11px] font-medium text-[#d6dfe9] whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-150 z-50">
           {item.label}
         </span>
       </div>
@@ -517,7 +517,7 @@ function SideNav({
   };
 
   return (
-    <nav className="w-16 h-full bg-[#1a1a18] border-r border-[rgba(250,249,245,0.05)] flex flex-col items-stretch py-4 relative">
+    <nav className="w-16 h-full bg-[#101820] border-r border-[rgba(214,228,243,0.05)] flex flex-col items-stretch py-4 relative">
       <div className="flex flex-col items-stretch gap-1">
         {topItems.map(renderItem)}
       </div>

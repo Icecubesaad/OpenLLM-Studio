@@ -19,17 +19,17 @@ type ModelFamily = 'all' | 'llama' | 'mistral' | 'gemma' | 'qwen' | 'other';
 function SettingsSelect({ label, value, onChange, options, hint }: { label: string; value: string; onChange: (v: string) => void; options: { value: string; label: string }[]; hint?: string }) {
   return (
     <div>
-      <label className="text-[10px] uppercase tracking-widest font-semibold text-[#6c6a64] block mb-1.5">{label}</label>
+      <label className="text-[10px] uppercase tracking-widest font-semibold text-[#627181] block mb-1.5">{label}</label>
       <select
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="w-full px-3 py-2 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-lg text-xs text-[#e8e4dc] focus:outline-none focus:border-[#C15F3C] transition-colors appearance-none cursor-pointer"
+        className="w-full px-3 py-2 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-lg text-xs text-[#d6dfe9] focus:outline-none focus:border-[#f7a41d] transition-colors appearance-none cursor-pointer"
       >
         {options.map((opt) => (
           <option key={opt.value} value={opt.value}>{opt.label}</option>
         ))}
       </select>
-      {hint && <p className="text-[10px] text-[#6c6a64] mt-1">{hint}</p>}
+      {hint && <p className="text-[10px] text-[#627181] mt-1">{hint}</p>}
     </div>
   );
 }
@@ -128,17 +128,17 @@ export function HuggingFaceTab() {
     return (
       <div className="flex items-center justify-center h-full">
         <div className="text-center max-w-md px-6">
-          <svg className="w-16 h-16 mx-auto mb-4 text-[#6c6a64] opacity-60" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <svg className="w-16 h-16 mx-auto mb-4 text-[#627181] opacity-60" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
           </svg>
-          <h3 className="font-display text-xl tracking-display text-[#e8e4dc] mb-2">Connect HuggingFace to keep browsing</h3>
-          <p className="text-sm text-[#a09d96] mb-5">
+          <h3 className="font-display text-xl tracking-display text-[#d6dfe9] mb-2">Connect HuggingFace to keep browsing</h3>
+          <p className="text-sm text-[#8d9cac] mb-5">
             Add your free HuggingFace token in Settings — it takes about a minute and unlocks downloads.
           </p>
           <button
             type="button"
             onClick={() => window.dispatchEvent(new CustomEvent('navigate-to-settings'))}
-            className="px-5 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors"
+            className="px-5 py-2.5 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-xs font-medium transition-colors"
           >
             Open Settings
           </button>
@@ -160,7 +160,7 @@ export function HuggingFaceTab() {
 
       {/* Filter bar — only when searching */}
       {!selectedModel && activeSearchQuery && (
-        <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-5">
+        <div className="bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)] p-5">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <SettingsSelect label="Model Size" value={sizeFilter} onChange={(v) => setSizeFilter(v as ModelSize)}
               options={[
@@ -191,7 +191,7 @@ export function HuggingFaceTab() {
             />
           </div>
           {searchResults.length > 0 && (
-            <div className="mt-4 pt-4 border-t border-[rgba(250,249,245,0.07)] text-[11px] text-[#6c6a64] font-mono">
+            <div className="mt-4 pt-4 border-t border-[rgba(214,228,243,0.07)] text-[11px] text-[#627181] font-mono">
               Showing {filteredResults.length} of {searchResults.length} results
             </div>
           )}
@@ -211,7 +211,7 @@ export function HuggingFaceTab() {
             <div className="mb-5">
               <button
                 onClick={handleBackToSearch}
-                className="flex items-center gap-2 text-xs font-medium text-[#C15F3C] hover:text-[#D47A5A] transition-colors rounded px-2 py-1 -ml-2 mb-4"
+                className="flex items-center gap-2 text-xs font-medium text-[#f7a41d] hover:text-[#ffc15e] transition-colors rounded px-2 py-1 -ml-2 mb-4"
               >
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
@@ -219,31 +219,31 @@ export function HuggingFaceTab() {
                 Back to search
               </button>
 
-              <h2 className="font-display text-2xl tracking-display text-[#e8e4dc] mb-3">{selectedModel.id}</h2>
+              <h2 className="font-display text-2xl tracking-display text-[#d6dfe9] mb-3">{selectedModel.id}</h2>
 
               {modelDetails && (
-                <div className="rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1f1e1b] p-5 space-y-3">
-                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#a09d96]">
-                    {modelDetails.author && <span>By <span className="text-[#e8e4dc]">{modelDetails.author}</span></span>}
-                    {modelDetails.pipeline_tag && <span className="px-2 py-0.5 rounded-md bg-[#252320] border border-[rgba(250,249,245,0.05)] font-mono">{modelDetails.pipeline_tag}</span>}
-                    {modelDetails.license && <span className="px-2 py-0.5 rounded-md bg-[#252320] border border-[rgba(250,249,245,0.05)] font-mono">{modelDetails.license}</span>}
+                <div className="rounded-xl border border-[rgba(214,228,243,0.07)] bg-[#151e27] p-5 space-y-3">
+                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#8d9cac]">
+                    {modelDetails.author && <span>By <span className="text-[#d6dfe9]">{modelDetails.author}</span></span>}
+                    {modelDetails.pipeline_tag && <span className="px-2 py-0.5 rounded-md bg-[#1c2733] border border-[rgba(214,228,243,0.05)] font-mono">{modelDetails.pipeline_tag}</span>}
+                    {modelDetails.license && <span className="px-2 py-0.5 rounded-md bg-[#1c2733] border border-[rgba(214,228,243,0.05)] font-mono">{modelDetails.license}</span>}
                     <span className="font-mono">{modelDetails.downloads.toLocaleString()} downloads</span>
                     <span className="font-mono">{modelDetails.likes.toLocaleString()} likes</span>
                   </div>
                   {modelDetails.description && (
-                    <p className="text-sm text-[#a09d96] leading-relaxed">{modelDetails.description}</p>
+                    <p className="text-sm text-[#8d9cac] leading-relaxed">{modelDetails.description}</p>
                   )}
                 </div>
               )}
 
               {selectedModel.tags.includes('gated') && !hfToken && (
-                <div className="mt-4 bg-[#252320] border border-[rgba(193,95,60,0.32)] rounded-xl p-4 flex items-start gap-3">
-                  <svg className="w-5 h-5 text-[#C15F3C] flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <div className="mt-4 bg-[#1c2733] border border-[rgba(247,164,29,0.32)] rounded-xl p-4 flex items-start gap-3">
+                  <svg className="w-5 h-5 text-[#f7a41d] flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
                   </svg>
                   <div>
-                    <p className="text-sm font-medium text-[#e8e4dc]">Authentication required</p>
-                    <p className="text-xs text-[#a09d96] mt-0.5">This is a gated model. Configure your HuggingFace token in Settings to download.</p>
+                    <p className="text-sm font-medium text-[#d6dfe9]">Authentication required</p>
+                    <p className="text-xs text-[#8d9cac] mt-0.5">This is a gated model. Configure your HuggingFace token in Settings to download.</p>
                   </div>
                 </div>
               )}
@@ -267,25 +267,25 @@ export function HuggingFaceTab() {
         ) : (
           <div>
             {activeSearchQuery && !isSearching && filteredResults.length === 0 && searchResults.length === 0 ? (
-              <div className="text-center py-16 text-[#6c6a64]">
-                <p className="text-sm text-[#e8e4dc] font-medium mb-1">Nothing found for “<span className="text-[#a09d96]">{activeSearchQuery}</span>”</p>
+              <div className="text-center py-16 text-[#627181]">
+                <p className="text-sm text-[#d6dfe9] font-medium mb-1">Nothing found for “<span className="text-[#8d9cac]">{activeSearchQuery}</span>”</p>
                 <p className="text-xs mb-5">Check the spelling, or try a broader term like “llama” or “qwen”.</p>
                 <button
                   type="button"
                   onClick={() => { setQuery(''); searchModels(''); }}
-                  className="px-4 py-2 bg-[#252320] hover:bg-[#2A2A30] border border-[rgba(250,249,245,0.07)] text-[#e8e4dc] rounded-lg text-xs font-medium transition-colors"
+                  className="px-4 py-2 bg-[#1c2733] hover:bg-[#263242] border border-[rgba(214,228,243,0.07)] text-[#d6dfe9] rounded-lg text-xs font-medium transition-colors"
                 >
                   Clear search
                 </button>
               </div>
             ) : activeSearchQuery && !isSearching && filteredResults.length === 0 && searchResults.length > 0 ? (
-              <div className="text-center py-16 text-[#6c6a64]">
-                <p className="text-sm text-[#e8e4dc] font-medium mb-1">These results are hidden by your filters</p>
+              <div className="text-center py-16 text-[#627181]">
+                <p className="text-sm text-[#d6dfe9] font-medium mb-1">These results are hidden by your filters</p>
                 <p className="text-xs mb-5">Try widening the size, quantization, or family filters.</p>
                 <button
                   type="button"
                   onClick={() => { setSizeFilter('all'); setQuantizationFilter('all'); setFamilyFilter('all'); }}
-                  className="px-4 py-2 bg-[#252320] hover:bg-[#2A2A30] border border-[rgba(250,249,245,0.07)] text-[#e8e4dc] rounded-lg text-xs font-medium transition-colors"
+                  className="px-4 py-2 bg-[#1c2733] hover:bg-[#263242] border border-[rgba(214,228,243,0.07)] text-[#d6dfe9] rounded-lg text-xs font-medium transition-colors"
                 >
                   Clear filters
                 </button>
@@ -307,7 +307,7 @@ export function HuggingFaceTab() {
                     <button
                       onClick={handleLoadMore}
                       disabled={isSearching}
-                      className="px-6 py-3 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-xl text-xs font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                      className="px-6 py-3 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-xl text-xs font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                     >
                       {isSearching ? <span className="flex items-center gap-2"><LoadingSpinner size="sm" color="coral" /> Loading…</span> : 'Load more'}
                     </button>
@@ -316,11 +316,11 @@ export function HuggingFaceTab() {
               </>
             ) : !activeSearchQuery ? (
               <div className="text-center py-16">
-                <svg className="w-12 h-12 mx-auto mb-4 text-[#6c6a64] opacity-60" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <svg className="w-12 h-12 mx-auto mb-4 text-[#627181] opacity-60" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
                 </svg>
-                <h3 className="font-display text-xl tracking-display text-[#e8e4dc] mb-1">Find your first model</h3>
-                <p className="text-sm text-[#6c6a64] font-mono">
+                <h3 className="font-display text-xl tracking-display text-[#d6dfe9] mb-1">Find your first model</h3>
+                <p className="text-sm text-[#627181] font-mono">
                   {searchQuery.trim() ? `Press Search to look up "${searchQuery.trim()}"` : 'Try “llama 3 q4” or “qwen coder” — downloads land in My Library'}
                 </p>
               </div>

@@ -214,12 +214,12 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
 
   if (stage === 'loading') {
     return (
-      <div className="h-full flex flex-col bg-[#1a1a18]">
+      <div className="h-full flex flex-col bg-[#101820]">
         <CustomTitleBar />
         <div className="flex-1 flex flex-col items-center justify-center p-8 select-none">
           <div className="flex flex-col items-center gap-6 animate-fade-in-soft">
             <div className="relative">
-              <div className="absolute inset-0 bg-[#C15F3C]/10 rounded-full blur-2xl animate-pulse-glow" />
+              <div className="absolute inset-0 bg-[#f7a41d]/10 rounded-full blur-2xl animate-pulse-glow" />
               <img
                 src="/logo.png"
                 alt="OpenLLM Studio"
@@ -227,13 +227,13 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
               />
             </div>
             <div className="text-center">
-              <h1 className="font-display text-3xl text-[#e8e4dc] tracking-display mb-4">
+              <h1 className="font-display text-3xl text-[#d6dfe9] tracking-display mb-4">
                 OpenLLM Studio
               </h1>
             </div>
             <div className="flex flex-col items-center gap-3">
               <LoadingGif size="w-32 h-32" />
-              <span className="text-xs text-[#B1ADA1] font-mono">
+              <span className="text-xs text-[#a5b3c1] font-mono">
                 {currentLoadStep === 'server' ? 'Starting llama server' : 'Loading workspace'}
               </span>
             </div>
@@ -245,12 +245,12 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
 
   if (stage === 'scanning' || stage === 'onboarding') {
     return (
-      <div className="h-full flex flex-col bg-[#1a1a18]">
+      <div className="h-full flex flex-col bg-[#101820]">
         <CustomTitleBar />
         <div className="flex-1 flex flex-col items-center justify-center p-8 select-none">
           <div className="flex flex-col items-center gap-6 max-w-[420px] w-full animate-fade-in-soft">
             <div className="relative">
-              <div className="absolute inset-0 bg-[#C15F3C]/10 rounded-full blur-2xl animate-pulse-glow" />
+              <div className="absolute inset-0 bg-[#f7a41d]/10 rounded-full blur-2xl animate-pulse-glow" />
               <img
                 src="/animation-logo.gif"
                 alt="OpenLLM Studio"
@@ -258,50 +258,50 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
               />
             </div>
             <div className="text-center">
-              <h1 className="font-display text-2xl text-[#e8e4dc] tracking-display mb-2">
+              <h1 className="font-display text-2xl text-[#d6dfe9] tracking-display mb-2">
                 Welcome to OpenLLM Studio
               </h1>
-              <p className="text-xs text-[#6c6a64] font-mono">Let's get you set up</p>
+              <p className="text-xs text-[#627181] font-mono">Let's get you set up</p>
             </div>
 
-            <div className="w-full bg-[#1f1e1b] border border-[rgba(250,249,245,0.07)] rounded-xl p-5 space-y-4">
+            <div className="w-full bg-[#151e27] border border-[rgba(214,228,243,0.07)] rounded-xl p-5 space-y-4">
               {/* Scanning animation */}
               <div className="flex items-center gap-3">
                 <img src="/animation-logo.gif" alt="Scanning" className="w-12 h-12 rounded-lg object-contain" />
                 <div>
-                  <p className="text-sm text-[#e8e4dc] font-medium">Scanning your hardware…</p>
-                  <p className="text-xs text-[#6c6a64] font-mono">Detecting GPU and system specs</p>
+                  <p className="text-sm text-[#d6dfe9] font-medium">Scanning your hardware…</p>
+                  <p className="text-xs text-[#627181] font-mono">Detecting GPU and system specs</p>
                 </div>
               </div>
 
               {/* Hardware info */}
               {hardwareInfo && (
-                <div className="space-y-2 pt-2 border-t border-[rgba(250,249,245,0.07)]">
+                <div className="space-y-2 pt-2 border-t border-[rgba(214,228,243,0.07)]">
                   <div className="flex justify-between text-xs">
-                    <span className="text-[#6c6a64]">GPU</span>
-                    <span className="text-[#B1ADA1] font-mono">{hardwareInfo.gpu_name || 'Not detected'}</span>
+                    <span className="text-[#627181]">GPU</span>
+                    <span className="text-[#a5b3c1] font-mono">{hardwareInfo.gpu_name || 'Not detected'}</span>
                   </div>
                   <div className="flex justify-between text-xs">
-                    <span className="text-[#6c6a64]">VRAM</span>
-                    <span className="text-[#B1ADA1] font-mono">{hardwareInfo.vram_gb.toFixed(1)} GB</span>
+                    <span className="text-[#627181]">VRAM</span>
+                    <span className="text-[#a5b3c1] font-mono">{hardwareInfo.vram_gb.toFixed(1)} GB</span>
                   </div>
                   <div className="flex justify-between text-xs">
-                    <span className="text-[#6c6a64]">System RAM</span>
-                    <span className="text-[#B1ADA1] font-mono">{hardwareInfo.ram_gb.toFixed(0)} GB</span>
+                    <span className="text-[#627181]">System RAM</span>
+                    <span className="text-[#a5b3c1] font-mono">{hardwareInfo.ram_gb.toFixed(0)} GB</span>
                   </div>
                   <div className="flex justify-between text-xs">
-                    <span className="text-[#6c6a64]">CPU Cores</span>
-                    <span className="text-[#B1ADA1] font-mono">{hardwareInfo.cpu_cores}</span>
+                    <span className="text-[#627181]">CPU Cores</span>
+                    <span className="text-[#a5b3c1] font-mono">{hardwareInfo.cpu_cores}</span>
                   </div>
                 </div>
               )}
 
               {/* Recommended binary */}
               {recommendedVariant && (
-                <div className="pt-2 border-t border-[rgba(250,249,245,0.07)]">
-                  <p className="text-xs text-[#B1ADA1] mb-3">
+                <div className="pt-2 border-t border-[rgba(214,228,243,0.07)]">
+                  <p className="text-xs text-[#a5b3c1] mb-3">
                     We detected{' '}
-                    <span className="text-[#C15F3C] font-medium">
+                    <span className="text-[#f7a41d] font-medium">
                       {VARIANT_DISPLAY[recommendedVariant] || recommendedVariant}
                     </span>{' '}
                     on your system. Download the optimized runtime for faster inference?
@@ -309,17 +309,17 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
 
                   {downloading && progress && (
                     <div className="mb-3">
-                      <div className="flex justify-between text-xs text-[#B1ADA1] mb-1">
+                      <div className="flex justify-between text-xs text-[#a5b3c1] mb-1">
                         <span>Downloading…</span>
                         <span>{progress.percentage.toFixed(0)}%</span>
                       </div>
-                      <div className="h-1.5 bg-[#2A2A2A] rounded-full overflow-hidden">
+                      <div className="h-1.5 bg-[#243040] rounded-full overflow-hidden">
                         <div
-                          className="h-full bg-[#C15F3C] transition-all duration-300 rounded-full"
+                          className="h-full bg-[#f7a41d] transition-all duration-300 rounded-full"
                           style={{ width: `${progress.percentage}%` }}
                         />
                       </div>
-                      <p className="text-xs text-[#6c6a64] mt-1 font-mono">
+                      <p className="text-xs text-[#627181] mt-1 font-mono">
                         {(progress.bytes_downloaded / 1024 / 1024).toFixed(0)} MB / {(progress.total_bytes / 1024 / 1024).toFixed(0)} MB
                       </p>
                     </div>
@@ -335,14 +335,14 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
                     <button
                       onClick={handleDownload}
                       disabled={downloading}
-                      className="flex-1 px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white text-xs font-medium rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                      className="flex-1 px-4 py-2.5 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] text-xs font-medium rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {downloading ? 'Downloading…' : 'Download & Enable'}
                     </button>
                     <button
                       onClick={handleSkip}
                       disabled={downloading}
-                      className="px-4 py-2.5 bg-[#1F1F1F] hover:bg-[#2A2A2A] text-[#B1ADA1] text-xs font-medium rounded-lg border border-[#333333] transition-colors disabled:opacity-50"
+                      className="px-4 py-2.5 bg-[#18222d] hover:bg-[#243040] text-[#a5b3c1] text-xs font-medium rounded-lg border border-[#2c3a4b] transition-colors disabled:opacity-50"
                     >
                       Use CPU Only
                     </button>
@@ -361,24 +361,24 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
   }
 
   return (
-    <div className="h-full bg-[#141413] flex flex-col">
+    <div className="h-full bg-[#0b1118] flex flex-col">
       <CustomTitleBar />
 
       <div className="flex min-h-0 flex-1">
         {/* ── Left brand banner ─────────────────────────────────────── */}
-        <aside className="hidden md:flex w-[42%] shrink-0 flex-col justify-between border-r border-[rgba(250,249,245,0.05)] bg-[#111110] p-12 select-none">
+        <aside className="hidden md:flex w-[42%] shrink-0 flex-col justify-between border-r border-[rgba(214,228,243,0.05)] bg-[#090e14] p-12 select-none">
           <div>
             <div className="relative w-fit">
-              <div className="absolute inset-0 bg-[#C15F3C]/10 rounded-full blur-2xl animate-pulse-glow" />
+              <div className="absolute inset-0 bg-[#f7a41d]/10 rounded-full blur-2xl animate-pulse-glow" />
               <img src="/logo.png" alt="OpenLLM Studio" className="w-16 h-16 rounded-2xl object-contain relative z-10" />
             </div>
-            <div className="mt-8 text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">local-first ai studio</div>
-            <h1 className="mt-3 font-display text-[42px] leading-[1.1] tracking-display text-[#e8e4dc]">
+            <div className="mt-8 text-[11px] font-mono uppercase tracking-[0.2em] text-[#f7a41d]">local-first ai studio</div>
+            <h1 className="mt-3 font-display text-[42px] leading-[1.1] tracking-display text-[#d6dfe9]">
               OpenLLM
               <br />
               Studio
             </h1>
-            <p className="mt-5 max-w-[340px] text-[14px] leading-relaxed text-[#a09d96]">
+            <p className="mt-5 max-w-[340px] text-[14px] leading-relaxed text-[#8d9cac]">
               A terminal-native coding agent with model management and a full local
               runtime. Your files, your keys, your machine.
             </p>
@@ -391,10 +391,10 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
               ['Privacy', 'Nothing leaves this computer unless you connect a provider'],
             ].map(([title, blurb]) => (
               <div key={title} className="flex gap-3">
-                <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-[#C15F3C]" />
+                <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-[#f7a41d]" />
                 <span>
-                  <span className="text-[13px] text-[#e8e4dc]">{title}</span>
-                  <span className="block text-[11px] leading-snug text-[#6c6a64]">{blurb}</span>
+                  <span className="text-[13px] text-[#d6dfe9]">{title}</span>
+                  <span className="block text-[11px] leading-snug text-[#627181]">{blurb}</span>
                 </span>
               </div>
             ))}
@@ -404,7 +404,7 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
             <button
               onClick={() => onNavigate('chat')}
               data-testid="chat-without-project"
-              className="hover:text-[#B1ADA1] transition-colors"
+              className="hover:text-[#a5b3c1] transition-colors"
               title="Try the chat with a cloud model or local model — no folder needed"
             >
               chat without a project
@@ -412,7 +412,7 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
             <span className="text-[#333]">·</span>
             <button
               onClick={() => onNavigate('library')}
-              className="hover:text-[#B1ADA1] transition-colors"
+              className="hover:text-[#a5b3c1] transition-colors"
               title="New here? Grab a free model first — it takes about a minute"
             >
               get your first model
@@ -425,11 +425,11 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
           <div className="mx-auto w-full max-w-[720px] flex-1 px-10 py-12">
             <div className="flex items-start justify-between">
               <div>
-                <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">projects</div>
-                <h2 className="mt-2 font-display text-[28px] tracking-display text-[#e8e4dc]">
+                <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#f7a41d]">projects</div>
+                <h2 className="mt-2 font-display text-[28px] tracking-display text-[#d6dfe9]">
                   {recentProjects.length > 0 ? 'Pick up where you left off' : 'Open your first project'}
                 </h2>
-                <p className="mt-2 text-[13px] text-[#a09d96]">
+                <p className="mt-2 text-[13px] text-[#8d9cac]">
                   {recentProjects.length > 0
                     ? 'The agent works inside a project folder you choose.'
                     : 'Open a folder and the agent works inside it — your code stays on this machine.'}
@@ -437,7 +437,7 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
               </div>
               <button
                 onClick={handleOpenFolder}
-                className="shrink-0 flex items-center gap-2 rounded-xl bg-[#C15F3C] px-4 py-2.5 text-[12px] font-medium text-white hover:bg-[#A84E2F] transition-colors"
+                className="shrink-0 flex items-center gap-2 rounded-xl bg-[#f7a41d] px-4 py-2.5 text-[12px] font-medium text-[#1b1203] hover:bg-[#e0920f] transition-colors"
               >
                 <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8}>
                   <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
@@ -451,30 +451,30 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
               <button
                 type="button"
                 onClick={() => handleSelectProject(recentProjects[0])}
-                className="group mt-8 flex w-full items-center justify-between rounded-2xl border border-[#C15F3C]/40 bg-[#C15F3C]/10 px-6 py-5 text-left transition-colors hover:bg-[#C15F3C]/15"
+                className="group mt-8 flex w-full items-center justify-between rounded-2xl border border-[#f7a41d]/40 bg-[#f7a41d]/10 px-6 py-5 text-left transition-colors hover:bg-[#f7a41d]/15"
                 title={recentProjects[0]}
               >
                 <span>
                   <span className="text-[10px] font-mono uppercase tracking-[0.2em] text-[#E8A090]">continue</span>
-                  <span className="mt-1 block truncate font-display text-lg text-[#e8e4dc]">
+                  <span className="mt-1 block truncate font-display text-lg text-[#d6dfe9]">
                     {recentProjects[0].split(/[\\/]/).pop() || recentProjects[0]}
                   </span>
-                  <span className="mt-0.5 block truncate font-mono text-[11px] text-[#a09d96]">{recentProjects[0]}</span>
+                  <span className="mt-0.5 block truncate font-mono text-[11px] text-[#8d9cac]">{recentProjects[0]}</span>
                 </span>
-                <svg className="h-5 w-5 shrink-0 text-[#C15F3C] transition-transform group-hover:translate-x-1" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <svg className="h-5 w-5 shrink-0 text-[#f7a41d] transition-transform group-hover:translate-x-1" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                   <path d="M5 12h14m-6-6 6 6-6 6" strokeLinecap="round" strokeLinejoin="round" />
                 </svg>
               </button>
             )}
 
             <div className="mt-8">
-              <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#6c6a64]">
+              <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#627181]">
                 all projects {recentProjects.length > 0 ? `(${recentProjects.length})` : ''}
               </div>
 
               {recentProjects.length === 0 ? (
-                <div className="mt-4 rounded-2xl border border-dashed border-[rgba(250,249,245,0.12)] p-10 text-center">
-                  <p className="text-[13px] text-[#a09d96]">No projects yet.</p>
+                <div className="mt-4 rounded-2xl border border-dashed border-[rgba(214,228,243,0.12)] p-10 text-center">
+                  <p className="text-[13px] text-[#8d9cac]">No projects yet.</p>
                   <p className="mt-1 text-[11px] text-[#555]">Your code stays on your machine. Nothing uploads anywhere.</p>
                 </div>
               ) : (
@@ -482,7 +482,7 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
                   {recentProjects.slice(1).map((path) => (
                     <div
                       key={path}
-                      className="group flex w-full items-center gap-2 rounded-xl hover:bg-[rgba(250,249,245,0.04)] transition-colors"
+                      className="group flex w-full items-center gap-2 rounded-xl hover:bg-[rgba(214,228,243,0.04)] transition-colors"
                     >
                       <button
                         type="button"
@@ -490,20 +490,20 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
                         className="flex min-w-0 flex-1 items-center gap-3 px-4 py-3.5 text-left"
                         title={path}
                       >
-                        <svg className="h-5 w-5 shrink-0 text-[#6c6a64] group-hover:text-[#C15F3C] transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+                        <svg className="h-5 w-5 shrink-0 text-[#627181] group-hover:text-[#f7a41d] transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
                           <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 12.75V12A2.25 2.25 0 0 1 4.5 9.75h15A2.25 2.25 0 0 1 21.75 12v.75m-8.69-6.44-2.12-2.12a1.5 1.5 0 0 0-1.061-.44H4.5A2.25 2.25 0 0 0 2.25 6v12a2.25 2.25 0 0 0 2.25 2.25h15A2.25 2.25 0 0 0 21.75 18V9a2.25 2.25 0 0 0-2.25-2.25h-5.379a1.5 1.5 0 0 1-1.06-.44Z" />
                         </svg>
                         <span className="min-w-0">
-                          <span className="block truncate text-[14px] text-[#e8e4dc]">
+                          <span className="block truncate text-[14px] text-[#d6dfe9]">
                             {path.split(/[\\/]/).pop() || path}
                           </span>
-                          <span className="block truncate font-mono text-[11px] text-[#6c6a64]">{path}</span>
+                          <span className="block truncate font-mono text-[11px] text-[#627181]">{path}</span>
                         </span>
                       </button>
                       <button
                         type="button"
                         onClick={(e) => handleRemoveRecentProject(path, e)}
-                        className="mr-2 shrink-0 rounded-md p-1.5 text-[#6c6a64] opacity-0 group-hover:opacity-100 hover:bg-[rgba(224,112,112,0.10)] hover:text-[#E07070] transition-all"
+                        className="mr-2 shrink-0 rounded-md p-1.5 text-[#627181] opacity-0 group-hover:opacity-100 hover:bg-[rgba(224,112,112,0.10)] hover:text-[#E07070] transition-all"
                         title="Remove from recent"
                         aria-label={`Remove ${formatPath(path)} from recent projects`}
                       >

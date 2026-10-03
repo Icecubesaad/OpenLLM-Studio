@@ -69,22 +69,22 @@ export function DatabasePanel({
 
   return (
     <div className="h-full flex flex-col">
-      <div className="flex items-center justify-between px-3 py-2 border-b border-[rgba(250,249,245,0.06)]">
-        <span className="text-[12px] text-[#a09d96]">
+      <div className="flex items-center justify-between px-3 py-2 border-b border-[rgba(214,228,243,0.06)]">
+        <span className="text-[12px] text-[#8d9cac]">
           {sessions.length} session{sessions.length === 1 ? '' : 's'} stored
         </span>
         <button
           onClick={() => void refresh()}
           disabled={loading}
-          className="px-2 py-1 rounded-md bg-[rgba(250,249,245,0.06)] text-[11px] text-[#faf9f5] hover:bg-[rgba(250,249,245,0.10)] transition-colors"
+          className="px-2 py-1 rounded-md bg-[rgba(214,228,243,0.06)] text-[11px] text-[#eef3f8] hover:bg-[rgba(214,228,243,0.10)] transition-colors"
         >
           {loading ? 'Refreshing…' : 'Refresh'}
         </button>
       </div>
       <div className="flex flex-1 min-h-0">
-        <ul className="w-1/2 overflow-y-auto border-r border-[rgba(250,249,245,0.06)]">
+        <ul className="w-1/2 overflow-y-auto border-r border-[rgba(214,228,243,0.06)]">
           {sessions.length === 0 && (
-            <li className="px-3 py-2 text-[12px] text-[#6c6a64]">No sessions stored yet.</li>
+            <li className="px-3 py-2 text-[12px] text-[#627181]">No sessions stored yet.</li>
           )}
           {sessions.map((s) => (
             <li key={s.id}>
@@ -94,22 +94,22 @@ export function DatabasePanel({
                   void loadMessages(s.id);
                 }}
                 className={`w-full text-left px-3 py-2 text-[12px] ${
-                  selectedId === s.id ? 'bg-[rgba(250,249,245,0.08)]' : 'hover:bg-[rgba(250,249,245,0.04)]'
+                  selectedId === s.id ? 'bg-[rgba(214,228,243,0.08)]' : 'hover:bg-[rgba(214,228,243,0.04)]'
                 }`}
               >
                 <span className="block truncate text-[#cfccc5]">{s.title}</span>
-                <span className="block text-[10px] text-[#6c6a64]">{s.model_name}</span>
+                <span className="block text-[10px] text-[#627181]">{s.model_name}</span>
               </button>
             </li>
           ))}
         </ul>
         <div className="w-1/2 overflow-y-auto p-2 space-y-2">
           {messages.length === 0 && (
-            <p className="text-[11px] text-[#6c6a64]">No messages for this session.</p>
+            <p className="text-[11px] text-[#627181]">No messages for this session.</p>
           )}
           {messages.map((m) => (
             <div key={m.id} className="text-[11px]">
-              <span className="text-[#6c6a64] uppercase">{m.role}</span>
+              <span className="text-[#627181] uppercase">{m.role}</span>
               <p className="text-[#cfccc5] whitespace-pre-wrap break-words">
                 {m.content.length > 400 ? `${m.content.slice(0, 400)}…` : m.content}
               </p>

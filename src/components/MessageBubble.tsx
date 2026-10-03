@@ -11,7 +11,7 @@ function getFilePreview(name: string) {
   const ext = name.split('.').pop()?.toLowerCase() ?? '';
   const label = (ext === 'pdf' ? 'PDF' : ext.toUpperCase().slice(0, 4) || 'FILE');
   return (
-    <div className="w-9 h-9 rounded-md bg-[#3a3a3a] flex items-center justify-center flex-shrink-0">
+    <div className="w-9 h-9 rounded-md bg-[#2f3d4f] flex items-center justify-center flex-shrink-0">
       <span className="text-[10px] font-bold text-white leading-none">{label}</span>
     </div>
   );
@@ -19,13 +19,13 @@ function getFilePreview(name: string) {
 
 export function AttachmentCard({ name }: { name: string }) {
   return (
-    <div className="inline-flex items-center gap-3 bg-[#2a2a2a] rounded-lg p-2 pr-3 max-w-[240px] mb-2">
+    <div className="inline-flex items-center gap-3 bg-[#243040] rounded-lg p-2 pr-3 max-w-[240px] mb-2">
       {getFilePreview(name)}
       <div className="flex flex-col min-w-0">
-        <span className="text-[12.5px] text-[#e8e4dc] truncate font-medium">
+        <span className="text-[12.5px] text-[#d6dfe9] truncate font-medium">
           {name}
         </span>
-        <span className="text-[10.5px] text-[#8a8a85]">
+        <span className="text-[10.5px] text-[#7a8a9c]">
           Attached document
         </span>
       </div>
@@ -50,7 +50,7 @@ export function MessageBubble({ message }: MessageBubbleProps) {
           </div>
         )}
         {(textContent || !attachmentName) && (
-          <div className="max-w-[82%] rounded-2xl rounded-br-md px-4 py-2.5 bg-[#1F1F1F] border border-[rgba(250,249,245,0.07)] text-[#E8E8E8]">
+          <div className="max-w-[82%] rounded-2xl rounded-br-md px-4 py-2.5 bg-[#18222d] border border-[rgba(214,228,243,0.07)] text-[#E8E8E8]">
             {textContent && (
               <p className="text-[13.5px] leading-relaxed whitespace-pre-wrap">
                 {textContent}
@@ -68,7 +68,7 @@ export function MessageBubble({ message }: MessageBubbleProps) {
       <div className="min-w-0 w-full px-1 py-1">
         <MarkdownMessage
           content={message.content}
-          className="font-display text-lg text-[#e8e4dc] leading-relaxed prose-p:leading-relaxed prose-p:text-[#e8e4dc] prose-headings:font-display prose-headings:text-[#e8e4dc] prose-strong:text-[#e8e4dc] prose-em:text-[#e8e4dc]"
+          className="font-display text-lg text-[#d6dfe9] leading-relaxed prose-p:leading-relaxed prose-p:text-[#d6dfe9] prose-headings:font-display prose-headings:text-[#d6dfe9] prose-strong:text-[#d6dfe9] prose-em:text-[#d6dfe9]"
         />
       </div>
     </div>

@@ -54,14 +54,14 @@ export function TeamUsage() {
     <>
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="font-display text-2xl tracking-display text-[#e8e4dc]">Usage &amp; Analytics</h2>
-          <p className="text-sm text-[#a09d96] mt-1">Per-member token tracking, model usage, and cost attribution.</p>
+          <h2 className="font-display text-2xl tracking-display text-[#d6dfe9]">Usage &amp; Analytics</h2>
+          <p className="text-sm text-[#8d9cac] mt-1">Per-member token tracking, model usage, and cost attribution.</p>
         </div>
         <input
           type="month"
           value={billingPeriod}
           onChange={(e) => setBillingPeriod(e.target.value)}
-          className="px-3 py-1.5 bg-[#252320] border border-[rgba(250,249,245,0.08)] rounded-lg text-xs text-[#e8e4dc] focus:border-[#C15F3C] outline-none"
+          className="px-3 py-1.5 bg-[#1c2733] border border-[rgba(214,228,243,0.08)] rounded-lg text-xs text-[#d6dfe9] focus:border-[#f7a41d] outline-none"
         />
       </div>
 
@@ -74,9 +74,9 @@ export function TeamUsage() {
       </div>
 
       {/* Billing Summary */}
-      <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-5 space-y-4">
+      <div className="bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)] p-5 space-y-4">
         <div className="flex items-center justify-between">
-          <h3 className="text-base font-medium text-[#faf9f5]">Billing Summary</h3>
+          <h3 className="text-base font-medium text-[#eef3f8]">Billing Summary</h3>
         </div>
         <div className="grid grid-cols-2 lg:grid-cols-3 gap-4">
           <SummaryCard label="Seats" value={loading ? '…' : String(billing?.seats ?? 0)} />
@@ -89,33 +89,33 @@ export function TeamUsage() {
       </div>
 
       {/* By Member */}
-      <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] overflow-hidden">
-        <div className="px-5 py-4 border-b border-[rgba(250,249,245,0.05)]">
-          <h3 className="text-base font-medium text-[#faf9f5]">Usage by Member</h3>
+      <div className="bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)] overflow-hidden">
+        <div className="px-5 py-4 border-b border-[rgba(214,228,243,0.05)]">
+          <h3 className="text-base font-medium text-[#eef3f8]">Usage by Member</h3>
         </div>
         {loading ? (
-          <div className="p-8 text-center"><p className="text-sm text-[#6c6a64]">Loading...</p></div>
+          <div className="p-8 text-center"><p className="text-sm text-[#627181]">Loading...</p></div>
         ) : byMember.length === 0 ? (
-          <div className="p-8 text-center"><p className="text-sm text-[#6c6a64]">No usage data yet. Start using the agent to see metrics.</p></div>
+          <div className="p-8 text-center"><p className="text-sm text-[#627181]">No usage data yet. Start using the agent to see metrics.</p></div>
         ) : (
           <table className="w-full">
             <thead>
-              <tr className="border-b border-[rgba(250,249,245,0.05)]">
-                <th className="text-left px-5 py-3 text-[11px] font-medium text-[#6c6a64] uppercase">User</th>
-                <th className="text-right px-5 py-3 text-[11px] font-medium text-[#6c6a64] uppercase">Completions</th>
-                <th className="text-right px-5 py-3 text-[11px] font-medium text-[#6c6a64] uppercase">Tokens</th>
-                <th className="text-right px-5 py-3 text-[11px] font-medium text-[#6c6a64] uppercase">Cost</th>
-                <th className="text-right px-5 py-3 text-[11px] font-medium text-[#6c6a64] uppercase">Last Active</th>
+              <tr className="border-b border-[rgba(214,228,243,0.05)]">
+                <th className="text-left px-5 py-3 text-[11px] font-medium text-[#627181] uppercase">User</th>
+                <th className="text-right px-5 py-3 text-[11px] font-medium text-[#627181] uppercase">Completions</th>
+                <th className="text-right px-5 py-3 text-[11px] font-medium text-[#627181] uppercase">Tokens</th>
+                <th className="text-right px-5 py-3 text-[11px] font-medium text-[#627181] uppercase">Cost</th>
+                <th className="text-right px-5 py-3 text-[11px] font-medium text-[#627181] uppercase">Last Active</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[rgba(250,249,245,0.05)]">
+            <tbody className="divide-y divide-[rgba(214,228,243,0.05)]">
               {byMember.map(m => (
-                <tr key={m.user_id} className="hover:bg-[rgba(250,249,245,0.03)] transition-colors">
-                  <td className="px-5 py-3"><span className="text-sm text-[#e8e4dc]">{m.user_id === 'unknown' ? 'Local User' : m.user_id}</span></td>
-                  <td className="px-5 py-3 text-right font-mono text-sm text-[#e8e4dc]">{m.completions}</td>
-                  <td className="px-5 py-3 text-right font-mono text-sm text-[#e8e4dc]">{fmtTokens(m.total_tokens)}</td>
-                  <td className="px-5 py-3 text-right font-mono text-sm text-[#e8e4dc]">{fmtCost(m.total_cost_cents)}</td>
-                  <td className="px-5 py-3 text-right text-xs text-[#6c6a64]">{m.last_active ? m.last_active.slice(0, 10) : '—'}</td>
+                <tr key={m.user_id} className="hover:bg-[rgba(214,228,243,0.03)] transition-colors">
+                  <td className="px-5 py-3"><span className="text-sm text-[#d6dfe9]">{m.user_id === 'unknown' ? 'Local User' : m.user_id}</span></td>
+                  <td className="px-5 py-3 text-right font-mono text-sm text-[#d6dfe9]">{m.completions}</td>
+                  <td className="px-5 py-3 text-right font-mono text-sm text-[#d6dfe9]">{fmtTokens(m.total_tokens)}</td>
+                  <td className="px-5 py-3 text-right font-mono text-sm text-[#d6dfe9]">{fmtCost(m.total_cost_cents)}</td>
+                  <td className="px-5 py-3 text-right text-xs text-[#627181]">{m.last_active ? m.last_active.slice(0, 10) : '—'}</td>
                 </tr>
               ))}
             </tbody>
@@ -124,31 +124,31 @@ export function TeamUsage() {
       </div>
 
       {/* By Model */}
-      <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] overflow-hidden">
-        <div className="px-5 py-4 border-b border-[rgba(250,249,245,0.05)]">
-          <h3 className="text-base font-medium text-[#faf9f5]">Usage by Model</h3>
+      <div className="bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)] overflow-hidden">
+        <div className="px-5 py-4 border-b border-[rgba(214,228,243,0.05)]">
+          <h3 className="text-base font-medium text-[#eef3f8]">Usage by Model</h3>
         </div>
         {loading ? (
-          <div className="p-8 text-center"><p className="text-sm text-[#6c6a64]">Loading...</p></div>
+          <div className="p-8 text-center"><p className="text-sm text-[#627181]">Loading...</p></div>
         ) : byModel.length === 0 ? (
-          <div className="p-8 text-center"><p className="text-sm text-[#6c6a64]">No data yet.</p></div>
+          <div className="p-8 text-center"><p className="text-sm text-[#627181]">No data yet.</p></div>
         ) : (
           <table className="w-full">
             <thead>
-              <tr className="border-b border-[rgba(250,249,245,0.05)]">
-                <th className="text-left px-5 py-3 text-[11px] font-medium text-[#6c6a64] uppercase">Model</th>
-                <th className="text-right px-5 py-3 text-[11px] font-medium text-[#6c6a64] uppercase">Completions</th>
-                <th className="text-right px-5 py-3 text-[11px] font-medium text-[#6c6a64] uppercase">Tokens</th>
-                <th className="text-right px-5 py-3 text-[11px] font-medium text-[#6c6a64] uppercase">Cost</th>
+              <tr className="border-b border-[rgba(214,228,243,0.05)]">
+                <th className="text-left px-5 py-3 text-[11px] font-medium text-[#627181] uppercase">Model</th>
+                <th className="text-right px-5 py-3 text-[11px] font-medium text-[#627181] uppercase">Completions</th>
+                <th className="text-right px-5 py-3 text-[11px] font-medium text-[#627181] uppercase">Tokens</th>
+                <th className="text-right px-5 py-3 text-[11px] font-medium text-[#627181] uppercase">Cost</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[rgba(250,249,245,0.05)]">
+            <tbody className="divide-y divide-[rgba(214,228,243,0.05)]">
               {byModel.map(m => (
-                <tr key={m.model_name} className="hover:bg-[rgba(250,249,245,0.03)] transition-colors">
-                  <td className="px-5 py-3"><span className="text-sm text-[#e8e4dc]">{m.model_name === 'unknown' ? 'Unknown' : m.model_name}</span></td>
-                  <td className="px-5 py-3 text-right font-mono text-sm text-[#e8e4dc]">{m.completions}</td>
-                  <td className="px-5 py-3 text-right font-mono text-sm text-[#e8e4dc]">{fmtTokens(m.total_tokens)}</td>
-                  <td className="px-5 py-3 text-right font-mono text-sm text-[#e8e4dc]">{fmtCost(m.total_cost_cents)}</td>
+                <tr key={m.model_name} className="hover:bg-[rgba(214,228,243,0.03)] transition-colors">
+                  <td className="px-5 py-3"><span className="text-sm text-[#d6dfe9]">{m.model_name === 'unknown' ? 'Unknown' : m.model_name}</span></td>
+                  <td className="px-5 py-3 text-right font-mono text-sm text-[#d6dfe9]">{m.completions}</td>
+                  <td className="px-5 py-3 text-right font-mono text-sm text-[#d6dfe9]">{fmtTokens(m.total_tokens)}</td>
+                  <td className="px-5 py-3 text-right font-mono text-sm text-[#d6dfe9]">{fmtCost(m.total_cost_cents)}</td>
                 </tr>
               ))}
             </tbody>
@@ -161,10 +161,10 @@ export function TeamUsage() {
 
 function SummaryCard({ label, value, sub }: { label: string; value: string; sub?: string }) {
   return (
-    <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-5">
-      <p className="text-2xl font-semibold text-[#faf9f5] font-mono">{value}</p>
-      <p className="text-xs text-[#6c6a64] mt-1">{label}</p>
-      {sub && <p className="text-[10px] text-[#6c6a64] mt-0.5">{sub}</p>}
+    <div className="bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)] p-5">
+      <p className="text-2xl font-semibold text-[#eef3f8] font-mono">{value}</p>
+      <p className="text-xs text-[#627181] mt-1">{label}</p>
+      {sub && <p className="text-[10px] text-[#627181] mt-0.5">{sub}</p>}
     </div>
   );
 }

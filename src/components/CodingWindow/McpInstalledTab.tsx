@@ -327,11 +327,11 @@ export function McpInstalledTab({
     <div className="flex flex-col h-full bg-transparent overflow-hidden">
       {/* Header */}
       <div className="px-4 py-3 flex items-center justify-between flex-shrink-0">
-        <h2 className="text-[13px] font-semibold text-[#e8e4dc] tracking-wide">Configured servers</h2>
+        <h2 className="text-[13px] font-semibold text-[#d6dfe9] tracking-wide">Configured servers</h2>
         <div className="flex items-center gap-3">
           <button
             onClick={toggleTelemetry}
-            className="click-scale flex items-center gap-1.5 text-[11px] text-[#a09d96] hover:text-white transition-all"
+            className="click-scale flex items-center gap-1.5 text-[11px] text-[#8d9cac] hover:text-white transition-all"
             title="Opt-in: count MCP server start success/failure locally (no payloads, no network)"
             aria-label="Toggle MCP telemetry"
           >
@@ -343,7 +343,7 @@ export function McpInstalledTab({
           <div className="flex items-center gap-0.5">
           <button
             onClick={refresh}
-            className="click-scale p-1.5 rounded-lg text-[#a09d96] hover:text-white hover:bg-[#2A2A30] transition-all"
+            className="click-scale p-1.5 rounded-lg text-[#8d9cac] hover:text-white hover:bg-[#263242] transition-all"
             title="Refresh status"
             aria-label="Refresh status"
             disabled={isLoading}
@@ -364,7 +364,7 @@ export function McpInstalledTab({
           </button>
           <button
             onClick={importFromClaudeCursor}
-            className="click-scale p-1.5 rounded-lg text-[#a09d96] hover:text-white hover:bg-[#2A2A30] transition-all"
+            className="click-scale p-1.5 rounded-lg text-[#8d9cac] hover:text-white hover:bg-[#263242] transition-all"
             title="Import MCP servers from a Claude Desktop / Cursor mcp.json"
             aria-label="Import from Claude/Cursor"
           >
@@ -376,7 +376,7 @@ export function McpInstalledTab({
           </button>
           <button
             onClick={startAll}
-            className="click-scale p-1.5 rounded-lg text-[#a09d96] hover:text-white hover:bg-[#2A2A30] transition-all"
+            className="click-scale p-1.5 rounded-lg text-[#8d9cac] hover:text-white hover:bg-[#263242] transition-all"
             title="Start all servers"
             aria-label="Start all servers"
           >
@@ -386,7 +386,7 @@ export function McpInstalledTab({
           </button>
           <button
             onClick={beginAdd}
-            className="click-scale p-1.5 rounded-lg text-[#a09d96] hover:text-white hover:bg-[#2A2A30] transition-all"
+            className="click-scale p-1.5 rounded-lg text-[#8d9cac] hover:text-white hover:bg-[#263242] transition-all"
             title="Add server manually"
             aria-label="Add server manually"
           >
@@ -437,8 +437,8 @@ export function McpInstalledTab({
           <div className="px-4 py-10 text-center text-[#777] text-xs leading-relaxed">
             No MCP servers configured.<br />
             <span className="text-[#555]">
-              Switch to the <span className="text-[#C15F3C]">Discover</span> tab to install from the
-              marketplace, or click <span className="text-[#C15F3C]">+</span> to add one manually.
+              Switch to the <span className="text-[#f7a41d]">Discover</span> tab to install from the
+              marketplace, or click <span className="text-[#f7a41d]">+</span> to add one manually.
             </span>
           </div>
         )}
@@ -450,18 +450,18 @@ export function McpInstalledTab({
           return (
             <div
               key={cfg.name + idx}
-              className="px-3 py-2 mb-1 mx-1 rounded-md hover:bg-[#1f1e1b] transition-colors"
+              className="px-3 py-2 mb-1 mx-1 rounded-md hover:bg-[#151e27] transition-colors"
             >
               <div className="flex items-center gap-2">
                 <span
                   className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
-                    running ? 'bg-[#a09d96]' : errorText ? 'bg-[#e57373]' : 'bg-[#777]'
+                    running ? 'bg-[#8d9cac]' : errorText ? 'bg-[#e57373]' : 'bg-[#777]'
                   }`}
                   role="img"
                   aria-label={running ? 'Running' : errorText ? 'Error' : 'Stopped'}
                 />
                 <div className="flex-1 min-w-0">
-                  <div className="text-[12px] text-[#E0E0E0] truncate font-medium flex items-center gap-1.5">
+                  <div className="text-[12px] text-[#d6dfe9] truncate font-medium flex items-center gap-1.5">
                     {cfg.name}
                     {projectNames.has(cfg.name) && (
                       <span
@@ -482,7 +482,7 @@ export function McpInstalledTab({
                 <button
                   onClick={() => testOne(cfg.name)}
                   disabled={busyServer === cfg.name}
-                  className="click-scale p-1 rounded text-[#777] hover:text-[#a09d96] transition-colors disabled:opacity-40"
+                  className="click-scale p-1 rounded text-[#777] hover:text-[#8d9cac] transition-colors disabled:opacity-40"
                   title="Test connection"
                   aria-label={`Test ${cfg.name}`}
                 >
@@ -528,7 +528,7 @@ export function McpInstalledTab({
                   <button
                     onClick={() => startOne(cfg.name)}
                     disabled={busyServer === cfg.name}
-                    className="click-scale p-1 rounded text-[#777] hover:text-[#a09d96] transition-colors disabled:opacity-40"
+                    className="click-scale p-1 rounded text-[#777] hover:text-[#8d9cac] transition-colors disabled:opacity-40"
                     title="Start"
                     aria-label={`Start ${cfg.name}`}
                   >
@@ -545,10 +545,10 @@ export function McpInstalledTab({
               )}
               {status?.last_log && status.last_log.trim().length > 0 && (
                 <details className="mt-1 ml-3.5 group">
-                  <summary className="cursor-pointer text-[10px] text-[#777] hover:text-[#a09d96] select-none">
+                  <summary className="cursor-pointer text-[10px] text-[#777] hover:text-[#8d9cac] select-none">
                     Server log
                   </summary>
-                  <pre className="mt-1 max-h-40 overflow-auto rounded bg-[#16150f] border border-[#2A2A2A] p-2 text-[10px] text-[#c9a86a] font-mono whitespace-pre-wrap break-all">
+                  <pre className="mt-1 max-h-40 overflow-auto rounded bg-[#16150f] border border-[#243040] p-2 text-[10px] text-[#c9a86a] font-mono whitespace-pre-wrap break-all">
 {status.last_log}
                   </pre>
                 </details>
@@ -558,7 +558,7 @@ export function McpInstalledTab({
                   {serverTools.map((t) => (
                     <span
                       key={t.namespaced_name}
-                      className="px-1.5 py-0.5 bg-[#252320] text-[#a09d96] rounded text-[10px] font-mono"
+                      className="px-1.5 py-0.5 bg-[#1c2733] text-[#8d9cac] rounded text-[10px] font-mono"
                       title={t.description}
                     >
                       {t.tool_name}

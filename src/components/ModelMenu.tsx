@@ -119,12 +119,12 @@ export function ModelMenu({
   };
 
   const triggerClass = compact
-    ? 'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs text-[#B1ADA1] hover:text-[#e8e4dc] hover:bg-[rgba(250,249,245,0.07)] transition-all disabled:opacity-50'
-    : `relative h-10 px-3 bg-[#1e1e1c] hover:bg-[#252523] border border-[rgba(250,249,245,0.07)] hover:border-[#C15F3C] rounded-lg text-[#e8e4dc] text-sm font-medium text-left focus:outline-none focus:border-[#C15F3C] transition-all disabled:opacity-50 disabled:cursor-not-allowed`;
+    ? 'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs text-[#a5b3c1] hover:text-[#d6dfe9] hover:bg-[rgba(214,228,243,0.07)] transition-all disabled:opacity-50'
+    : `relative h-10 px-3 bg-[#1e1e1c] hover:bg-[#252523] border border-[rgba(214,228,243,0.07)] hover:border-[#f7a41d] rounded-lg text-[#d6dfe9] text-sm font-medium text-left focus:outline-none focus:border-[#f7a41d] transition-all disabled:opacity-50 disabled:cursor-not-allowed`;
 
   const chevron = (
     <svg
-      className={`w-3 h-3 text-[#6c6a64] pointer-events-none transition-transform ${open ? 'rotate-180' : ''}`}
+      className={`w-3 h-3 text-[#627181] pointer-events-none transition-transform ${open ? 'rotate-180' : ''}`}
       fill="none"
       stroke="currentColor"
       viewBox="0 0 24 24"
@@ -166,21 +166,21 @@ export function ModelMenu({
             compact
               ? 'right-0 bottom-[calc(100%+0.75rem)] mb-2 w-[260px] origin-bottom'
               : 'left-0 right-0 bottom-[calc(100%+0.75rem)] mb-2 w-[260px] origin-bottom'
-          } rounded-xl border border-[rgba(250,249,245,0.1)] bg-[#1a1a18] shadow-[0_14px_40px_rgba(0,0,0,0.5)] animate-fade-in overflow-visible max-h-[60vh] flex flex-col`}
+          } rounded-xl border border-[rgba(214,228,243,0.1)] bg-[#101820] shadow-[0_14px_40px_rgba(0,0,0,0.5)] animate-fade-in overflow-visible max-h-[60vh] flex flex-col`}
         >
           {/* Pinned: currently selected model */}
           {selected && (
             <div className="relative px-3 pt-3 pb-2">
-              <div className="text-sm text-[#e8e4dc] font-medium truncate pr-6">
+              <div className="text-sm text-[#d6dfe9] font-medium truncate pr-6">
                 {getModelDisplayName(selected.id)}
               </div>
               {selected.description && (
-                <div className="text-[11px] text-[#a09d96] truncate mt-0.5">
+                <div className="text-[11px] text-[#8d9cac] truncate mt-0.5">
                   {selected.description}
                 </div>
               )}
               <svg
-                className="w-4 h-4 text-[#C15F3C] absolute right-3 top-3"
+                className="w-4 h-4 text-[#f7a41d] absolute right-3 top-3"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
@@ -219,8 +219,8 @@ export function ModelMenu({
                       count === 0
                         ? 'text-[#555] cursor-not-allowed'
                         : isOpen
-                          ? 'bg-[#C15F3C] text-white'
-                          : 'text-[#B1ADA1] hover:bg-[#C15F3C] hover:text-white'
+                          ? 'bg-[#f7a41d] text-[#1b1203]'
+                          : 'text-[#a5b3c1] hover:bg-[#f7a41d] hover:text-[#1b1203]'
                     }`}
                   >
                     <span className="flex items-center gap-2">
@@ -241,13 +241,13 @@ export function ModelMenu({
 
                   {isOpen && count > 0 && (
                     <div
-                      className={`absolute left-full ml-1 w-[240px] rounded-xl border border-[rgba(250,249,245,0.1)] bg-[#1a1a18] shadow-[0_14px_40px_rgba(0,0,0,0.5)] p-1 z-10 ${
+                      className={`absolute left-full ml-1 w-[240px] rounded-xl border border-[rgba(214,228,243,0.1)] bg-[#101820] shadow-[0_14px_40px_rgba(0,0,0,0.5)] p-1 z-10 ${
                         position === 'center' ? 'top-0' : 'bottom-0'
                       }`}
                       onMouseEnter={() => openPopover(provider)}
                       onMouseLeave={scheduleClosePopover}
                     >
-                      <div className="px-2 py-1.5 text-[10px] uppercase tracking-wider text-[#6c6a64] font-mono">
+                      <div className="px-2 py-1.5 text-[10px] uppercase tracking-wider text-[#627181] font-mono">
                         {PROVIDER_TITLES[provider]}
                       </div>
                       <div className="max-h-[50vh] overflow-y-auto">
@@ -260,8 +260,8 @@ export function ModelMenu({
                               onClick={() => handleSelect(opt.id)}
                               className={`w-full rounded-lg px-3 py-2 text-left text-sm transition-colors ${
                                 isActive
-                                  ? 'bg-[#C15F3C] text-white'
-                                  : 'text-[#B1ADA1] hover:bg-[#C15F3C] hover:text-white'
+                                  ? 'bg-[#f7a41d] text-[#1b1203]'
+                                  : 'text-[#a5b3c1] hover:bg-[#f7a41d] hover:text-[#1b1203]'
                               }`}
                               title={opt.id}
                             >
@@ -283,7 +283,7 @@ export function ModelMenu({
 
       {options.length === 0 && (
         <div className="px-3 py-4 text-center">
-          <p className="text-xs text-[#a09d96] mb-3">Getting your models ready…</p>
+          <p className="text-xs text-[#8d9cac] mb-3">Getting your models ready…</p>
           <button
             type="button"
             onClick={() => {
@@ -291,7 +291,7 @@ export function ModelMenu({
               setHoveredProvider(null);
               window.dispatchEvent(new CustomEvent('navigate-to-library'));
             }}
-            className="px-4 py-2 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors"
+            className="px-4 py-2 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-xs font-medium transition-colors"
           >
             Browse models
           </button>

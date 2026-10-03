@@ -40,7 +40,7 @@ describe('MessageBubble', () => {
 
     const { container } = render(<MessageBubble message={message} />);
     // User bubble uses a soft gray pill background and is right-aligned
-    const bubble = container.querySelector('.bg-\\[\\#1F1F1F\\]');
+    const bubble = container.querySelector('.bg-\\[\\#18222d\\]');
     expect(bubble).toBeInTheDocument();
     expect(container.querySelector('.items-end')).toBeInTheDocument();
   });

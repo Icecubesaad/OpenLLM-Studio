@@ -1506,7 +1506,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
      ──────────────────────────────────────────────────────── */
   if (!workspaceRoot) {
     return (
-      <div className="flex-1 flex bg-[#0e0e0d]">
+      <div className="flex-1 flex bg-[#070b10]">
         <SessionSidebar
           workspaceRoot={null}
           sessions={[]}
@@ -1534,14 +1534,14 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
         <div className="flex-1 flex items-center justify-center relative overflow-hidden">
           {/* Subtle ambient glow — Hermes-inspired */}
           <div className="absolute inset-0 pointer-events-none">
-            <div className="absolute top-1/4 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[600px] h-[400px] rounded-full bg-[rgba(193,95,60,0.03)] blur-[120px]" />
+            <div className="absolute top-1/4 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[600px] h-[400px] rounded-full bg-[rgba(247,164,29,0.03)] blur-[120px]" />
           </div>
           <div className="text-center relative z-10">
-            <h2 className="text-[20px] font-semibold text-[#e8e4dc] mb-2 tracking-[-0.02em]">Open a project to start</h2>
-            <p className="text-[13px] text-[#6c6a64] mb-6">Choose a folder and the agent will work inside it.</p>
+            <h2 className="text-[20px] font-semibold text-[#d6dfe9] mb-2 tracking-[-0.02em]">Open a project to start</h2>
+            <p className="text-[13px] text-[#627181] mb-6">Choose a folder and the agent will work inside it.</p>
             <button
               onClick={handleOpenProject}
-              className="px-5 py-2.5 text-[13px] font-medium rounded-xl bg-[#C15F3C] text-white hover:bg-[#A84E2F] transition-all duration-200 shadow-[0_0_20px_rgba(193,95,60,0.2)]"
+              className="px-5 py-2.5 text-[13px] font-medium rounded-xl bg-[#f7a41d] text-[#1b1203] hover:bg-[#e0920f] transition-all duration-200 shadow-[0_0_20px_rgba(247,164,29,0.2)]"
             >
               Open project
             </button>
@@ -1598,7 +1598,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
   );
 
   return (
-    <div className="relative flex-1 flex flex-col min-h-0 h-full overflow-hidden bg-[#0e0e0d]">
+    <div className="relative flex-1 flex flex-col min-h-0 h-full overflow-hidden bg-[#070b10]">
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {appSidebarOpen && (
           <SessionSidebar
@@ -1650,9 +1650,9 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
                     (driven by the panel's session-load signal). Keeps the user
                     oriented during async message hydration. */}
                 {chatLoading && hasActiveConversation && (
-                  <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#0e0e0d]" data-testid="chat-loading-overlay">
-                    <div className="flex flex-col items-center gap-3 text-[#6c6a64]">
-                      <div className="w-6 h-6 border-2 border-[#C15F3C] border-t-transparent rounded-full animate-spin" />
+                  <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#070b10]" data-testid="chat-loading-overlay">
+                    <div className="flex flex-col items-center gap-3 text-[#627181]">
+                      <div className="w-6 h-6 border-2 border-[#f7a41d] border-t-transparent rounded-full animate-spin" />
                       <p className="text-sm">Loading conversation…</p>
                     </div>
                   </div>
@@ -1663,13 +1663,13 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
                     <div
                       role="alert"
                       data-testid="chat-load-error"
-                      className="flex items-start gap-3 rounded-lg border border-[rgba(224,112,112,0.25)] bg-[rgba(224,112,112,0.08)] px-3 py-2.5 text-[12px] text-[#a09d96] shadow-lg"
+                      className="flex items-start gap-3 rounded-lg border border-[rgba(224,112,112,0.25)] bg-[rgba(224,112,112,0.08)] px-3 py-2.5 text-[12px] text-[#8d9cac] shadow-lg"
                     >
                       <p className="flex-1 min-w-0 leading-relaxed">{chatLoadError}</p>
                       <button
                         type="button"
                         onClick={() => setChatLoadError(null)}
-                        className="shrink-0 text-[11px] font-medium text-[#a09d96] hover:text-[#e8e4dc] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] rounded"
+                        className="shrink-0 text-[11px] font-medium text-[#8d9cac] hover:text-[#d6dfe9] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d] rounded"
                         aria-label="Dismiss load error"
                       >
                         Dismiss
@@ -1682,19 +1682,19 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
                 <div className="absolute top-2.5 left-4 right-4 z-20 flex items-center justify-between pointer-events-none">
                   <div className="flex items-center gap-2 pointer-events-auto min-w-0">
                     {hasActiveConversation && (
-                      <div className="flex items-center gap-2 px-2.5 py-1 bg-[rgba(20,20,19,0.85)] backdrop-blur-md border border-[rgba(250,249,245,0.06)] rounded-lg shadow-sm text-[12px] min-w-0">
-                        <span className="text-[#dedbd2] font-medium truncate max-w-[280px]">
+                      <div className="flex items-center gap-2 px-2.5 py-1 bg-[rgba(11,17,24,0.85)] backdrop-blur-md border border-[rgba(214,228,243,0.06)] rounded-lg shadow-sm text-[12px] min-w-0">
+                        <span className="text-[#cbd5e0] font-medium truncate max-w-[280px]">
                           {activeSessionTitle}
                         </span>
-                        <div className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-[rgba(250,249,245,0.04)] text-[#a09d96] text-[11px] shrink-0 font-medium">
-                          <svg className="w-3 h-3 text-[#6c6a64]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+                        <div className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-[rgba(214,228,243,0.04)] text-[#8d9cac] text-[11px] shrink-0 font-medium">
+                          <svg className="w-3 h-3 text-[#627181]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
                             <path strokeLinecap="round" strokeLinejoin="round" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
                           </svg>
                           <span>{projectName}</span>
                         </div>
                         {branchName && (
-                          <div className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-[rgba(250,249,245,0.04)] text-[#a09d96] text-[11px] shrink-0 font-medium">
-                            <svg className="w-3 h-3 text-[#6c6a64]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+                          <div className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-[rgba(214,228,243,0.04)] text-[#8d9cac] text-[11px] shrink-0 font-medium">
+                            <svg className="w-3 h-3 text-[#627181]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
                               <line x1="6" y1="3" x2="6" y2="15" />
                               <circle cx="18" cy="6" r="3" />
                               <circle cx="6" cy="18" r="3" />
@@ -1711,26 +1711,26 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
                   <div className="flex items-center gap-2 pointer-events-auto shrink-0">
                     {isRunning && (
                       <div
-                        className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[rgba(20,20,19,0.85)] backdrop-blur-md border border-[rgba(250,249,245,0.06)] text-[11px] text-[#a09d96] shadow-sm"
+                        className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[rgba(11,17,24,0.85)] backdrop-blur-md border border-[rgba(214,228,243,0.06)] text-[11px] text-[#8d9cac] shadow-sm"
                         data-testid="agent-phase-indicator"
                       >
                         <span
                           className={`w-1.5 h-1.5 rounded-full ${
                             agentPhase === AgentPhase.complete
-                              ? 'bg-[#7AC090]'
+                              ? 'bg-[#5fd3b3]'
                               : agentPhase === AgentPhase.repair
                               ? 'bg-[#E07070]'
-                              : 'bg-[#C15F3C]'
+                              : 'bg-[#f7a41d]'
                           }`}
                         />
                         <span>{PHASE_LABELS[agentPhase]}</span>
                       </div>
                     )}
-                    <div className="flex items-center bg-[rgba(20,20,19,0.85)] backdrop-blur-md border border-[rgba(250,249,245,0.06)] rounded-lg p-0.5 shadow-sm">
+                    <div className="flex items-center bg-[rgba(11,17,24,0.85)] backdrop-blur-md border border-[rgba(214,228,243,0.06)] rounded-lg p-0.5 shadow-sm">
                       <button
                         onClick={handleToggleTerminal}
-                        className={`flex items-center justify-center w-7 h-7 rounded-md transition-all duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] ${
-                          showTerminal ? 'text-[#e8e4dc] bg-[rgba(250,249,245,0.1)]' : 'text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)]'
+                        className={`flex items-center justify-center w-7 h-7 rounded-md transition-all duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d] ${
+                          showTerminal ? 'text-[#d6dfe9] bg-[rgba(214,228,243,0.1)]' : 'text-[#627181] hover:text-[#8d9cac] hover:bg-[rgba(214,228,243,0.04)]'
                         }`}
                         title="Toggle Terminal"
                         aria-label="Toggle terminal"
@@ -1742,8 +1742,8 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
                       </button>
                       <button
                         onClick={handleToggleRightPanel}
-                        className={`flex items-center justify-center w-7 h-7 rounded-md transition-all duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] ${
-                          rightPanelOpen ? 'text-[#e8e4dc] bg-[rgba(250,249,245,0.1)]' : 'text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)]'
+                        className={`flex items-center justify-center w-7 h-7 rounded-md transition-all duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d] ${
+                          rightPanelOpen ? 'text-[#d6dfe9] bg-[rgba(214,228,243,0.1)]' : 'text-[#627181] hover:text-[#8d9cac] hover:bg-[rgba(214,228,243,0.04)]'
                         }`}
                         title="Toggle Right Panel (Document / Inspector)"
                         aria-label="Toggle inspector"
@@ -1769,22 +1769,22 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
                   <div className="absolute inset-0 flex flex-col items-center justify-center px-6 overflow-y-auto">
                     {/* Ambient glow */}
                     <div className="absolute inset-0 pointer-events-none overflow-hidden">
-                      <div className="absolute top-[20%] left-1/2 -translate-x-1/2 -translate-y-1/2 w-[800px] h-[500px] rounded-full bg-[rgba(193,95,60,0.025)] blur-[150px]" />
+                      <div className="absolute top-[20%] left-1/2 -translate-x-1/2 -translate-y-1/2 w-[800px] h-[500px] rounded-full bg-[rgba(247,164,29,0.025)] blur-[150px]" />
                       <div className="absolute bottom-[10%] left-1/2 -translate-x-1/2 translate-y-1/2 w-[500px] h-[300px] rounded-full bg-[rgba(140,120,200,0.015)] blur-[120px]" />
                     </div>
 
                     <div className="w-full max-w-[680px] relative z-10 animate-fade-in-soft">
                       {/* Hero title — Hermes-style serif */}
-                      <h1 className="font-display text-[clamp(48px,7vw,72px)] text-center text-[#e8e4dc] leading-[0.95] tracking-[-0.035em] mb-4 select-none"
+                      <h1 className="font-display text-[clamp(48px,7vw,72px)] text-center text-[#d6dfe9] leading-[0.95] tracking-[-0.035em] mb-4 select-none"
                           style={{ fontWeight: 400 }}>
                         OPENLLM
                         <br />
-                        <span className="text-[#C15F3C]">STUDIO</span>
+                        <span className="text-[#f7a41d]">STUDIO</span>
                       </h1>
 
                       {/* Project + subtitle — the only text under the logo. */}
                       {workspaceRoot && (
-                        <p className="text-center text-[12px] text-[#C15F3C] font-mono mb-8 tracking-wide">
+                        <p className="text-center text-[12px] text-[#f7a41d] font-mono mb-8 tracking-wide">
                           {projectName}
                         </p>
                       )}
@@ -1793,22 +1793,22 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
                           composer, which stays mounted so its props/handlers
                           (branch pill, model dropdown) keep working. */}
                       {!hasModels && !modelsLoading && (
-                        <div className="flex flex-col items-center gap-4 py-6 px-6 mb-4 rounded-2xl border border-[rgba(250,249,245,0.08)] bg-[rgba(20,20,19,0.6)]">
-                          <p className="text-center text-[13px] text-[#a09d96] leading-relaxed max-w-[420px]">
+                        <div className="flex flex-col items-center gap-4 py-6 px-6 mb-4 rounded-2xl border border-[rgba(214,228,243,0.08)] bg-[rgba(11,17,24,0.6)]">
+                          <p className="text-center text-[13px] text-[#8d9cac] leading-relaxed max-w-[420px]">
                             You need a model before the agent can work — pick a free one from the library or connect an API key in Settings.
                           </p>
                           <div className="flex items-center gap-2.5">
                             <button
                               type="button"
                               onClick={() => window.dispatchEvent(new CustomEvent('navigate-to-library'))}
-                              className="px-5 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-[13px] font-medium transition-colors"
+                              className="px-5 py-2.5 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-[13px] font-medium transition-colors"
                             >
                               Browse models
                             </button>
                             <button
                               type="button"
                               onClick={() => window.dispatchEvent(new CustomEvent('navigate-to-settings'))}
-                              className="px-5 py-2.5 bg-[#252320] hover:bg-[#2A2A30] border border-[rgba(250,249,245,0.07)] text-[#e8e4dc] rounded-lg text-[13px] font-medium transition-colors"
+                              className="px-5 py-2.5 bg-[#1c2733] hover:bg-[#263242] border border-[rgba(214,228,243,0.07)] text-[#d6dfe9] rounded-lg text-[13px] font-medium transition-colors"
                             >
                               Add API key
                             </button>
@@ -1897,12 +1897,12 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
             </div>
           )}
           {showTerminal && (
-            <div style={{ height: terminalHeight }} className="flex-shrink-0 border-t border-[rgba(250,249,245,0.04)] relative">
+            <div style={{ height: terminalHeight }} className="flex-shrink-0 border-t border-[rgba(214,228,243,0.04)] relative">
               <div
-                className="absolute top-0 left-0 right-0 h-1.5 cursor-ns-resize hover:bg-[rgba(193,95,60,0.5)] z-20 transition-colors group"
+                className="absolute top-0 left-0 right-0 h-1.5 cursor-ns-resize hover:bg-[rgba(247,164,29,0.5)] z-20 transition-colors group"
                 onPointerDown={handleTerminalResize}
               >
-                <div className="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-0.5 mt-0.5 bg-[rgba(250,249,245,0.08)] group-hover:bg-[rgba(250,249,245,0.2)] transition-colors rounded-full" />
+                <div className="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-0.5 mt-0.5 bg-[rgba(214,228,243,0.08)] group-hover:bg-[rgba(214,228,243,0.2)] transition-colors rounded-full" />
               </div>
               <TerminalPanel workspaceRoot={workspaceRoot ?? ''} visible={showTerminal} />
             </div>
@@ -1910,11 +1910,11 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
         </div>
         {!mcpPageOpen && rightPanelOpen && (
           <div 
-            className="flex-shrink-0 h-full min-h-0 min-w-0 overflow-hidden overflow-x-hidden bg-[#111110] border-l border-[rgba(250,249,245,0.05)] relative flex"
+            className="flex-shrink-0 h-full min-h-0 min-w-0 overflow-hidden overflow-x-hidden bg-[#090e14] border-l border-[rgba(214,228,243,0.05)] relative flex"
             style={{ width: inspectorWidth }}
           >
             <div
-              className="absolute left-0 top-0 bottom-0 w-1 cursor-ew-resize hover:bg-[rgba(193,95,60,0.5)] z-10 transition-colors"
+              className="absolute left-0 top-0 bottom-0 w-1 cursor-ew-resize hover:bg-[rgba(247,164,29,0.5)] z-10 transition-colors"
               onPointerDown={handleInspectorResize}
             />
             <div className="flex-1 min-w-0 min-h-0 h-full flex flex-col overflow-hidden">
