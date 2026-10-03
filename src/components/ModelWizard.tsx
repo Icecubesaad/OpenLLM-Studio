@@ -265,18 +265,18 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
           <div key={s} className="flex items-center flex-1 last:flex-none">
             <div className="flex flex-col items-start gap-1.5">
               <div className={`w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-mono transition-all ${
-                step > s ? 'bg-[rgba(90,154,110,0.12)] text-[#3fb596]'
+                step > s ? 'bg-[rgba(95,211,179,0.12)] text-[#5fd3b3]'
                 : step === s ? 'bg-[#f7a41d] text-[#1b1203] shadow-[0_0_12px_rgba(247,164,29,0.35)]'
                 : 'bg-[#1c2733] text-[#627181]'
               }`}>
                 {step > s ? '✓' : s}
               </div>
-              <span className={`text-[10px] uppercase tracking-widest font-semibold ${step >= s ? 'text-[#8d9cac]' : 'text-[#3e4a59]'}`}>
+              <span className={`text-[12px] font-medium ${step >= s ? 'text-[#8d9cac]' : 'text-[#3e4a59]'}`}>
                 {stepLabels[s - 1]}
               </span>
             </div>
             {s < 5 && (
-              <div className={`flex-1 h-px mx-3 mb-5 transition-colors ${step > s ? 'bg-[#3fb596]/40' : 'bg-[#1c2733]'}`} />
+              <div className={`flex-1 h-px mx-3 mb-5 transition-colors ${step > s ? 'bg-[#5fd3b3]/40' : 'bg-[#1c2733]'}`} />
             )}
           </div>
         ))}
@@ -287,13 +287,13 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
         <div className="space-y-5">
           <div>
             <h3 className="font-display text-xl tracking-display text-[#d6dfe9]">Hardware scan</h3>
-            <p className="text-xs text-[#627181] font-mono mt-1">Step 1 of 5 · Detecting your system specifications</p>
+            <p className="text-[13px] text-[#8d9cac] mt-1">Detecting your system specifications</p>
           </div>
 
           {isDetecting ? (
             <div className="bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)] p-8 flex flex-col items-center">
               <LoadingSpinner size="lg" color="coral" />
-              <p className="text-xs text-[#627181] font-mono mt-4">Detecting hardware…</p>
+              <p className="text-[13px] text-[#8d9cac] mt-4">Detecting hardware…</p>
             </div>
           ) : hardwareInfo ? (
             <div className="bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)] divide-y divide-[rgba(214,228,243,0.07)] px-5">
@@ -304,7 +304,7 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
             </div>
           ) : (
             <div className="bg-[#151e27] rounded-xl border border-[rgba(247,164,29,0.32)] p-6 text-center">
-              <p className="text-sm text-red-400 mb-3">Failed to detect hardware</p>
+              <p className="text-sm text-[#e07070] mb-3">Failed to detect hardware</p>
               <button onClick={redetect} disabled={isDetecting} className="px-4 py-2 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-xs font-medium transition-colors disabled:opacity-40">
                 {isDetecting ? 'Detecting…' : 'Retry detection'}
               </button>
@@ -317,7 +317,7 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
               disabled={!hardwareInfo || isDetecting}
               className="px-5 py-2.5 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-xs font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
             >
-              Next →
+              Next
             </button>
           </div>
         </div>
@@ -328,7 +328,7 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
         <div className="space-y-5">
           <div>
             <h3 className="font-display text-xl tracking-display text-[#d6dfe9]">Select use case</h3>
-            <p className="text-xs text-[#627181] font-mono mt-1">Step 2 of 5 · What will you primarily use this model for?</p>
+            <p className="text-[13px] text-[#8d9cac] mt-1">What will you primarily use this model for?</p>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -353,13 +353,13 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
 
           <div className="flex justify-between">
             <button onClick={() => setStep(1)} className="px-5 py-2.5 bg-[#1c2733] hover:bg-[#263242] border border-[rgba(214,228,243,0.07)] text-[#d6dfe9] rounded-lg text-xs font-medium transition-colors">
-              ← Back
+              Back
             </button>
             <button
               onClick={() => { setRecommendations([]); setSelectedModel(null); setAvailableFiles([]); setSelectedFile(null); setFilesError(null); lastAutoFetchKeyRef.current = null; setStep(3); }}
               className="px-5 py-2.5 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-xs font-medium transition-colors"
             >
-              Next →
+              Next
             </button>
           </div>
         </div>
@@ -370,13 +370,13 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
         <div className="space-y-5">
           <div>
             <h3 className="font-display text-xl tracking-display text-[#d6dfe9]">Recommended models</h3>
-            <p className="text-xs text-[#627181] font-mono mt-1">Step 3 of 5 · AI-curated for your hardware and use case</p>
+            <p className="text-[13px] text-[#8d9cac] mt-1">Ranked for your hardware and use case</p>
           </div>
 
           {loadingRecs ? (
             <div className="bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)] p-8 flex flex-col items-center">
               <LoadingSpinner size="lg" color="coral" />
-              <p className="text-xs text-[#627181] font-mono mt-4">{wizardStage || 'Getting AI recommendation…'}</p>
+              <p className="text-[13px] text-[#8d9cac] mt-4">{wizardStage || 'Finding models that fit your hardware…'}</p>
             </div>
           ) : recommendations.length > 0 ? (
             <div className="space-y-3">
@@ -397,7 +397,7 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
                       </div>
                       <div className="text-right">
                         <div className="text-lg text-[#f7a41d] font-medium tabular-nums">{(rec.suitability_score * 100).toFixed(0)}%</div>
-                        <div className="text-[10px] uppercase tracking-widest font-semibold text-[#627181]">Match</div>
+                        <div className="text-[12px] font-medium text-[#627181]">Match</div>
                       </div>
                     </div>
                     <p className="text-xs text-[#8d9cac] mb-3 leading-relaxed">{rec.description}</p>
@@ -431,14 +431,14 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
 
           <div className="flex justify-between">
             <button onClick={() => setStep(2)} className="px-5 py-2.5 bg-[#1c2733] hover:bg-[#263242] border border-[rgba(214,228,243,0.07)] text-[#d6dfe9] rounded-lg text-xs font-medium transition-colors">
-              ← Back
+              Back
             </button>
             <button
               onClick={() => setStep(4)}
               disabled={!selectedModel}
               className="px-5 py-2.5 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-xs font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
             >
-              Next →
+              Next
             </button>
           </div>
         </div>
@@ -449,13 +449,13 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
         <div className="space-y-5">
           <div>
             <h3 className="font-display text-xl tracking-display text-[#d6dfe9]">Select quantization</h3>
-            <p className="text-xs text-[#627181] font-mono mt-1">Step 4 of 5 · Real GGUF files from Hugging Face for {selectedModel.model_name}</p>
+            <p className="text-[13px] text-[#8d9cac] mt-1">Real GGUF files from Hugging Face for {selectedModel.model_name}</p>
           </div>
 
           {loadingFiles ? (
             <div className="bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)] p-8 flex flex-col items-center">
               <LoadingSpinner size="lg" color="coral" />
-              <p className="text-xs text-[#627181] font-mono mt-4">{wizardStage || 'Looking for models on Hugging Face…'}</p>
+              <p className="text-[13px] text-[#8d9cac] mt-4">{wizardStage || 'Looking for files on Hugging Face…'}</p>
             </div>
           ) : filesError ? (
             <div className="bg-[#151e27] rounded-xl border border-[rgba(247,164,29,0.32)] p-8 text-center">
@@ -483,14 +483,14 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2 flex-wrap mb-1">
                           <span className="text-sm font-medium text-[#d6dfe9] font-mono">{file.quantization || 'Unknown'}</span>
-                          {isRecommended && <span className="px-2 py-0.5 rounded-full bg-[rgba(90,154,110,0.12)] text-[#3fb596] text-[10px] font-medium">Recommended</span>}
+                          {isRecommended && <span className="px-2 py-0.5 rounded-full bg-[rgba(95,211,179,0.12)] text-[#5fd3b3] text-[10px] font-medium">Recommended</span>}
                           {!fits && <span className="px-2 py-0.5 rounded-full bg-[rgba(247,164,29,0.12)] text-[#f7a41d] text-[10px] font-medium">May not fit</span>}
                         </div>
                         <p className="text-[11px] text-[#627181] font-mono break-all">{file.filename}</p>
                       </div>
                       <div className="text-right flex-shrink-0">
                         <div className="text-sm text-[#d6dfe9] font-mono">{formatFileSizeGb(file.size)}</div>
-                        <div className="text-[10px] text-[#627181] uppercase tracking-widest font-semibold">{getQuantQualityLabel(file.quantization)}</div>
+                        <div className="text-[12px] font-medium text-[#627181]">{getQuantQualityLabel(file.quantization)}</div>
                       </div>
                     </div>
                     <p className="text-[11px] text-[#627181] font-mono">Estimated RAM: {file.estimated_ram_gb.toFixed(1)} GB</p>
@@ -507,14 +507,14 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
 
           <div className="flex justify-between">
             <button onClick={() => setStep(3)} className="px-5 py-2.5 bg-[#1c2733] hover:bg-[#263242] border border-[rgba(214,228,243,0.07)] text-[#d6dfe9] rounded-lg text-xs font-medium transition-colors">
-              ← Back
+              Back
             </button>
             <button
               onClick={() => setStep(5)}
               disabled={!selectedFile || loadingFiles}
               className="px-5 py-2.5 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-xs font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
             >
-              Next →
+              Next
             </button>
           </div>
         </div>
@@ -525,7 +525,7 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
         <div className="space-y-5">
           <div>
             <h3 className="font-display text-xl tracking-display text-[#d6dfe9]">Download & deploy</h3>
-            <p className="text-xs text-[#627181] font-mono mt-1">Step 5 of 5 · Ready to download the exact file you selected</p>
+            <p className="text-[13px] text-[#8d9cac] mt-1">Ready to download the exact file you selected</p>
           </div>
 
           <div className="bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)] p-5">
@@ -543,7 +543,7 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
             {downloading && downloadProgress && (
               <div className="mt-5 pt-5 border-t border-[rgba(214,228,243,0.07)] space-y-2">
                 <div className="flex justify-between text-xs">
-                  <span className={downloadProgress.status.startsWith('Error:') ? 'text-red-400' : 'text-[#8d9cac]'}>
+                  <span className={downloadProgress.status.startsWith('Error:') ? 'text-[#e07070]' : 'text-[#8d9cac]'}>
                     {downloadProgress.status}
                   </span>
                   {downloadProgress.completed && downloadProgress.total && (
@@ -554,7 +554,7 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
                 </div>
                 <div className="w-full bg-[#1c2733] rounded-full h-1.5">
                   <div
-                    className={`h-1.5 rounded-full transition-all ${downloadProgress.status.startsWith('Error:') ? 'bg-red-500' : 'bg-[#f7a41d]'}`}
+                    className={`h-1.5 rounded-full transition-all ${downloadProgress.status.startsWith('Error:') ? 'bg-[#e07070]' : 'bg-[#f7a41d]'}`}
                     style={{
                       width: downloadProgress.completed && downloadProgress.total
                         ? `${(downloadProgress.completed / downloadProgress.total) * 100}%` : '0%',
@@ -567,10 +567,10 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
 
           <div className="flex justify-between">
             <button onClick={() => setStep(4)} disabled={downloading} className="px-5 py-2.5 bg-[#1c2733] hover:bg-[#263242] border border-[rgba(214,228,243,0.07)] text-[#d6dfe9] rounded-lg text-xs font-medium transition-colors disabled:opacity-40">
-              ← Back
+              Back
             </button>
-            <button onClick={handleDownload} disabled={downloading} className="px-5 py-2.5 bg-[#3fb596] hover:bg-[#4d8a5f] text-white rounded-lg text-xs font-medium transition-colors disabled:opacity-40">
-              {downloading ? 'Downloading…' : 'Download & deploy'}
+            <button onClick={handleDownload} disabled={downloading} className="px-5 py-2.5 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-xs font-medium transition-colors disabled:opacity-40">
+              {downloading ? 'Downloading…' : 'Download model'}
             </button>
           </div>
         </div>

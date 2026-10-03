@@ -16,51 +16,34 @@ export function ModelCard({ model, isInstalled, downloadProgress, onDownload, on
     if (onUseInChat) {
       onUseInChat(model.name);
     } else {
-      // Fallback: store in localStorage and dispatch event
       localStorage.setItem('selected-model', model.name);
       window.dispatchEvent(new CustomEvent('navigate-to-chat', { detail: { model: model.name } }));
     }
   };
 
   return (
-    <div className="bg-dark-surface border border-dark-border rounded-xl p-5 hover:border-dark-accent hover:shadow-glow-sm transition-all group">
-      <div className="flex items-start justify-between mb-3">
-        <div className="flex-1">
-          <div className="flex items-center gap-2 mb-1">
-            <h3 className="text-dark-text font-semibold">{model.displayName}</h3>
-            {isInstalled && (
-              <span className="px-2 py-0.5 bg-dark-success bg-opacity-20 text-dark-success text-xs rounded-full">
-                Installed
-              </span>
-            )}
-          </div>
-          <span className="text-dark-text-muted text-sm">{model.parameters}</span>
+    <div className="rounded-[10px] border border-[rgba(214,228,243,0.07)] bg-[#151e27] p-5">
+      <div className="mb-3 flex items-baseline justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <h3 className="truncate font-semibold text-[#eef3f8]">{model.displayName}</h3>
+          {isInstalled && (
+            <span className="rounded-md bg-[#5fd3b3]/10 px-2 py-0.5 text-[12px] text-[#5fd3b3]">Installed</span>
+          )}
         </div>
+        <span className="font-mono text-[12px] tabular-nums text-[#8d9cac]">{model.parameters}</span>
       </div>
-      
-      <p className="text-dark-text-secondary text-sm mb-4 line-clamp-2">{model.description}</p>
-      
-      <div className="flex items-center justify-between text-sm mb-4">
-        <span className="text-dark-text-secondary">{model.size}</span>
-        <div className="flex items-center gap-1 text-dark-text-muted">
-          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-          </svg>
-          <span className="text-xs">Fast</span>
-        </div>
-      </div>
-      
+
+      <p className="mb-4 line-clamp-2 text-[13px] text-[#8d9cac]">{model.description}</p>
+      <p className="mb-4 font-mono text-[12px] tabular-nums text-[#d6dfe9]">{model.size}</p>
+
       {isDownloading ? (
         <div>
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-dark-text-secondary text-xs">{downloadProgress?.status}</span>
-            <span className="text-dark-accent text-xs font-semibold">{downloadProgress?.percentage}%</span>
+          <div className="mb-2 flex items-center justify-between text-[12px]">
+            <span className="text-[#8d9cac]">{downloadProgress?.status}</span>
+            <span className="font-mono tabular-nums text-[#f7a41d]">{downloadProgress?.percentage}%</span>
           </div>
-          <div className="w-full bg-dark-bg rounded-full h-2 overflow-hidden">
-            <div
-              className="bg-gradient-to-r from-dark-accent to-dark-accent-light h-2 rounded-full transition-all duration-300"
-              style={{ width: `${downloadProgress?.percentage || 0}%` }}
-            />
+          <div className="h-1 w-full overflow-hidden rounded-full bg-[#243040]">
+            <div className="h-1 rounded-full bg-[#f7a41d] transition-[width] duration-300" style={{ width: `${downloadProgress?.percentage || 0}%` }} />
           </div>
         </div>
       ) : (
@@ -68,29 +51,28 @@ export function ModelCard({ model, isInstalled, downloadProgress, onDownload, on
           {isInstalled ? (
             <>
               <button
+                type="button"
                 onClick={() => onDelete(model.name)}
-                className="flex-1 px-4 py-2 bg-dark-bg hover:bg-dark-danger hover:text-white border border-dark-border hover:border-dark-danger text-dark-text-secondary text-sm rounded-lg transition-all"
+                className="flex-1 rounded-md border border-[rgba(214,228,243,0.12)] px-4 py-2 text-[13px] text-[#d6dfe9] transition-colors hover:text-[#e07070] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
               >
                 Delete
               </button>
               <button
+                type="button"
                 onClick={handleUseInChat}
-                className="px-4 py-2 bg-dark-accent hover:bg-dark-accent-hover text-white text-sm rounded-lg transition-colors"
+                className="rounded-md bg-[#f7a41d] px-4 py-2 text-[13px] font-medium text-[#1b1203] transition-colors hover:bg-[#e0920f] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ffc15e]"
                 title="Use in chat"
+                aria-label="Use in chat"
               >
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
-                </svg>
+                Use in chat
               </button>
             </>
           ) : (
             <button
+              type="button"
               onClick={() => onDownload(model.name)}
-              className="w-full px-4 py-2 bg-dark-accent hover:bg-dark-accent-hover text-white text-sm rounded-lg transition-colors flex items-center justify-center gap-2"
+              className="w-full rounded-md bg-[#f7a41d] px-4 py-2 text-[13px] font-medium text-[#1b1203] transition-colors hover:bg-[#e0920f] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ffc15e]"
             >
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-              </svg>
               Download
             </button>
           )}

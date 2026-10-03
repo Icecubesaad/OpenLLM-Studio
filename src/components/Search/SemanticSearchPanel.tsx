@@ -66,24 +66,25 @@ export function SemanticSearchPanel({ dbPath, workspacePath: initialWorkspacePat
 
   if (!semanticSearchEnabled) {
     return (
-      <div className="p-4 rounded-xl border border-[rgba(214,228,243,0.07)] bg-[#101820]" data-testid="semantic-search-upgrade">
-        <h3 className="text-sm font-semibold text-[#eef3f8] mb-2">Semantic Search (Pro+)</h3>
-        <p className="text-sm text-[#a5b3c1] mb-4">
+      <div className="rounded-[10px] border border-[rgba(214,228,243,0.07)] bg-[#101820] p-3" data-testid="semantic-search-upgrade">
+        <h3 className="text-[13px] font-medium text-[#eef3f8]">Semantic Search (Pro+)</h3>
+        <p className="mt-1 text-xs leading-relaxed text-[#8d9cac]">
           Unlock vector-based semantic code search across your workspace. Available on Pro, Team, and Enterprise tiers.
         </p>
-        <div className="text-sm text-[#a5b3c1] mb-4">
-          Current tier: <span className="font-medium text-[#eef3f8]" data-testid="current-tier">{tier}</span>
+        <div className="mt-3 flex items-center justify-between gap-2">
+          <span className="text-xs text-[#627181]">
+            Current tier: <span className="font-medium text-[#d6dfe9]" data-testid="current-tier">{tier}</span>
+          </span>
+          <button
+            onClick={() => {
+              window.open('https://openllm.studio/pricing', '_blank', 'noopener,noreferrer');
+            }}
+            className="rounded-md bg-[#f7a41d] px-3 py-1.5 text-xs font-medium text-[#1b1203] transition-colors hover:bg-[#e0920f]"
+            data-testid="upgrade-cta-button"
+          >
+            Upgrade to Pro
+          </button>
         </div>
-        <button
-          onClick={() => {
-            // Navigate to upgrade flow via settings or external link.
-            window.open('https://openllm.studio/pricing', '_blank', 'noopener,noreferrer');
-          }}
-          className="px-4 py-2 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-sm font-medium transition-all"
-          data-testid="upgrade-cta-button"
-        >
-          Upgrade to Pro
-        </button>
       </div>
     );
   }

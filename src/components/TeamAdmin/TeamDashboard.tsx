@@ -1,83 +1,229 @@
-import { useState, useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { useLicenseSnapshot } from '../../hooks/useLicenseSnapshot';
+import { PLAN_LABEL, UNLIMITED_SEATS, formatLicenseDate } from '../../lib/licenseState';
+import { fromWire } from '../../lib/enterpriseIpc';
+import { Button, Notice, PageHeader, Section, SettingsGroup, SettingsRow, StatStrip, StatusPill } from '../settings/SettingsKit';
+import { dateTime, useAdminData } from './teamKit';
+import type { AdminTab } from './adminTabs';
 
-interface DashboardStats {
-  totalSessions: number;
-  activeUsers: number;
-  sharedModels: number;
-  sharedSessions: number;
-  membersCount: number;
+interface HostStatus {
+  running: boolean;
+  addr: string | null;
+  port: number;
 }
 
-export function TeamDashboard({ teamHostStatus }: { teamHostStatus: { running: boolean; addr: string | null; port: number } }) {
-  const [stats, setStats] = useState<DashboardStats>({ totalSessions: 0, activeUsers: 0, sharedModels: 0, sharedSessions: 0, membersCount: 0 });
-  const [loading, setLoading] = useState(true);
+interface AuditRow {
+  id: number;
+  eventType: string;
+  severity: string;
+  userId?: string | null;
+  timestamp: string;
+}
 
-  useEffect(() => {
-    const load = async () => {
-      try {
-        const [sessions, members, models, sharedSessions] = await Promise.all([
-          invoke<number>('list_agent_sessions_count').catch(() => 0),
-          invoke<any[]>('list_team_members').then(m => m.length).catch(() => 0),
-          invoke<any[]>('list_published_models').then(m => m.length).catch(() => 0),
-          invoke<any[]>('list_shared_sessions').then(s => s.length).catch(() => 0),
-        ]);
-        setStats({
-          totalSessions: sessions,
-          activeUsers: members,
-          sharedModels: models,
-          sharedSessions,
-          membersCount: members,
-        });
-      } catch { /* fallback zeros */ } finally {
-        setLoading(false);
-      }
+interface Counts {
+  members: number | null;
+  invited: number | null;
+  models: number | null;
+  sharedSessions: number | null;
+  recent: AuditRow[] | null;
+}
+
+async function settle<T>(p: Promise<T>): Promise<T | null> {
+  try {
+    return await p;
+  } catch {
+    return null;
+  }
+}
+
+export function TeamDashboard({ teamHostStatus, onNavigate }: { teamHostStatus: HostStatus; onNavigate: (tab: AdminTab) => void }) {
+  const license = useLicenseSnapshot();
+  const { data, loading, reload } = useAdminData<Counts>(async () => {
+    const [members, models, sessions, events] = await Promise.all([
+      settle(invoke<Array<{ status: string }>>('list_team_members')),
+      settle(invoke<unknown[]>('list_published_models')),
+      settle(invoke<unknown[]>('list_shared_sessions')),
+      settle(invoke<unknown[]>('query_audit_events', { filter: { limit: 5, offset: 0 } })),
+    ]);
+    return {
+      members: members ? members.filter((m) => m.status === 'active').length : null,
+      invited: members ? members.filter((m) => m.status === 'invited').length : null,
+      models: models ? models.length : null,
+      sharedSessions: sessions ? sessions.length : null,
+      recent: events ? fromWire<AuditRow[]>(events) : null,
     };
-    load();
-  }, []);
+  });
 
-  const cards = [
-    { label: 'Agent Sessions', value: stats.totalSessions, color: 'text-blue-400' },
-    { label: 'Team Members', value: stats.membersCount, color: 'text-green-400' },
-    { label: 'Shared Models', value: stats.sharedModels, color: 'text-purple-400' },
-    { label: 'Team Host', value: teamHostStatus.running ? 'Active' : 'Offline', color: teamHostStatus.running ? 'text-emerald-400' : 'text-[#627181]' },
-  ];
+  const seatLimit = license.snapshot?.seatLimit ?? null;
+  const seatsUsed = data && data.members !== null ? data.members + (data.invited ?? 0) : null;
+  const value = (n: number | null | undefined) => (loading && !data ? '…' : n === null || n === undefined ? '—' : n);
+  const unavailable = data && [data.members, data.models, data.sharedSessions].some((n) => n === null);
+
+  const attention: Array<{ key: string; tone: 'warn' | 'danger'; title: string; body: string; tab?: AdminTab; action?: string }> = [];
+  if (!teamHostStatus.running) {
+    attention.push({
+      key: 'host',
+      tone: 'warn',
+      title: 'The team host is stopped',
+      body: 'Members can’t connect to shared models or sessions until you start it.',
+      tab: 'host',
+      action: 'Open host settings',
+    });
+  }
+  if (seatLimit !== null && seatsUsed !== null && seatLimit < UNLIMITED_SEATS && seatsUsed >= seatLimit) {
+    attention.push({
+      key: 'seats',
+      tone: 'danger',
+      title: 'All seats are in use',
+      body: `${seatsUsed} of ${seatLimit} seats are taken, including pending invites. Remove a member or add seats to invite more.`,
+      tab: 'members',
+      action: 'Manage members',
+    });
+  } else if (seatLimit !== null && seatsUsed !== null && seatLimit < UNLIMITED_SEATS && seatsUsed >= Math.ceil(seatLimit * 0.9)) {
+    attention.push({
+      key: 'seats-near',
+      tone: 'warn',
+      title: 'You’re nearly out of seats',
+      body: `${seatsUsed} of ${seatLimit} seats are taken, including pending invites.`,
+      tab: 'members',
+      action: 'Manage members',
+    });
+  }
+  if (license.status.kind === 'renewal-due') {
+    attention.push({
+      key: 'renew',
+      tone: 'warn',
+      title: 'Your license needs renewing',
+      body: `It must be renewed by ${formatLicenseDate(license.status.by)}. Paste your key again under Settings → Team & Enterprise.`,
+    });
+  }
+  if (data && data.models === 0) {
+    attention.push({
+      key: 'models',
+      tone: 'warn',
+      title: 'No models are published yet',
+      body: 'Publish a model so members can use it from your host.',
+      tab: 'models',
+      action: 'Publish a model',
+    });
+  }
 
   return (
-    <>
-      <div>
-        <h2 className="font-display text-2xl tracking-display text-[#d6dfe9]">Team Dashboard</h2>
-        <p className="text-sm text-[#8d9cac] mt-1">Overview of your team's OpenLLM Studio deployment.</p>
-      </div>
+    <div>
+      <PageHeader
+        title="Dashboard"
+        description="Where your team stands right now."
+        action={
+          <Button onClick={() => void reload()} loading={loading && Boolean(data)}>
+            Refresh
+          </Button>
+        }
+      />
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        {cards.map((card) => (
-          <div key={card.label} className="bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)] p-5">
-            <p className="text-2xl font-semibold text-[#eef3f8] font-mono">{loading ? '…' : card.value}</p>
-            <p className="text-xs text-[#627181] mt-1">{card.label}</p>
-          </div>
-        ))}
-      </div>
-
-      <div className="bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)] p-6">
-        <h3 className="text-base font-medium text-[#eef3f8] mb-4">System Status</h3>
-        <div className="space-y-3">
-          {[
-            { label: 'Team Host', ok: teamHostStatus.running, detail: teamHostStatus.running ? `:${teamHostStatus.port}` : 'Stopped' },
-            { label: 'Audit Logging', ok: true, detail: 'Active' },
-            { label: 'Compliance Ready', ok: true, detail: 'Ready' },
-            { label: 'Data Residency', ok: true, detail: 'All data local' },
-          ].map((item) => (
-            <div key={item.label} className="flex items-center justify-between py-1">
-              <span className="text-sm text-[#8d9cac]">{item.label}</span>
-              <div className="flex items-center gap-2">
-                <span className={`w-1.5 h-1.5 rounded-full ${item.ok ? 'bg-emerald-500' : 'bg-gray-500'}`} />
-                <span className={`text-xs font-mono ${item.ok ? 'text-emerald-400' : 'text-[#627181]'}`}>{item.detail}</span>
-              </div>
-            </div>
-          ))}
+      <StatStrip
+        items={[
+          {
+            label: 'Members',
+            value: value(data?.members),
+            hint:
+              seatLimit !== null && seatLimit < UNLIMITED_SEATS
+                ? `${seatsUsed ?? '—'} of ${seatLimit} seats used`
+                : data?.invited
+                  ? `${data.invited} pending ${data.invited === 1 ? 'invite' : 'invites'}`
+                  : undefined,
+          },
+          { label: 'Shared sessions', value: value(data?.sharedSessions) },
+          { label: 'Published models', value: value(data?.models) },
+          { label: 'Team host', value: teamHostStatus.running ? 'On' : 'Off', hint: teamHostStatus.running ? `Port ${teamHostStatus.port}` : 'Not running' },
+        ]}
+      />
+      {unavailable && (
+        <div className="mt-4">
+          <Notice tone="warn" title="Some figures couldn’t be loaded">
+            Figures shown as — are unavailable right now. Refresh to try again.
+          </Notice>
         </div>
-      </div>
-    </>
+      )}
+
+      <Section id="attention" title="Needs attention" description="Only things that are actually off appear here.">
+        {attention.length === 0 ? (
+          <p className="border-y border-[rgba(214,228,243,0.07)] py-4 text-[13px] text-[#8d9cac]">Nothing needs your attention.</p>
+        ) : (
+          <div className="space-y-3">
+            {attention.map((a) => (
+              <Notice
+                key={a.key}
+                tone={a.tone}
+                title={a.title}
+                action={
+                  a.tab ? (
+                    <Button size="sm" onClick={() => onNavigate(a.tab as AdminTab)}>
+                      {a.action}
+                    </Button>
+                  ) : undefined
+                }
+              >
+                {a.body}
+              </Notice>
+            ))}
+          </div>
+        )}
+      </Section>
+
+      <Section id="plan" title="Plan" description="Your license, as Studio reads it from this computer.">
+        <SettingsGroup>
+          <SettingsRow title="Plan">
+            {license.loading && !license.snapshot ? (
+              <span className="text-[12px] text-[#8d9cac]">Checking…</span>
+            ) : (
+              <>
+                <span className="text-[13px] text-[#eef3f8]">{PLAN_LABEL[license.snapshot?.tier ?? 'free']}</span>
+                {license.status.kind === 'active' && <StatusPill tone="ok">Active</StatusPill>}
+                {license.status.kind === 'renewal-due' && <StatusPill tone="warn">Renew soon</StatusPill>}
+                {license.status.kind === 'lapsed' && <StatusPill tone="danger">Lapsed</StatusPill>}
+              </>
+            )}
+          </SettingsRow>
+          <SettingsRow title="Seats" description="Active members plus pending invites.">
+            <span className="font-mono text-[13px] tabular-nums text-[#eef3f8]">
+              {seatsUsed ?? '—'}
+              {seatLimit !== null ? (seatLimit >= UNLIMITED_SEATS ? ' · unlimited' : ` of ${seatLimit}`) : ''}
+            </span>
+          </SettingsRow>
+          {license.snapshot?.offlineUntil != null && (
+            <SettingsRow title="Valid until" description="Renew by pasting your key again before this date.">
+              <span className="font-mono text-[13px] tabular-nums text-[#eef3f8]">{formatLicenseDate(license.snapshot.offlineUntil)}</span>
+            </SettingsRow>
+          )}
+        </SettingsGroup>
+      </Section>
+
+      <Section
+        id="recent"
+        title="Recent activity"
+        description="The latest events from the audit log."
+        action={
+          <Button variant="ghost" size="sm" onClick={() => onNavigate('audit')}>
+            Open audit log
+          </Button>
+        }
+      >
+        {data?.recent === null ? (
+          <p className="border-y border-[rgba(214,228,243,0.07)] py-4 text-[13px] text-[#8d9cac]">The audit log couldn’t be read right now.</p>
+        ) : !data || data.recent.length === 0 ? (
+          <p className="border-y border-[rgba(214,228,243,0.07)] py-4 text-[13px] text-[#8d9cac]">
+            {loading && !data ? 'Loading…' : 'No audit events yet. They appear as people use the agent.'}
+          </p>
+        ) : (
+          <SettingsGroup>
+            {data.recent.map((e) => (
+              <SettingsRow key={e.id} title={<span className="capitalize">{e.eventType.replace(/_/g, ' ')}</span>} description={e.userId || 'Local user'}>
+                <span className="text-[12px] tabular-nums text-[#8d9cac]">{dateTime(e.timestamp)}</span>
+              </SettingsRow>
+            ))}
+          </SettingsGroup>
+        )}
+      </Section>
+    </div>
   );
 }

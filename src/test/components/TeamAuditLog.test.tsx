@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../../store/appStore';
 import { TeamAuditLog, AuditEvent } from '../../components/TeamAdmin/TeamAuditLog';
@@ -74,10 +74,12 @@ describe('TeamAuditLog', () => {
       expect(screen.getByText('alice@example.com')).toBeInTheDocument();
     });
 
-    expect(screen.getByText(/info/i)).toBeInTheDocument();
-    expect(screen.getByText(/Message Sent/i)).toBeInTheDocument();
-    expect(screen.getByText(/session-123/i)).toBeInTheDocument();
-    expect(screen.getByText(/Verify/i)).toBeInTheDocument();
+    // Filter options repeat the event labels, so scope the row assertions to the table.
+    const table = within(screen.getByRole('table'));
+    expect(table.getByText(/info/i)).toBeInTheDocument();
+    expect(table.getByText(/Message Sent/i)).toBeInTheDocument();
+    expect(table.getByText(/session-123/i)).toBeInTheDocument();
+    expect(table.getByText(/Verify/i)).toBeInTheDocument();
   });
 
   it('pretty-prints JSON details', async () => {
@@ -115,7 +117,8 @@ describe('TeamAuditLog', () => {
   });
 
   it('resets pagination offset when filters change', async () => {
-    mockedInvoke.mockResolvedValue([]);
+    // A full page is needed for "Next" to be enabled.
+    mockedInvoke.mockResolvedValue(Array.from({ length: 25 }, (_, i) => mockEvent(i + 1)));
     render(<TeamAuditLog />);
 
     await waitFor(() => expect(mockedInvoke).toHaveBeenCalledTimes(1));
@@ -184,13 +187,9 @@ describe('TeamAuditLog', () => {
   });
 
   it('verifies integrity hash when the verify button is clicked', async () => {
-    const originalCrypto = globalThis.crypto;
     const fakeDigest = vi.fn().mockResolvedValue(new Uint8Array([0xab, 0xcd]).buffer);
-    globalThis.crypto = {
-      subtle: {
-        digest: fakeDigest,
-      },
-    } as unknown as Crypto;
+    // globalThis.crypto is getter-only in this environment, so stub it instead of assigning.
+    vi.stubGlobal('crypto', { subtle: { digest: fakeDigest } });
 
     const event: AuditEvent = {
       id: 7,
@@ -214,7 +213,7 @@ describe('TeamAuditLog', () => {
       expect(screen.getByText(/Verified/i)).toBeInTheDocument();
     });
 
-    globalThis.crypto = originalCrypto;
+    vi.unstubAllGlobals();
   });
 });
 

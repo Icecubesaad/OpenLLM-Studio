@@ -1,68 +1,72 @@
 import { useState, type ReactNode } from 'react';
-import { invoke } from '@tauri-apps/api/core';
+import { getWhopCheckoutUrl } from '../lib/tauri';
+import { openExternalUrl } from '../lib/coding/tauri';
+import { useAppStore } from '../store/appStore';
+import { PLAN_INCLUDES, PLAN_LABEL, checkoutTierFor, parseTier, type PlanTier } from '../lib/licenseState';
+import { Button, CheckIcon, Notice, errorMessage } from './settings/SettingsKit';
+import { SUPPORT_EMAIL } from './LicenseActivation';
+import { openSettingsTab } from './UpgradeModal';
 
 export interface WhopPaywallProps {
+  /** `pro_plus` is kept for older callers; the backend has no separate Pro+ plan, so it maps to Pro. */
   tier: 'pro' | 'pro_plus' | 'team' | 'enterprise';
   feature: string;
   children?: ReactNode;
 }
 
-const TIER_LABELS: Record<string, string> = {
-  pro: 'Pro',
-  pro_plus: 'Pro+',
-  team: 'Team',
-  enterprise: 'Enterprise',
-};
-
-const DEFAULT_CHECKOUT_URLS: Record<string, string> = {
-  pro: 'https://whop.com/checkout/pro-plan',
-  pro_plus: 'https://whop.com/checkout/pro-plus-plan',
-  team: 'https://whop.com/checkout/team-plan',
-  enterprise: 'https://whop.com/checkout/enterprise-contact',
-};
-
+/** Full-surface gate shown where a whole screen needs a higher plan. */
 export function WhopPaywall({ tier, feature, children }: WhopPaywallProps) {
+  const plan: PlanTier = tier === 'pro_plus' ? 'pro' : tier;
+  const licenseTier = useAppStore((s) => s.licenseTier);
   const [opening, setOpening] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const handlePurchase = async () => {
     setOpening(true);
+    setError(null);
     try {
-      const url = await invoke<string>('get_whop_checkout_url', { tier });
-      if (url) {
-        window.open(url, '_blank');
-      }
+      const url = await getWhopCheckoutUrl(checkoutTierFor(plan));
+      if (!url) throw new Error('No checkout link is configured');
+      openExternalUrl(url);
     } catch (e) {
-      console.error('Failed to open Whop checkout:', e);
-      window.open(DEFAULT_CHECKOUT_URLS[tier], '_blank');
+      setError(`Couldn’t open checkout: ${errorMessage(e)}. Email ${SUPPORT_EMAIL} and we’ll send you a link.`);
     } finally {
       setOpening(false);
     }
   };
 
   return (
-    <div className="rounded-xl border border-[rgba(214,228,243,0.07)] bg-[#151e27] p-6 text-center">
-      <div className="w-10 h-10 rounded-full bg-[#f7a41d]/10 flex items-center justify-center mx-auto mb-4">
-        <svg className="w-5 h-5 text-[#f7a41d]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.6}>
-          <path strokeLinecap="round" strokeLinejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-        </svg>
-      </div>
-      <h3 className="text-sm font-medium text-[#d6dfe9] mb-2">
-        {TIER_LABELS[tier]} plan required
-      </h3>
-      <p className="text-xs text-[#627181] mb-5">
-        {feature} is available on the {TIER_LABELS[tier]} plan or higher. Upgrade via Whop to unlock it.
+    <div className="w-full max-w-[480px] text-left">
+      <h2 className="font-display text-[28px] leading-[1.1] tracking-display text-[#eef3f8]">
+        {feature} is part of the {PLAN_LABEL[plan]} plan
+      </h2>
+      <p className="mt-3 text-[13px] leading-relaxed text-[#8d9cac]">
+        You’re on the {PLAN_LABEL[parseTier(licenseTier)]} plan. {PLAN_LABEL[plan]} adds:
       </p>
+      <ul className="mt-3 space-y-1.5">
+        {PLAN_INCLUDES[plan].map((line) => (
+          <li key={line} className="flex items-start gap-2 text-[13px] text-[#d6dfe9]">
+            <CheckIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#5fd3b3]" />
+            {line}
+          </li>
+        ))}
+      </ul>
       {children}
-      <button
-        onClick={handlePurchase}
-        disabled={opening}
-        className="px-4 py-2.5 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
-      >
-        {opening ? 'Opening checkout…' : `Upgrade to ${TIER_LABELS[tier]}`}
-      </button>
-      <p className="text-[10px] text-[#627181] mt-3">
-        Already purchased? Enter your license key in Settings → License.
-      </p>
+      {error && (
+        <div className="mt-4">
+          <Notice tone="danger" title="Checkout didn’t open">
+            {error}
+          </Notice>
+        </div>
+      )}
+      <div className="mt-6 flex flex-wrap items-center gap-3">
+        <Button variant="primary" onClick={() => void handlePurchase()} loading={opening}>
+          {opening ? 'Opening checkout…' : plan === 'enterprise' ? 'Contact sales' : `Upgrade to ${PLAN_LABEL[plan]}`}
+        </Button>
+        <Button variant="secondary" onClick={() => openSettingsTab('team')}>
+          I have a license key
+        </Button>
+      </div>
     </div>
   );
 }

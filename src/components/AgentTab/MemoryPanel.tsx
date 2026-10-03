@@ -224,7 +224,7 @@ export function MemoryPanel({ workspaceRoot }: MemoryPanelProps) {
   }, [content, workspaceRoot]);
 
   return (
-    <div className="w-full h-full flex flex-col bg-[#090e14] min-w-0">
+    <div className="w-full h-full flex flex-col bg-[#101820] min-w-0">
       {/* Header — normalized to the 40px inspector sub-panel header */}
       <div className="flex-shrink-0 flex items-center justify-between gap-2 px-3 h-10 border-b border-[rgba(214,228,243,0.05)] min-w-0">
         <div
@@ -259,7 +259,7 @@ export function MemoryPanel({ workspaceRoot }: MemoryPanelProps) {
               type="button"
               onClick={handleSave}
               disabled={saving || !dirty}
-              className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-lg bg-[rgba(122,192,144,0.12)] text-[#5fd3b3] hover:bg-[rgba(122,192,144,0.18)] disabled:opacity-40 disabled:cursor-not-allowed border border-[rgba(122,192,144,0.18)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
+              className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-[10px] bg-[#f7a41d] text-[#1b1203] hover:bg-[#e0920f] disabled:bg-[rgba(214,228,243,0.08)] disabled:text-[#627181] disabled:cursor-not-allowed transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
             >
               {saving && (
                 <svg className="w-3 h-3 animate-spin" fill="none" viewBox="0 0 24 24" aria-hidden="true">
@@ -297,7 +297,7 @@ export function MemoryPanel({ workspaceRoot }: MemoryPanelProps) {
               </div>
             ) : factsError ? (
               <div className="m-1 rounded-lg border border-[rgba(224,112,112,0.2)] bg-[rgba(224,112,112,0.05)] p-3">
-                <p className="text-[12px] text-[#E07070] mb-1">Failed to load agent memory</p>
+                <p className="text-[12px] text-[#e07070] mb-1">Failed to load agent memory</p>
                 <p className="text-[11px] text-[#8d9cac] break-words">{factsError}</p>
                 <button
                   type="button"
@@ -348,7 +348,7 @@ export function MemoryPanel({ workspaceRoot }: MemoryPanelProps) {
           ) : error ? (
             <div className="flex flex-col items-center justify-center h-full px-6 text-center">
               <div className="w-12 h-12 rounded-xl bg-[rgba(224,112,112,0.06)] flex items-center justify-center mb-3">
-                <MemoryIcon className="w-5 h-5 text-[#E07070]" />
+                <MemoryIcon className="w-5 h-5 text-[#e07070]" />
               </div>
               <p className="text-[13px] text-[#8d9cac] mb-1.5">Failed to load memory</p>
               <p className="text-[11px] text-[#627181] max-w-[220px] break-words">{error}</p>
@@ -454,7 +454,7 @@ function FactRow({
           disabled={busy}
           aria-label={`Forget: ${fact.entity} ${fact.relation}`}
           title="Forget this fact"
-          className="flex-shrink-0 p-1 rounded-md text-[#627181] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-[#E07070] hover:bg-[rgba(224,112,112,0.08)] disabled:opacity-40 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
+          className="flex-shrink-0 p-1 rounded-md text-[#627181] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-[#e07070] hover:bg-[rgba(224,112,112,0.08)] disabled:opacity-40 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
         >
           {busy ? (
             <Spinner className="w-3.5 h-3.5" />

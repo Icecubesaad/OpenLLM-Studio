@@ -1,49 +1,176 @@
+import { useEffect, useState, type ReactNode } from 'react';
+import { BorderBeam } from 'border-beam';
+import { ThinkingOrb } from 'thinking-orbs';
 import type { OptimizationSettings, HardwareInfo } from '../lib/types';
-import { useState, useEffect } from 'react';
 import { runtimeBench, runtimeVersion, type BenchResult } from '../lib/coding/tauri';
-import { SettingsGroup, SettingsRow, GroupHeader } from './settings/SettingsKit';
+import {
+  Button,
+  Notice,
+  Section,
+  SettingsGroup,
+  SettingsRow,
+  Segmented,
+  Select,
+  Slider,
+  StatusPill,
+  TextInput,
+  Toggle,
+  cx,
+  errorMessage,
+  usePrefersReducedMotion,
+} from './settings/SettingsKit';
 
 interface OptimizationSettingsSectionProps {
   settings: OptimizationSettings | null;
   hardwareInfo: HardwareInfo | null;
   onChange: (settings: OptimizationSettings) => void;
-  onSave: () => void;
-  onReset: () => void;
-  isSaving: boolean;
+  disabled?: boolean;
 }
 
-export function OptimizationSettingsSection({
-  settings,
-  hardwareInfo,
-  onChange,
-  onSave,
-  onReset,
-  isSaving,
-}: OptimizationSettingsSectionProps) {
-  if (!settings) {
-    return null;
-  }
+const CTX_MIN = 2048;
+const CTX_MAX = 262144;
+const CTX_STEP = 1024;
+const CTX_PRESETS = [4096, 8192, 16384, 32768, 65536, 131072, 262144];
+const BATCH_MIN = 128;
+const BATCH_MAX = 2048;
 
-  const handleChange = (key: keyof OptimizationSettings, value: number | boolean | string | null) => {
-    onChange({ ...settings, [key]: value });
-  };
+/** Share of f16 cache memory each KV precision needs. "auto" is treated as f16. */
+const CACHE_PRECISION: Record<string, number> = { auto: 1, f16: 1, q8_0: 0.5, q4_0: 0.25 };
 
+const CACHE_OPTIONS = [
+  { value: 'auto', label: 'Automatic' },
+  { value: 'f16', label: '16-bit (f16)' },
+  { value: 'q8_0', label: '8-bit (q8_0)' },
+  { value: 'q4_0', label: '4-bit (q4_0)' },
+];
+
+/** Rough KV-cache footprint only; model weights come on top of this. */
+export function estimateCacheGb(settings: OptimizationSettings): number {
+  const perTwoK = 0.12;
+  const overhead = 0.15;
+  const precision = ((CACHE_PRECISION[settings.cache_type_k] ?? 1) + (CACHE_PRECISION[settings.cache_type_v] ?? 1)) / 2;
+  const cache = (settings.num_ctx / 2048) * perTwoK * precision;
+  const total = overhead + cache;
+  return settings.flash_attention ? total * 0.8 : total;
+}
+
+function formatTokens(n: number): string {
+  return n >= 1024 ? `${Math.round(n / 1024)}k` : String(n);
+}
+
+function ControlRow({
+  id,
+  title,
+  readout,
+  description,
+  children,
+  footer,
+}: {
+  id: string;
+  title: string;
+  readout?: ReactNode;
+  description?: ReactNode;
+  children: ReactNode;
+  footer?: ReactNode;
+}) {
+  return (
+    <div className="border-t border-[rgba(214,228,243,0.07)] py-4 first:border-t-0">
+      <div className="flex items-baseline justify-between gap-4">
+        <label htmlFor={id} className="text-[13px] font-medium text-[#d6dfe9]">
+          {title}
+        </label>
+        {readout && <span className="font-mono text-[13px] tabular-nums text-[#eef3f8]">{readout}</span>}
+      </div>
+      {description && <p className="mt-0.5 max-w-[64ch] text-[12px] leading-relaxed text-[#8d9cac]">{description}</p>}
+      <div className="mt-3">{children}</div>
+      {footer}
+    </div>
+  );
+}
+
+function FitMeter({ used, budget, label }: { used: number; budget: number; label: string }) {
+  const ratio = budget > 0 ? used / budget : 1;
+  const tone = ratio > 1 ? 'danger' : ratio > 0.75 ? 'warn' : 'ok';
+  const bar = tone === 'danger' ? 'bg-[#e07070]' : tone === 'warn' ? 'bg-[#e6d25a]' : 'bg-[#f7a41d]';
+  return (
+    <div className="mt-3">
+      <div className="mb-1.5 flex items-center justify-between gap-3 text-[12px]">
+        <span className="text-[#8d9cac]">
+          Estimated cache: <span className="font-mono tabular-nums text-[#d6dfe9]">{used.toFixed(1)} GB</span> of{' '}
+          <span className="font-mono tabular-nums text-[#d6dfe9]">{budget.toFixed(1)} GB</span> {label}
+        </span>
+        <StatusPill tone={tone === 'ok' ? 'ok' : tone}>{tone === 'danger' ? 'Too large' : tone === 'warn' ? 'Tight' : 'Fits'}</StatusPill>
+      </div>
+      <div
+        role="meter"
+        aria-label="Estimated cache memory"
+        aria-valuemin={0}
+        aria-valuemax={Math.round(budget * 10) / 10}
+        aria-valuenow={Math.round(Math.min(used, budget) * 10) / 10}
+        className="h-1.5 overflow-hidden rounded-full bg-[rgba(214,228,243,0.1)]"
+      >
+        <div className={cx('h-full rounded-full', bar)} style={{ width: `${Math.min(100, ratio * 100)}%` }} />
+      </div>
+      <p className="mt-1.5 text-[12px] text-[#627181]">Rough estimate for the context cache only. The model’s own weights need memory on top.</p>
+    </div>
+  );
+}
+
+/** Older database rows may lack newer fields; fill them so every control has a value. */
+const DEFAULTS: OptimizationSettings = {
+  num_ctx: 8192,
+  num_gpu: -1,
+  num_batch: 512,
+  num_thread: 0,
+  flash_attention: true,
+  speculative_decoding: false,
+  prompt_caching: true,
+  recommended_quantization: 'Q4_K_M',
+  selected_gpu_name: null,
+  gpu_mode: 'balanced',
+  model_download_path: null,
+  web_search_provider: 'brave',
+  cache_type_k: 'auto',
+  cache_type_v: 'auto',
+  use_fit: false,
+  n_cpu_moe: null,
+  ubatch_size: null,
+};
+
+export function OptimizationSettingsSection({ settings: rawSettings, hardwareInfo, onChange, disabled }: OptimizationSettingsSectionProps) {
+  const reduceMotion = usePrefersReducedMotion();
   const [benchModel, setBenchModel] = useState('');
   const [benchPp, setBenchPp] = useState(512);
   const [benchTg, setBenchTg] = useState(128);
   const [benchResult, setBenchResult] = useState<BenchResult | null>(null);
   const [benchError, setBenchError] = useState<string | null>(null);
   const [benchBusy, setBenchBusy] = useState(false);
-  const [expanded, setExpanded] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [runtimeVer, setRuntimeVer] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     runtimeVersion()
-      .then((v) => { if (!cancelled) setRuntimeVer(v); })
-      .catch(() => { if (!cancelled) setRuntimeVer(null); });
-    return () => { cancelled = true; };
+      .then((v) => !cancelled && setRuntimeVer(v))
+      .catch(() => !cancelled && setRuntimeVer(null));
+    return () => {
+      cancelled = true;
+    };
   }, []);
+
+  if (!rawSettings) return null;
+  const settings: OptimizationSettings = { ...DEFAULTS, ...rawSettings };
+
+  const set = <K extends keyof OptimizationSettings>(key: K, value: OptimizationSettings[K]) =>
+    onChange({ ...settings, [key]: value });
+
+  const cpuOnly = hardwareInfo?.gpu_backend === 'cpu_only';
+  const gpuOn = !cpuOnly && settings.num_gpu !== 0;
+  const cores = Math.max(1, hardwareInfo?.cpu_cores ?? 32);
+  const threads = Math.min(cores, Math.max(1, settings.num_thread || Math.max(1, Math.floor(cores / 2))));
+  const cacheGb = estimateCacheGb(settings);
+  const budgetGb = hardwareInfo ? (cpuOnly || !gpuOn ? Math.max(hardwareInfo.ram_gb * 0.25, 0.5) : hardwareInfo.vram_gb) : 0;
+  const budgetLabel = cpuOnly || !gpuOn ? 'of memory set aside on this machine' : hardwareInfo?.is_shared_memory ? 'shared GPU memory' : 'GPU memory';
 
   const runBench = async () => {
     if (benchBusy || !benchModel.trim()) return;
@@ -51,444 +178,380 @@ export function OptimizationSettingsSection({
     setBenchError(null);
     setBenchResult(null);
     try {
-      const res = await runtimeBench(benchModel.trim(), benchPp, benchTg);
-      setBenchResult(res);
+      setBenchResult(await runtimeBench(benchModel.trim(), benchPp, benchTg));
     } catch (err) {
-      setBenchError(err instanceof Error ? err.message : String(err));
+      setBenchError(errorMessage(err));
     } finally {
       setBenchBusy(false);
     }
   };
 
-  const estimateGpuCacheUsage = () => {
-    if (!hardwareInfo) return 0;
-    if (hardwareInfo.gpu_backend === 'cpu_only' || settings.num_gpu === 0) return 0;
-
-    // Rough KV-cache estimate only. Model weights vary by model and quantization.
-    const kvCachePer2kTokensGb = 0.12;
-    const gpuRuntimeOverheadGb = 0.15;
-    const contextCacheGb = (settings.num_ctx / 2048) * kvCachePer2kTokensGb;
-    const total = gpuRuntimeOverheadGb + contextCacheGb;
-
-    return settings.flash_attention ? total * 0.8 : total;
-  };
-
-  const gpuCacheUsage = estimateGpuCacheUsage();
-  const availableGpuMemory = hardwareInfo
-    ? (
-        hardwareInfo.gpu_backend === 'cpu_only'
-          ? Math.max(hardwareInfo.ram_gb * 0.25, 0.5)
-          : hardwareInfo.vram_gb
-      )
-    : 0;
-  const vramExceeded = hardwareInfo && settings.num_gpu > 0 && gpuCacheUsage > availableGpuMemory;
-  const isCpuOnly = hardwareInfo?.gpu_backend === 'cpu_only';
-
   return (
     <div>
-      <GroupHeader
-        title="Optimization Settings"
-        hint={`Context ${settings.num_ctx.toLocaleString()} · ${settings.gpu_mode || 'GPU auto'} · ${settings.num_thread ?? 'auto'} threads`}
-        action={
-          <button
-            type="button"
-            onClick={() => setExpanded((e) => !e)}
-            aria-expanded={expanded}
-            className="h-9 px-4 bg-[#1c2733] hover:bg-[#263242] border border-[rgba(214,228,243,0.07)] text-[#d6dfe9] rounded-lg text-xs font-medium transition-colors"
+      <Section
+        id="tuning-memory"
+        title="Memory"
+        description="How much of your conversation or codebase the model can hold at once, and what that costs in memory. Changes apply the next time a model loads."
+      >
+        <SettingsGroup>
+          <ControlRow
+            id="ctx-length"
+            title="Context length"
+            readout={`${settings.num_ctx.toLocaleString()} tokens`}
+            description="Longer context lets the agent read more files and history, but the cache grows with it. If a model fails to load or slows down, lower this first."
+            footer={hardwareInfo ? <FitMeter used={cacheGb} budget={budgetGb} label={budgetLabel} /> : null}
           >
-            {expanded ? 'Collapse' : 'Tune'}
-          </button>
-        }
-      />
-      {expanded && <SettingsGroup>
-        <div className="px-5 py-4 space-y-6">
-
-        <div>
-          <div className="flex justify-between items-center mb-3 gap-3">
-            <label className="text-sm text-[#a5b3c1]">Context Length</label>
-            <div className="flex items-center gap-2">
-              <input
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="min-w-[200px] flex-1">
+                <Slider
+                  id="ctx-length"
+                  label="Context length in tokens"
+                  value={settings.num_ctx}
+                  min={CTX_MIN}
+                  max={CTX_MAX}
+                  step={CTX_STEP}
+                  disabled={disabled}
+                  valueText={`${settings.num_ctx} tokens`}
+                  onChange={(v) => set('num_ctx', v)}
+                />
+              </div>
+              <TextInput
                 type="number"
-                min={2048}
-                max={262144}
-                step={1024}
+                inputMode="numeric"
+                min={CTX_MIN}
+                max={CTX_MAX}
+                step={CTX_STEP}
                 value={settings.num_ctx}
+                disabled={disabled}
+                aria-label="Context length in tokens, exact value"
                 onChange={(e) => {
                   const raw = parseInt(e.target.value, 10);
                   if (!Number.isFinite(raw)) return;
-                  // Snap to 1024 so Windows range + number stay aligned
-                  const snapped = Math.max(2048, Math.min(262144, Math.round(raw / 1024) * 1024));
-                  handleChange('num_ctx', snapped);
+                  set('num_ctx', Math.max(CTX_MIN, Math.min(CTX_MAX, Math.round(raw / CTX_STEP) * CTX_STEP)));
                 }}
-                className="w-[7.5rem] bg-[#18222d] text-white text-sm font-medium text-right rounded-lg px-2 py-1 border border-[#2c3a4b] focus:outline-none focus:border-[rgba(214,228,243,0.25)]"
-                aria-label="Context length tokens"
-              />
-              <span className="text-xs text-[#627181]">tokens</span>
-            </div>
-          </div>
-          <input
-            type="range"
-            min={2048}
-            max={262144}
-            step={1024}
-            value={Math.min(262144, Math.max(2048, settings.num_ctx))}
-            onChange={(e) => {
-              const raw = parseInt(e.target.value, 10);
-              if (!Number.isFinite(raw)) return;
-              handleChange('num_ctx', raw);
-            }}
-            onInput={(e) => {
-              // Windows WebView2: ensure live updates while dragging
-              const raw = parseInt((e.target as HTMLInputElement).value, 10);
-              if (!Number.isFinite(raw)) return;
-              handleChange('num_ctx', raw);
-            }}
-            className="w-full h-2 bg-[#243040] rounded-lg appearance-none cursor-pointer accent-[#d6dfe9] [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-[#d6dfe9] [&::-webkit-slider-thumb]:cursor-pointer [&::-webkit-slider-thumb]:transition-all [&::-webkit-slider-thumb]:hover:scale-110 [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-[#d6dfe9] [&::-moz-range-thumb]:border-0"
-          />
-          <div className="flex flex-wrap gap-1.5 mt-2">
-            {[4096, 8192, 16384, 32768, 65536, 131072, 262144].map((n) => (
-              <button
-                key={n}
-                type="button"
-                onClick={() => handleChange('num_ctx', n)}
-                className={`px-2 py-0.5 text-[10px] font-mono rounded-md border transition-colors ${
-                  settings.num_ctx === n
-                    ? 'bg-[rgba(214,228,243,0.06)] border-[#f7a41d] text-[#d6dfe9]'
-                    : 'bg-[#18222d] border-[#2c3a4b] text-[#627181] hover:text-[#8d9cac] hover:border-[#444]'
-                }`}
-              >
-                {(n / 1024).toFixed(0)}k
-              </button>
-            ))}
-          </div>
-          <p className="text-xs text-[#a5b3c1] mt-2">
-            Conversation history the model can process (agent dial, compaction, local server). Drag the slider, type a value, or pick a preset — then click <strong className="text-[#8d9cac]">Save Settings</strong>. Reload the local model after saving so llama-server picks up a new size.
-          </p>
-        </div>
-
-        <div>
-          <div className="flex justify-between items-center mb-3">
-            <label className="text-sm text-[#a5b3c1]">GPU Mode</label>
-            <div className="flex bg-[#18222d] rounded-lg p-0.5">
-              <button
-                onClick={() => handleChange('gpu_mode', 'balanced')}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-all ${
-                  settings.gpu_mode !== 'gpu_intensive'
-                    ? 'bg-[#f7a41d] text-[#1b1203]'
-                    : 'text-[#a5b3c1] hover:text-white'
-                }`}
-              >
-                Balanced
-              </button>
-              <button
-                onClick={() => handleChange('gpu_mode', 'gpu_intensive')}
-                disabled={isCpuOnly}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
-                  settings.gpu_mode === 'gpu_intensive'
-                    ? 'bg-[#f7a41d] text-[#1b1203]'
-                    : 'text-[#a5b3c1] hover:text-white'
-                }`}
-              >
-                GPU Intensive
-              </button>
-            </div>
-          </div>
-          <p className="text-xs text-[#a5b3c1] mt-2">
-            {isCpuOnly
-              ? 'GPU acceleration not available'
-              : settings.gpu_mode === 'gpu_intensive'
-                ? 'Maximizes GPU usage — larger batch size, auto-offloads as many layers as VRAM allows'
-                : 'Auto-detect GPU/CPU split — balanced performance and memory usage'}
-          </p>
-        </div>
-
-        <div className="flex items-center justify-between py-4 border-t border-[#243040]">
-          <div>
-            <label className="text-sm text-[#a5b3c1] block">Flash Attention</label>
-            <p className="text-xs text-[#a5b3c1] mt-1">Reduces memory usage by ~20%</p>
-          </div>
-          <button
-            onClick={() => handleChange('flash_attention', !settings.flash_attention)}
-            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
-              settings.flash_attention ? 'bg-[#f7a41d]' : 'bg-[#243040]'
-            }`}
-          >
-            <span
-              className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform shadow-sm ${
-                settings.flash_attention ? 'translate-x-6' : 'translate-x-1'
-              }`}
-            />
-          </button>
-        </div>
-
-        <div className="flex items-center justify-between py-4 border-t border-[#243040]">
-          <div>
-            <label className="text-sm text-[#a5b3c1] block">Speculative Decoding</label>
-            <p className="text-xs text-[#a5b3c1] mt-1">20-50% faster generation, no extra VRAM</p>
-          </div>
-          <button
-            onClick={() => handleChange('speculative_decoding', !settings.speculative_decoding)}
-            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
-              settings.speculative_decoding ? 'bg-[#f7a41d]' : 'bg-[#243040]'
-            }`}
-          >
-            <span
-              className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform shadow-sm ${
-                settings.speculative_decoding ? 'translate-x-6' : 'translate-x-1'
-              }`}
-            />
-          </button>
-        </div>
-
-        <div className="flex items-center justify-between py-4 border-t border-[#243040]">
-          <div>
-            <label className="text-sm text-[#a5b3c1] block">Auto VRAM Fit</label>
-            <p className="text-xs text-[#a5b3c1] mt-1">Experimental — auto layer placement (--fit)</p>
-          </div>
-          <button
-            onClick={() => handleChange('use_fit', !settings.use_fit)}
-            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
-              settings.use_fit ? 'bg-[#f7a41d]' : 'bg-[#243040]'
-            }`}
-          >
-            <span
-              className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform shadow-sm ${
-                settings.use_fit ? 'translate-x-6' : 'translate-x-1'
-              }`}
-            />
-          </button>
-        </div>
-
-        {/* KV cache type */}
-        <div className="pt-4 border-t border-[#243040]">
-          <div className="flex justify-between items-center mb-3">
-            <label className="text-sm text-[#a5b3c1]">KV Cache Type</label>
-            <div className="flex gap-2">
-              <select
-                value={settings.cache_type_k}
-                onChange={(e) => handleChange('cache_type_k', e.target.value)}
-                className="bg-[#18222d] text-white text-xs rounded-lg px-2 py-1.5 border border-[#2c3a4b] focus:outline-none focus:border-[rgba(214,228,243,0.25)]"
-              >
-                <option value="auto">K: auto</option>
-                <option value="f16">f16</option>
-                <option value="q8_0">q8_0</option>
-                <option value="q4_0">q4_0</option>
-              </select>
-              <select
-                value={settings.cache_type_v}
-                onChange={(e) => handleChange('cache_type_v', e.target.value)}
-                className="bg-[#18222d] text-white text-xs rounded-lg px-2 py-1.5 border border-[#2c3a4b] focus:outline-none focus:border-[rgba(214,228,243,0.25)]"
-              >
-                <option value="auto">V: auto</option>
-                <option value="f16">f16</option>
-                <option value="q8_0">q8_0</option>
-                <option value="q4_0">q4_0</option>
-              </select>
-            </div>
-          </div>
-          <p className="text-xs text-[#a5b3c1] mt-2">
-            Lower precision frees VRAM for more layers. "auto" picks by context length.
-          </p>
-        </div>
-
-        {/* MoE CPU experts */}
-        <div className="pt-4 border-t border-[#243040]">
-          <div className="flex justify-between items-center mb-3">
-            <label className="text-sm text-[#a5b3c1]">MoE CPU Experts (--n-cpu-moe)</label>
-            <input
-              type="number"
-              min="0"
-              placeholder="auto"
-              value={settings.n_cpu_moe ?? ''}
-              onChange={(e) => handleChange('n_cpu_moe', e.target.value === '' ? null : parseInt(e.target.value))}
-              className="w-20 bg-[#18222d] text-white text-xs rounded-lg px-2 py-1.5 border border-[#2c3a4b] focus:outline-none focus:border-[rgba(214,228,243,0.25)]"
-            />
-          </div>
-          <p className="text-xs text-[#a5b3c1] mt-2">
-            Keep Mixture-of-Experts on CPU for large MoE models. Empty = default placement.
-          </p>
-        </div>
-
-        {/* Batch Size */}
-        <div className="pt-4 border-t border-[#243040]">
-          <div className="flex justify-between items-center mb-3">
-            <label className="text-sm text-[#a5b3c1]">Batch Size</label>
-            <span className="text-sm text-white font-medium bg-[#18222d] px-2 py-1 rounded-lg">
-              {settings.num_batch}
-            </span>
-          </div>
-          <input
-            type="range"
-            min="128"
-            max="2048"
-            step="128"
-            value={settings.num_batch}
-            onChange={(e) => handleChange('num_batch', parseInt(e.target.value))}
-            className="w-full h-2 bg-[#243040] rounded-lg appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-[#d6dfe9] [&::-webkit-slider-thumb]:cursor-pointer [&::-webkit-slider-thumb]:hover:scale-110"
-          />
-          <p className="text-xs text-[#a5b3c1] mt-2">
-            Higher = faster prompt processing on GPU. Lower = less VRAM usage.
-          </p>
-        </div>
-
-        {/* Thread Count */}
-        <div className="pt-4 border-t border-[#243040]">
-          <div className="flex justify-between items-center mb-3">
-            <label className="text-sm text-[#a5b3c1]">CPU Threads</label>
-            <span className="text-sm text-white font-medium bg-[#18222d] px-2 py-1 rounded-lg">
-              {settings.num_thread}
-            </span>
-          </div>
-          <input
-            type="range"
-            min="1"
-            max={hardwareInfo?.cpu_cores || 32}
-            step="1"
-            value={settings.num_thread}
-            onChange={(e) => handleChange('num_thread', parseInt(e.target.value))}
-            className="w-full h-2 bg-[#243040] rounded-lg appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-[#d6dfe9] [&::-webkit-slider-thumb]:cursor-pointer [&::-webkit-slider-thumb]:hover:scale-110"
-          />
-          <p className="text-xs text-[#a5b3c1] mt-2">
-            CPU cores used for inference. Match your physical core count for best results.
-          </p>
-        </div>
-
-        {/* Memory Lock */}
-        <div className="flex items-center justify-between py-4 border-t border-[#243040]">
-          <div>
-            <label className="text-sm text-[#a5b3c1] block">Memory Lock (mlock)</label>
-            <p className="text-xs text-[#a5b3c1] mt-1">Locks model in RAM — lower latency but less memory for other apps</p>
-          </div>
-          <button
-            onClick={() => handleChange('num_gpu', settings.num_gpu === -1 ? 0 : -1)}
-            className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all ${
-              settings.num_gpu === -1 ? 'bg-[#f7a41d] text-[#1b1203]' : 'bg-[#243040] text-[#a5b3c1]'
-            }`}
-          >
-            {settings.num_gpu === -1 ? 'GPU ON' : 'GPU OFF'}
-          </button>
-        </div>
-
-        {hardwareInfo && (
-          <div className="pt-4 border-t border-[#243040]">
-            <div className="flex justify-between items-center mb-3">
-              <span className="text-sm text-[#a5b3c1]">Estimated GPU KV Cache</span>
-              <span className={`text-sm font-medium ${vramExceeded ? 'text-[#c45c5c]' : 'text-white'}`}>
-                {gpuCacheUsage.toFixed(2)} GB / {availableGpuMemory.toFixed(1)} GB
-              </span>
-            </div>
-            <div className="w-full bg-[#243040] rounded-full h-2">
-              <div
-                className={`h-2 rounded-full transition-all ${
-                  vramExceeded ? 'bg-[#c45c5c]' : 'bg-gradient-to-r from-[#f7a41d] to-[#ffc15e]'
-                }`}
-                style={{ width: `${Math.min((gpuCacheUsage / Math.max(availableGpuMemory, 0.1)) * 100, 100)}%` }}
+                className="w-28 text-right font-mono tabular-nums"
               />
             </div>
-            <p className="mt-2 text-xs text-[#8E8A80]">
-              Cache estimate only. Real memory depends on selected model and quantization.
-            </p>
-            {vramExceeded && (
-              <div className="mt-4 p-4 bg-[#18222d] border border-[#c45c5c] rounded-xl">
-                <p className="text-[#c45c5c] text-xs font-medium mb-2">
-                  WARNING: Estimated GPU cache exceeds available memory
-                </p>
-                <p className="text-[#a5b3c1] text-xs">
-                  Try lowering context length, enabling Flash Attention, or running with CPU only.
-                </p>
+            <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label="Context length presets">
+              {CTX_PRESETS.map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  disabled={disabled}
+                  aria-pressed={settings.num_ctx === n}
+                  onClick={() => set('num_ctx', n)}
+                  className={cx(
+                    'h-7 rounded-md px-2.5 font-mono text-[11px] tabular-nums transition-colors focus-visible:rounded-md motion-reduce:transition-none',
+                    settings.num_ctx === n
+                      ? 'bg-[#263242] text-[#eef3f8] shadow-[inset_0_0_0_1px_rgba(247,164,29,0.55)]'
+                      : 'bg-[rgba(214,228,243,0.05)] text-[#8d9cac] hover:text-[#eef3f8]',
+                  )}
+                >
+                  {formatTokens(n)}
+                </button>
+              ))}
+            </div>
+          </ControlRow>
+
+          <SettingsRow
+            title="Flash attention"
+            labelFor="opt-flash"
+            description="Cuts cache memory by about 20% on long contexts and is usually faster on GPU. Turn it off only if a model crashes on an older GPU."
+          >
+            <Toggle id="opt-flash" label="Flash attention" checked={settings.flash_attention} disabled={disabled} onChange={(v) => set('flash_attention', v)} />
+          </SettingsRow>
+
+          <SettingsRow
+            title="Cache precision"
+            description="Stores the context cache in fewer bits to free memory for a longer context, at a small cost in quality. 8-bit is a safe first step."
+          >
+            <label className="flex items-center gap-2 text-[12px] text-[#8d9cac]">
+              Keys
+              <Select value={settings.cache_type_k} disabled={disabled} onChange={(e) => set('cache_type_k', e.target.value)} className="w-[150px]">
+                {CACHE_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </Select>
+            </label>
+            <label className="flex items-center gap-2 text-[12px] text-[#8d9cac]">
+              Values
+              <Select value={settings.cache_type_v} disabled={disabled} onChange={(e) => set('cache_type_v', e.target.value)} className="w-[150px]">
+                {CACHE_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </Select>
+            </label>
+          </SettingsRow>
+        </SettingsGroup>
+      </Section>
+
+      <Section id="tuning-speed" title="Speed" description="Where the model runs and how it feeds your prompt to the processor.">
+        <SettingsGroup>
+          <SettingsRow
+            title="Run on"
+            description={
+              cpuOnly
+                ? 'No supported GPU was detected, so models run on the CPU.'
+                : 'GPU is much faster when the model fits in video memory. Choose CPU only if loading fails or the GPU is needed for something else.'
+            }
+          >
+            <Segmented
+              label="Run models on"
+              value={gpuOn ? 'gpu' : 'cpu'}
+              disabled={disabled || cpuOnly}
+              onChange={(v) => set('num_gpu', v === 'gpu' ? -1 : 0)}
+              options={[
+                { value: 'gpu', label: 'GPU' },
+                { value: 'cpu', label: 'CPU only' },
+              ]}
+            />
+          </SettingsRow>
+
+          <SettingsRow
+            title="GPU memory use"
+            description={
+              settings.gpu_mode === 'gpu_intensive'
+                ? 'Uses larger batches and offloads as many layers as video memory allows. Fastest, but leaves less memory for other apps.'
+                : 'Splits work between GPU and CPU automatically. Balanced speed and memory.'
+            }
+          >
+            <Segmented
+              label="GPU memory use"
+              value={settings.gpu_mode === 'gpu_intensive' ? 'gpu_intensive' : 'balanced'}
+              disabled={disabled || !gpuOn}
+              onChange={(v) => set('gpu_mode', v)}
+              options={[
+                { value: 'balanced', label: 'Balanced' },
+                { value: 'gpu_intensive', label: 'Maximum' },
+              ]}
+            />
+          </SettingsRow>
+
+          <SettingsRow
+            title="Speculative decoding"
+            labelFor="opt-spec"
+            description="Drafts several tokens ahead and checks them in one pass. Can make replies 20–50% faster without extra video memory."
+          >
+            <Toggle id="opt-spec" label="Speculative decoding" checked={settings.speculative_decoding} disabled={disabled} onChange={(v) => set('speculative_decoding', v)} />
+          </SettingsRow>
+
+          <SettingsRow
+            title="Prompt caching"
+            labelFor="opt-cache"
+            description="Reuses the processed prompt between turns so follow-up messages start sooner. Uses a little extra memory."
+          >
+            <Toggle id="opt-cache" label="Prompt caching" checked={settings.prompt_caching} disabled={disabled} onChange={(v) => set('prompt_caching', v)} />
+          </SettingsRow>
+
+          <ControlRow
+            id="opt-batch"
+            title="Batch size"
+            readout={`${settings.num_batch} tokens`}
+            description="Prompt tokens processed per step. Higher reads long prompts faster on GPU but needs more video memory."
+          >
+            <Slider
+              id="opt-batch"
+              label="Batch size in tokens"
+              value={settings.num_batch}
+              min={BATCH_MIN}
+              max={BATCH_MAX}
+              step={128}
+              disabled={disabled}
+              valueText={`${settings.num_batch} tokens`}
+              onChange={(v) => set('num_batch', v)}
+            />
+          </ControlRow>
+
+          <ControlRow
+            id="opt-threads"
+            title="CPU threads"
+            readout={`${threads} of ${cores} cores`}
+            description={`Threads used for CPU work. Match your physical core count; more than that slows generation down.${hardwareInfo ? '' : ' Detect your hardware to see the core count.'}`}
+          >
+            <Slider
+              id="opt-threads"
+              label="CPU threads"
+              value={threads}
+              min={1}
+              max={cores}
+              step={1}
+              disabled={disabled}
+              valueText={`${threads} threads`}
+              onChange={(v) => set('num_thread', v)}
+            />
+          </ControlRow>
+        </SettingsGroup>
+      </Section>
+
+      <Section
+        id="tuning-advanced"
+        title="Advanced"
+        description="Experimental and model-specific options. Leave these alone unless you know you need them."
+        action={
+          <Button variant="ghost" size="sm" aria-expanded={showAdvanced} onClick={() => setShowAdvanced((v) => !v)}>
+            {showAdvanced ? 'Hide advanced' : 'Show advanced'}
+          </Button>
+        }
+      >
+        {showAdvanced && (
+          <SettingsGroup>
+            <SettingsRow
+              title="Automatic memory fit"
+              labelFor="opt-fit"
+              badge={<StatusPill tone="warn">Experimental</StatusPill>}
+              description="Lets llama.cpp choose how many layers go on the GPU so the model fits. Can load models that otherwise run out of memory."
+            >
+              <Toggle id="opt-fit" label="Automatic memory fit" checked={settings.use_fit} disabled={disabled} onChange={(v) => set('use_fit', v)} />
+            </SettingsRow>
+            <SettingsRow
+              title="Mixture-of-experts layers on CPU"
+              labelFor="opt-moe"
+              description="For large mixture-of-experts models: how many expert layers stay in system memory. Leave empty for the default placement."
+            >
+              <TextInput
+                id="opt-moe"
+                type="number"
+                min={0}
+                inputMode="numeric"
+                placeholder="Automatic"
+                value={settings.n_cpu_moe ?? ''}
+                disabled={disabled}
+                onChange={(e) => {
+                  const raw = parseInt(e.target.value, 10);
+                  set('n_cpu_moe', e.target.value === '' || !Number.isFinite(raw) ? null : Math.max(0, raw));
+                }}
+                className="w-28 text-right font-mono tabular-nums"
+              />
+              <span className="text-[12px] text-[#8d9cac]">layers</span>
+            </SettingsRow>
+            <SettingsRow
+              title="Micro-batch size"
+              labelFor="opt-ubatch"
+              description="Tokens per hardware pass inside a batch. Leave empty to use the runtime’s default."
+            >
+              <TextInput
+                id="opt-ubatch"
+                type="number"
+                min={32}
+                inputMode="numeric"
+                placeholder="Automatic"
+                value={settings.ubatch_size ?? ''}
+                disabled={disabled}
+                onChange={(e) => {
+                  const raw = parseInt(e.target.value, 10);
+                  set('ubatch_size', e.target.value === '' || !Number.isFinite(raw) ? null : Math.max(32, raw));
+                }}
+                className="w-28 text-right font-mono tabular-nums"
+              />
+              <span className="text-[12px] text-[#8d9cac]">tokens</span>
+            </SettingsRow>
+          </SettingsGroup>
+        )}
+      </Section>
+
+      <Section
+        id="tuning-benchmark"
+        title="Benchmark"
+        description={`Measure real speed before and after you change something. Runs llama-bench${runtimeVer ? ` (${runtimeVer})` : ''} on a model file you choose.`}
+      >
+        <BorderBeam size="line" colorVariant="sunset" theme="dark" active={benchBusy && !reduceMotion}>
+          <div className="rounded-[10px] border border-[rgba(214,228,243,0.09)] bg-[#151e27] p-4">
+            <div className="flex flex-wrap items-end gap-3">
+              <div className="min-w-[220px] flex-1">
+                <label htmlFor="bench-model" className="mb-1.5 block text-[12px] font-medium text-[#d6dfe9]">
+                  Model file
+                </label>
+                <TextInput
+                  id="bench-model"
+                  value={benchModel}
+                  onChange={(e) => setBenchModel(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && void runBench()}
+                  placeholder="/path/to/model.gguf"
+                  spellCheck={false}
+                  disabled={benchBusy}
+                  className="font-mono text-[12px]"
+                />
+              </div>
+              <div>
+                <label htmlFor="bench-pp" className="mb-1.5 block text-[12px] font-medium text-[#d6dfe9]">
+                  Prompt tokens
+                </label>
+                <TextInput
+                  id="bench-pp"
+                  type="number"
+                  min={1}
+                  value={benchPp}
+                  disabled={benchBusy}
+                  onChange={(e) => setBenchPp(Math.max(1, parseInt(e.target.value, 10) || 1))}
+                  className="w-24 text-right font-mono tabular-nums"
+                />
+              </div>
+              <div>
+                <label htmlFor="bench-tg" className="mb-1.5 block text-[12px] font-medium text-[#d6dfe9]">
+                  Generated tokens
+                </label>
+                <TextInput
+                  id="bench-tg"
+                  type="number"
+                  min={1}
+                  value={benchTg}
+                  disabled={benchBusy}
+                  onChange={(e) => setBenchTg(Math.max(1, parseInt(e.target.value, 10) || 1))}
+                  className="w-24 text-right font-mono tabular-nums"
+                />
+              </div>
+              <Button variant="primary" onClick={() => void runBench()} disabled={!benchModel.trim()} loading={benchBusy}>
+                {benchBusy ? 'Running…' : 'Run benchmark'}
+              </Button>
+            </div>
+
+            {benchBusy && (
+              <div className="mt-3 flex items-center gap-2 text-[12px] text-[#8d9cac]" role="status">
+                <ThinkingOrb state="working" size={20} />
+                Loading the model and measuring. This takes a little while.
+              </div>
+            )}
+
+            {benchError && (
+              <div className="mt-3">
+                <Notice tone="danger" title="Benchmark didn’t finish">
+                  <span className="font-mono text-[12px] break-words">{benchError}</span>
+                  <span className="mt-1 block">Check the file path, and that a runtime with llama-bench is installed under Runtime engines.</span>
+                </Notice>
+              </div>
+            )}
+
+            {benchResult && (
+              <div className="mt-4">
+                <dl className="grid grid-cols-2 gap-6 border-t border-[rgba(214,228,243,0.07)] pt-4">
+                  <div>
+                    <dd className="font-display text-[28px] leading-none tabular-nums text-[#eef3f8]">
+                      {benchResult.prompt_tok_s != null ? benchResult.prompt_tok_s.toFixed(1) : '—'}
+                      <span className="ml-1.5 font-sans text-[12px] font-normal text-[#8d9cac]">tokens/s</span>
+                    </dd>
+                    <dt className="mt-1.5 text-[12px] text-[#8d9cac]">Reading the prompt</dt>
+                  </div>
+                  <div>
+                    <dd className="font-display text-[28px] leading-none tabular-nums text-[#eef3f8]">
+                      {benchResult.model_tok_s != null ? benchResult.model_tok_s.toFixed(1) : '—'}
+                      <span className="ml-1.5 font-sans text-[12px] font-normal text-[#8d9cac]">tokens/s</span>
+                    </dd>
+                    <dt className="mt-1.5 text-[12px] text-[#8d9cac]">Writing the reply</dt>
+                  </div>
+                </dl>
+                <details className="mt-3">
+                  <summary className="cursor-pointer text-[12px] text-[#8d9cac] hover:text-[#d6dfe9]">Raw output</summary>
+                  <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap rounded-md bg-[#070b10] p-3 font-mono text-[11px] text-[#8d9cac]">{benchResult.raw}</pre>
+                </details>
               </div>
             )}
           </div>
-        )}
-
-        {settings.recommended_quantization && (
-          <div className="flex justify-between items-center py-3 border-t border-[#243040]">
-            <span className="text-sm text-[#a5b3c1]">Recommended Quantization</span>
-            <span className="text-sm text-white font-medium bg-[#18222d] px-2 py-1 rounded-lg">
-              {settings.recommended_quantization}
-            </span>
-          </div>
-        )}
-
-        {/* Built-in bench (plan §9) */}
-        <div className="pt-4 border-t border-[#243040]">
-          <label className="text-sm text-[#a5b3c1] block mb-3">Inference Benchmark</label>
-          {runtimeVer && (
-            <div className="text-[10px] text-[#777] font-mono mb-2">
-              llama.cpp runtime: {runtimeVer}
-            </div>
-          )}
-          <input
-            type="text"
-            value={benchModel}
-            placeholder="Path to model GGUF (e.g. C:/models/llama.gguf)"
-            onChange={(e) => setBenchModel(e.target.value)}
-            className="w-full bg-[#18222d] text-white text-xs rounded-lg px-2 py-2 border border-[#2c3a4b] focus:outline-none focus:border-[rgba(214,228,243,0.25)] mb-2"
-          />
-          <div className="flex items-center gap-2 mb-3">
-            <label className="text-xs text-[#a5b3c1]">pp</label>
-            <input
-              type="number"
-              min="1"
-              value={benchPp}
-              onChange={(e) => setBenchPp(parseInt(e.target.value) || 0)}
-              className="w-20 bg-[#18222d] text-white text-xs rounded-lg px-2 py-1.5 border border-[#2c3a4b] focus:outline-none focus:border-[rgba(214,228,243,0.25)]"
-            />
-            <label className="text-xs text-[#a5b3c1]">tg</label>
-            <input
-              type="number"
-              min="1"
-              value={benchTg}
-              onChange={(e) => setBenchTg(parseInt(e.target.value) || 0)}
-              className="w-20 bg-[#18222d] text-white text-xs rounded-lg px-2 py-1.5 border border-[#2c3a4b] focus:outline-none focus:border-[rgba(214,228,243,0.25)]"
-            />
-            <button
-              onClick={runBench}
-              disabled={benchBusy || !benchModel.trim()}
-              className="ml-auto px-3 py-1.5 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] text-xs font-medium rounded-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              {benchBusy ? 'Running…' : 'Run bench'}
-            </button>
-          </div>
-          {benchError && (
-            <div className="mb-2 px-3 py-2 rounded-md bg-[#3a1f1f] border border-[#7a3030] text-[11px] text-[#ffb4b4] font-mono whitespace-pre-wrap">
-              {benchError}
-            </div>
-          )}
-          {benchResult && (
-            <div className="px-3 py-2 rounded-md bg-[#18222d] border border-[#2c3a4b] text-[11px] text-[#a5b3c1] font-mono">
-              <div>Prompt: {benchResult.prompt_tok_s != null ? `${benchResult.prompt_tok_s.toFixed(1)} tok/s` : 'n/a'}</div>
-              <div>Generate: {benchResult.model_tok_s != null ? `${benchResult.model_tok_s.toFixed(1)} tok/s` : 'n/a'}</div>
-              <details className="mt-1">
-                <summary className="cursor-pointer text-[#8E8A80]">raw output</summary>
-                <pre className="mt-1 whitespace-pre-wrap text-[10px] text-[#8E8A80]">{benchResult.raw}</pre>
-              </details>
-            </div>
-          )}
-          <p className="text-xs text-[#a5b3c1] mt-2">
-            Runs llama-bench (next to llama-server). Measure before/after tuning to verify speedups.
-          </p>
-        </div>
-
-        </div>
-
-        <SettingsRow title="Apply changes" description="Writes the tuning above to the database">
-          <button
-            onClick={onReset}
-            disabled={isSaving}
-            className="h-9 px-4 text-xs font-medium text-[#8d9cac] hover:text-[#d6dfe9] rounded-lg transition-colors disabled:opacity-50"
-          >
-            Reset
-          </button>
-          <button
-            onClick={onSave}
-            disabled={isSaving}
-            className="h-9 px-4 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-xs font-medium transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            {isSaving ? 'Saving…' : 'Save Settings'}
-          </button>
-        </SettingsRow>
-      </SettingsGroup>}
+        </BorderBeam>
+      </Section>
     </div>
   );
 }

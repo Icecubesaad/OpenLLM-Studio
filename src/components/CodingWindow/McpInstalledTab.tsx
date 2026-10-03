@@ -406,7 +406,7 @@ export function McpInstalledTab({
         </div>
       )}
       {infoMsg && (
-        <div className="mx-3 mb-2 px-3 py-2 rounded-md bg-[#1f3a2a] border border-[#307a4a] text-[11px] text-[#b4ffcd] font-mono">
+        <div className="mx-3 mb-2 px-3 py-2 rounded-md bg-[rgba(95,211,179,0.10)] border border-[rgba(95,211,179,0.3)] text-[11px] text-[#a8e0cf] font-mono">
           {infoMsg}
         </div>
       )}
@@ -465,7 +465,7 @@ export function McpInstalledTab({
                     {cfg.name}
                     {projectNames.has(cfg.name) && (
                       <span
-                        className="px-1.5 py-0.5 rounded text-[9px] font-mono uppercase tracking-wide bg-[#2a3a4a] text-[#7ab8ff] border border-[#3a5a7a]"
+                        className="px-1.5 py-0.5 rounded text-[11px] font-mono bg-[rgba(214,228,243,0.06)] text-[#8d9cac] border border-[rgba(214,228,243,0.10)]"
                         title="Defined in this project's .openllm/mcp.json (overrides user config)"
                       >
                         project
@@ -548,7 +548,7 @@ export function McpInstalledTab({
                   <summary className="cursor-pointer text-[10px] text-[#777] hover:text-[#8d9cac] select-none">
                     Server log
                   </summary>
-                  <pre className="mt-1 max-h-40 overflow-auto rounded bg-[#16150f] border border-[#243040] p-2 text-[10px] text-[#c9a86a] font-mono whitespace-pre-wrap break-all">
+                  <pre className="mt-1 max-h-40 overflow-auto rounded bg-[#070b10] border border-[rgba(214,228,243,0.08)] p-2 text-[10px] text-[#a5b3c1] font-mono whitespace-pre-wrap break-all">
 {status.last_log}
                   </pre>
                 </details>

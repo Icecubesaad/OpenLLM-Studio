@@ -1,5 +1,8 @@
-import { useState, useEffect } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../store/appStore';
+import { useLicenseSnapshot } from '../hooks/useLicenseSnapshot';
+import { PLAN_LABEL, formatLicenseDate, parseTier } from '../lib/licenseState';
 import { CustomTitleBar } from '../components/CustomTitleBar';
 import { TeamDashboard } from '../components/TeamAdmin/TeamDashboard';
 import { TeamMembers } from '../components/TeamAdmin/TeamMembers';
@@ -11,120 +14,182 @@ import { TeamCompliance } from '../components/TeamAdmin/TeamCompliance';
 import { TeamHostControl } from '../components/TeamAdmin/TeamHostControl';
 import { TeamUsage } from '../components/TeamAdmin/TeamUsage';
 import { SavedSessions } from '../components/TeamAdmin/SavedSessions';
+import type { AdminTab } from '../components/TeamAdmin/adminTabs';
 import { WhopPaywall } from '../components/WhopPaywall';
 import { ClusterModePanel } from '../components/ClusterMode';
+import { Notice, StatusText, cx } from '../components/settings/SettingsKit';
 
-type AdminTab = 'dashboard' | 'members' | 'models' | 'sessions' | 'saved' | 'prompts' | 'audit' | 'compliance' | 'usage' | 'cluster' | 'settings';
-
-const tabs: { id: AdminTab; label: string; icon: string }[] = [
+const TABS: { id: AdminTab; label: string; icon: string; gapBefore?: boolean }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: 'M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6' },
-  { id: 'members', label: 'Members', icon: 'M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197m13.5-9a2.5 2.5 0 11-5 0 2.5 2.5 0 015 0z' },
-  { id: 'models', label: 'Model Registry', icon: 'M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10' },
-  { id: 'sessions', label: 'Shared Sessions', icon: 'M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z' },
-  { id: 'saved', label: 'Saved Checkpoints', icon: 'M12 10v4m0 0v4m0-4h4m-4 0H8m13 0a9 9 0 11-18 0 9 9 0 0118 0z' },
-  { id: 'prompts', label: 'Prompt Library', icon: 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z' },
-  { id: 'audit', label: 'Audit Log', icon: 'M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01' },
+  { id: 'members', label: 'Members', icon: 'M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197m13.5-9a2.5 2.5 0 11-5 0 2.5 2.5 0 015 0z', gapBefore: true },
+  { id: 'models', label: 'Model registry', icon: 'M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10' },
+  { id: 'sessions', label: 'Shared sessions', icon: 'M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z' },
+  { id: 'saved', label: 'Saved checkpoints', icon: 'M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z' },
+  { id: 'prompts', label: 'Prompt library', icon: 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z' },
+  { id: 'usage', label: 'Usage', icon: 'M13 7h8m0 0v8m0-8l-8 8-4-4-6 6', gapBefore: true },
+  { id: 'audit', label: 'Audit log', icon: 'M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01' },
   { id: 'compliance', label: 'Compliance', icon: 'M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z' },
-  { id: 'usage', label: 'Usage & Analytics', icon: 'M13 7h8m0 0v8m0-8l-8 8-4-4-6 6' },
-  { id: 'cluster', label: 'GPU Cluster', icon: 'M4.26 10.147a60.436 60.436 0 00-.491 6.347A48.627 48.627 0 0112 20.904a48.627 48.627 0 017.231-6.41 60.46 60.46 0 00-.491-6.347m-15.482 0a50.57 50.57 0 00-2.658-.813A59.905 59.905 0 0112 3.493a59.902 59.902 0 0110.399 5.84c-.896.248-1.783.52-2.658.814m-15.482 0A50.697 50.697 0 0112 13.489a50.702 50.702 0 017.74-3.342M6.75 15a.75.75 0 100-1.5.75.75 0 000 1.5zm0 0v-3.675A55.378 55.378 0 0112 8.443m-7.007 6.67L12 12.5m0 0l3.75 1.5M12 12.5v8.404' },
-  { id: 'settings', label: 'Host & Enforcement', icon: 'M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.066 2.573c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.573 1.066c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.066-2.573c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z M15 12a3 3 0 11-6 0 3 3 0 016 0z' },
+  { id: 'cluster', label: 'GPU cluster', icon: 'M5 12h14M5 12a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2M5 12a2 2 0 00-2 2v4a2 2 0 002 2h14a2 2 0 002-2v-4a2 2 0 00-2-2m-2-4h.01M17 16h.01', gapBefore: true },
+  { id: 'host', label: 'Host and policy', icon: 'M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.066 2.573c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.573 1.066c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.066-2.573c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z M15 12a3 3 0 11-6 0 3 3 0 016 0z' },
 ];
 
+interface HostStatus {
+  running: boolean;
+  addr: string | null;
+  port: number;
+}
+
 export function TeamAdminPage() {
-  const { licenseTier, checkLicense, workspaceRoot } = useAppStore();
+  const licenseTier = useAppStore((s) => s.licenseTier);
+  const checkLicense = useAppStore((s) => s.checkLicense);
+  const workspaceRoot = useAppStore((s) => s.workspaceRoot);
+  const license = useLicenseSnapshot();
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
-  const [teamHostStatus, setTeamHostStatus] = useState<{ running: boolean; addr: string | null; port: number }>({
-    running: false,
-    addr: null,
-    port: 9876,
-  });
+  const [teamHostStatus, setTeamHostStatus] = useState<HostStatus>({ running: false, addr: null, port: 9876 });
+  const [hostStatusKnown, setHostStatusKnown] = useState(false);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const contentRef = useRef<HTMLElement>(null);
 
   const isTeamOrAbove = licenseTier === 'team' || licenseTier === 'enterprise';
 
   useEffect(() => {
-    const poll = async () => {
-      try {
-        const { invoke } = await import('@tauri-apps/api/core');
-        const status = await invoke<{ running: boolean; addr: string | null; port: number }>('get_team_host_status');
-        setTeamHostStatus(status);
-      } catch { /* ignore */ }
-    };
-    poll();
-    const interval = setInterval(poll, 5000);
-    return () => clearInterval(interval);
-  }, []);
+    void checkLicense();
+  }, [checkLicense]);
 
-  useEffect(() => { checkLicense(); }, [checkLicense]);
+  useEffect(() => {
+    if (!isTeamOrAbove) return;
+    let cancelled = false;
+    const poll = async () => {
+      if (document.hidden) return;
+      try {
+        const status = await invoke<HostStatus>('get_team_host_status');
+        if (!cancelled) {
+          setTeamHostStatus(status);
+          setHostStatusKnown(true);
+        }
+      } catch {
+        if (!cancelled) setHostStatusKnown(false);
+      }
+    };
+    void poll();
+    const id = setInterval(poll, 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [isTeamOrAbove]);
+
+  useEffect(() => {
+    contentRef.current?.scrollTo({ top: 0 });
+  }, [activeTab]);
+
+  const onTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    const last = TABS.length - 1;
+    let next = -1;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') next = index === last ? 0 : index + 1;
+    else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') next = index === 0 ? last : index - 1;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = last;
+    if (next < 0) return;
+    e.preventDefault();
+    setActiveTab(TABS[next].id);
+    tabRefs.current[next]?.focus();
+  };
 
   if (!isTeamOrAbove) {
     return (
-      <div className="h-full flex flex-col bg-[#0b1118]">
+      <div className="flex h-full flex-col bg-[#0b1118]">
         <CustomTitleBar />
-        <div className="flex-1 flex items-center justify-center">
-          <div className="text-center max-w-md p-8">
-            <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-[#1c2733] border border-[rgba(214,228,243,0.07)] flex items-center justify-center">
-              <svg className="w-8 h-8 text-[#627181]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.6}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-              </svg>
-            </div>
-            <WhopPaywall tier="team" feature="Team Admin" />
+        <div className="flex flex-1 items-center overflow-y-auto px-8 py-10 min-[1100px]:px-[12%]">
+          <div className="w-full max-w-[520px]">
+            {license.status.kind === 'lapsed' && (
+              <div className="mb-6">
+                <Notice tone="danger" title="Your paid plan has lapsed">
+                  {license.status.reason === 'expired'
+                    ? `The subscription ended on ${formatLicenseDate(license.status.at)}.`
+                    : `Studio couldn’t re-check your license before ${formatLicenseDate(license.status.at)}.`}{' '}
+                  Renew, then paste your key under Settings → Team &amp; Enterprise to restore Team admin.
+                </Notice>
+              </div>
+            )}
+            <WhopPaywall tier="team" feature="Team admin" />
           </div>
         </div>
       </div>
     );
   }
 
+  const plan = PLAN_LABEL[parseTier(licenseTier)];
+
   return (
-    <div className="h-full min-h-0 flex flex-col bg-[#0b1118]">
+    <div className="flex h-full min-h-0 flex-col bg-[#0b1118]">
       <CustomTitleBar />
-      <div className="flex flex-1 overflow-hidden">
-        {/* Sidebar — matches SettingsPage exactly */}
-        <div className="w-56 border-r border-[rgba(214,228,243,0.05)] flex flex-col bg-[#101820]">
-          <div className="px-5 py-5 border-b border-[rgba(214,228,243,0.05)]">
-            <h1 className="font-display text-xl tracking-display text-[#d6dfe9]">Team Admin</h1>
-            <p className="text-[11px] text-[#627181] mt-0.5 font-mono">
-              {licenseTier === 'team' ? 'Team' : 'Enterprise'} · {teamHostStatus.running ? 'Host Active' : 'Host Offline'}
+      <div className="flex min-h-0 flex-1 flex-col min-[1100px]:flex-row">
+        <aside className="shrink-0 border-b border-[rgba(214,228,243,0.07)] bg-[#101820] min-[1100px]:w-[232px] min-[1100px]:overflow-y-auto min-[1100px]:border-b-0 min-[1100px]:border-r">
+          <div className="hidden px-5 pb-3 pt-5 min-[1100px]:block">
+            <h2 className="font-display text-[20px] leading-tight tracking-display text-[#eef3f8]">Team admin</h2>
+            <p className="mt-1.5 flex items-center gap-2 text-[12px] text-[#8d9cac]">
+              <span>{plan} plan</span>
+              {hostStatusKnown && <StatusText tone={teamHostStatus.running ? 'ok' : 'neutral'}>{teamHostStatus.running ? 'Host running' : 'Host stopped'}</StatusText>}
             </p>
           </div>
-          <nav className="flex-1 px-3 py-3 space-y-0.5 overflow-y-auto">
-            {tabs.map((tab) => {
+          <div role="tablist" aria-label="Team admin sections" className="flex gap-1 overflow-x-auto px-3 py-2 min-[1100px]:flex-col min-[1100px]:overflow-visible min-[1100px]:pb-4 min-[1100px]:pt-0">
+            {TABS.map((tab, i) => {
               const active = activeTab === tab.id;
               return (
                 <button
                   key={tab.id}
+                  ref={(el) => {
+                    tabRefs.current[i] = el;
+                  }}
+                  type="button"
+                  role="tab"
+                  id={`admin-tab-${tab.id}`}
+                  aria-selected={active}
+                  aria-controls="admin-panel"
+                  tabIndex={active ? 0 : -1}
+                  data-testid={`admin-tab-${tab.id}`}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-[13px] transition-all ${
-                    active
-                      ? 'bg-[#151e27] text-[#eef3f8]'
-                      : 'text-[#627181] hover:text-[#8d9cac] hover:bg-[rgba(214,228,243,0.03)]'
-                  }`}
+                  onKeyDown={(e) => onTabKeyDown(e, i)}
+                  className={cx(
+                    'relative flex shrink-0 items-center gap-2.5 whitespace-nowrap rounded-[10px] px-3 py-2 text-[13px] transition-colors focus-visible:rounded-[10px] motion-reduce:transition-none min-[1100px]:w-full',
+                    tab.gapBefore && 'min-[1100px]:mt-3',
+                    active ? 'bg-[#1c2733] font-medium text-[#eef3f8]' : 'text-[#8d9cac] hover:bg-[rgba(214,228,243,0.05)] hover:text-[#eef3f8]',
+                  )}
                 >
-                  <svg className={`w-4 h-4 ${active ? 'text-[#f7a41d]' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8}>
+                  {active && <span aria-hidden="true" className="absolute left-0 top-2 hidden h-[calc(100%-16px)] w-[2px] rounded-full bg-[#f7a41d] min-[1100px]:block" />}
+                  <svg className={cx('h-4 w-4 shrink-0', active ? 'text-[#f7a41d]' : 'text-[#627181]')} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8} aria-hidden="true">
                     <path strokeLinecap="round" strokeLinejoin="round" d={tab.icon} />
                   </svg>
                   {tab.label}
                 </button>
               );
             })}
-          </nav>
-        </div>
+          </div>
+        </aside>
 
-        {/* Content */}
-        <div className="flex-1 overflow-y-auto">
-          <div className="p-8 space-y-8">
-            {activeTab === 'dashboard' && <TeamDashboard teamHostStatus={teamHostStatus} />}
+        <main ref={contentRef} id="admin-panel" role="tabpanel" aria-labelledby={`admin-tab-${activeTab}`} className="min-h-0 flex-1 overflow-y-auto">
+          <div className="mx-auto w-full max-w-[920px] px-6 pb-12 pt-8 min-[1100px]:px-10 min-[1100px]:pt-10">
+            {license.status.kind === 'renewal-due' && (
+              <div className="mb-6">
+                <Notice tone="warn" title="Your license needs renewing">
+                  Renew by {formatLicenseDate(license.status.by)} to keep Team admin. Paste your key again under Settings → Team &amp; Enterprise.
+                </Notice>
+              </div>
+            )}
+            {activeTab === 'dashboard' && <TeamDashboard teamHostStatus={teamHostStatus} onNavigate={setActiveTab} />}
             {activeTab === 'members' && <TeamMembers />}
             {activeTab === 'models' && <TeamModels />}
             {activeTab === 'sessions' && <TeamSessions />}
             {activeTab === 'saved' && <SavedSessions workspaceRoot={workspaceRoot || ''} />}
             {activeTab === 'prompts' && <TeamPrompts />}
+            {activeTab === 'usage' && <TeamUsage />}
             {activeTab === 'audit' && <TeamAuditLog />}
             {activeTab === 'compliance' && <TeamCompliance />}
-            {activeTab === 'usage' && <TeamUsage />}
             {activeTab === 'cluster' && <ClusterModePanel />}
-            {activeTab === 'settings' && <TeamHostControl teamHostStatus={teamHostStatus} onStatusChange={setTeamHostStatus} />}
+            {activeTab === 'host' && <TeamHostControl teamHostStatus={teamHostStatus} onStatusChange={setTeamHostStatus} />}
           </div>
-        </div>
+        </main>
       </div>
     </div>
   );

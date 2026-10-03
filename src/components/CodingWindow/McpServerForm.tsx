@@ -243,7 +243,7 @@ export function McpServerForm({
         className="w-full max-w-xl p-4 bg-[#151e27] border border-[rgba(214,228,243,0.08)] rounded-lg shadow-2xl"
         onMouseDown={(e) => e.stopPropagation()}
       >
-      <div className="text-[11px] uppercase tracking-[0.15em] text-[#777] mb-2">
+      <div className="text-[11px] text-[#8d9cac] mb-2">
         {editingName ? 'Edit server' : 'Add server'}
       </div>
       <div className="flex flex-col gap-2">
@@ -264,7 +264,7 @@ export function McpServerForm({
               className={`click-scale px-2 py-0.5 rounded border transition-all ${
                 transport === t
                   ? 'border-[#f7a41d] text-[#f7a41d]'
-                  : 'border-[rgba(214,228,243,0.08)] text-[#777] hover:text-white'
+                  : 'border-[rgba(214,228,243,0.08)] text-[#8d9cac] hover:text-white'
               }`}
             >
               {t}
@@ -293,7 +293,7 @@ export function McpServerForm({
               <>
                 <label className="text-[10px] text-[#8d9cac] flex items-center gap-1.5" htmlFor="mcp-pathargs">
                   <span>Path arguments</span>
-                  <span className="text-[#777]">(one per line, appended to args)</span>
+                  <span className="text-[#8d9cac]">(one per line, appended to args)</span>
                 </label>
                 <textarea
                   id="mcp-pathargs"

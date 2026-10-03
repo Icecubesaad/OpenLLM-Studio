@@ -1,210 +1,186 @@
+import { useEffect, useRef, useState } from 'react';
 import { useModels } from '../hooks/useModels';
 import { useModelDelete } from '../hooks/useModelDelete';
-import { useModelDownload } from '../hooks/useModelDownload';
 import { useHfDownload } from '../hooks/useHfDownload';
+import { useAppStore } from '../store/appStore';
+import { listModels } from '../lib/tauri';
 import { ErrorBanner } from './ErrorBanner';
-import { LoadingSpinner } from './LoadingSpinner';
-import { formatBytes, formatSpeed } from '../lib/utils';
+import { DownloadQueue } from './DownloadQueue';
+import { BrandMark } from './brand/BrandMark';
+import { formatBytes, parseQuantizationType } from '../lib/utils';
+import { formatGb, memoryBudget } from '../lib/machineFit';
+import type { HardwareInfo, Model } from '../lib/types';
 
-export function MyLibrary() {
+type Fit = { tone: 'good' | 'warn' | 'bad'; label: string };
+
+/** Compares a model file's size to the memory this computer can give it. */
+function fitFor(model: Model, hardware: HardwareInfo | null): Fit | null {
+  if (!hardware) return null;
+  const needGb = (model.size / 1024 ** 3) * 1.15; // weights plus working memory
+  const budget = memoryBudget(hardware);
+  if (needGb <= budget.gb) {
+    return { tone: 'good', label: budget.kind === 'gpu' ? 'Fits in GPU memory' : 'Fits in memory' };
+  }
+  if (needGb <= hardware.ram_gb * 0.8) return { tone: 'warn', label: 'Runs on CPU, slower' };
+  return { tone: 'bad', label: `Needs about ${formatGb(needGb)}, more than this computer has` };
+}
+
+const TONE_CLASS: Record<Fit['tone'], string> = {
+  good: 'text-[#5fd3b3]',
+  warn: 'text-[#e6d25a]',
+  bad: 'text-[#e07070]',
+};
+
+export function MyLibrary({ active = true }: { active?: boolean }) {
   const { installedModels, isLoading, error, refreshModels } = useModels();
   const { deleteModel, error: deleteError } = useModelDelete(refreshModels);
-  const { downloads } = useModelDownload(refreshModels);
-  const { cancelDownload } = useHfDownload();
+  const { downloads, pauseDownload, resumeDownload, cancelDownload } = useHfDownload();
+  const hardware = useAppStore((s) => s.hardwareInfo);
+  const setInstalledModels = useAppStore((s) => s.setInstalledModels);
+  const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+
+  // The page stays mounted while hidden; catch up quietly when it is shown again.
+  const wasActive = useRef(active);
+  useEffect(() => {
+    if (active && !wasActive.current) {
+      listModels().then(setInstalledModels).catch(() => {});
+    }
+    wasActive.current = active;
+  }, [active, setInstalledModels]);
 
   const handleUseInChat = (modelName: string) => {
-    localStorage.setItem('selected-model', modelName);
+    try { localStorage.setItem('selected-model', modelName); } catch { /* storage unavailable */ }
     window.dispatchEvent(new CustomEvent('navigate-to-chat', { detail: { model: modelName } }));
   };
 
-  if (isLoading) {
+  const handlePause = (name: string) => pauseDownload(name).catch(() => {});
+  const handleResume = (name: string) => resumeDownload(name).catch(() => {});
+  const handleCancel = (name: string) => cancelDownload(name).catch(() => {});
+
+  if (isLoading && installedModels.length === 0) {
     return (
-      <div className="flex items-center justify-center h-full">
-        <LoadingSpinner size="lg" color="coral" />
+      <div className="flex h-full items-center justify-center" role="status">
+        <div className="flex items-center gap-3 text-[13px] text-[#8d9cac]">
+          <BrandMark size={22} spinning />
+          Loading your models…
+        </div>
       </div>
     );
   }
 
-  const downloadingModels = Array.from(downloads.entries()).filter(
-    ([_, progress]) => progress.isDownloading,
-  );
-
   return (
-    <div className="p-8 max-w-7xl mx-auto">
+    <div className="max-w-5xl px-8 py-8">
       {(error || deleteError) && (
         <div className="mb-6">
           <ErrorBanner message={error || deleteError || ''} onRetry={refreshModels} />
         </div>
       )}
 
-      {downloadingModels.length > 0 && (
-        <div className="mb-10">
-          <div className="flex items-center gap-3 mb-4">
-            <div className="w-1.5 h-1.5 bg-[#f7a41d] rounded-full animate-pulse" />
-            <h2 className="font-display text-xl tracking-display text-[#d6dfe9]">Downloading</h2>
-            <span className="text-[11px] text-[#627181] font-mono">
-              {downloadingModels.length} {downloadingModels.length === 1 ? 'model' : 'models'}
-            </span>
-          </div>
-
-          <div className="space-y-3">
-            {downloadingModels.map(([modelName, progress]) => (
-              <div
-                key={modelName}
-                className="bg-[#151e27] rounded-xl p-5 border border-[rgba(214,228,243,0.07)]"
-              >
-                <div className="flex items-center justify-between mb-3 gap-3">
-                  <div className="flex items-center gap-3 min-w-0 flex-1">
-                    <div className="w-9 h-9 rounded-md bg-[rgba(247,164,29,0.12)] flex items-center justify-center flex-shrink-0">
-                      <svg className="w-4 h-4 text-[#f7a41d] animate-pulse" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                      </svg>
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <h3 className="text-[#d6dfe9] font-medium truncate font-mono text-sm">{modelName}</h3>
-                      <p className="text-[#8d9cac] text-xs capitalize">{progress.status}</p>
-                      <p className="text-[#627181] text-[11px] mt-1 font-mono">
-                        {typeof progress.downloadedBytes === 'number' && typeof progress.totalBytes === 'number' && progress.totalBytes > 0
-                          ? `${formatBytes(progress.downloadedBytes)} / ${formatBytes(progress.totalBytes)}`
-                          : 'Preparing…'}
-                        {typeof progress.speedMbps === 'number' && progress.speedMbps > 0
-                          ? ` · ${formatSpeed(progress.speedMbps)}`
-                          : ''}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 flex-shrink-0">
-                    <span className="text-[#f7a41d] font-medium tabular-nums text-sm font-mono">{progress.percentage}%</span>
-                    <button
-                      onClick={() => cancelDownload(modelName).catch(() => {})}
-                      className="p-1.5 rounded-lg text-[#627181] hover:text-[#f7a41d] hover:bg-[#1c2733] transition-colors"
-                      title="Cancel download"
-                      aria-label="Cancel download"
-                    >
-                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                      </svg>
-                    </button>
-                  </div>
-                </div>
-
-                <div className="w-full bg-[#101820] rounded-full h-1 overflow-hidden">
-                  <div
-                    className="bg-[#f7a41d] h-full rounded-full transition-all duration-300"
-                    style={{ width: `${progress.percentage}%` }}
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
+      {downloads.size > 0 && (
+        <div className="mb-8">
+          <DownloadQueue downloads={downloads} onPause={handlePause} onResume={handleResume} onCancel={handleCancel} />
         </div>
       )}
 
-      <div>
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-3">
-            <h2 className="font-display text-xl tracking-display text-[#d6dfe9]">My Models</h2>
-            <span className="px-2.5 py-0.5 bg-[#151e27] border border-[rgba(214,228,243,0.07)] rounded-full text-[11px] text-[#8d9cac] font-mono">
-              {installedModels.length}
-            </span>
+      {installedModels.length === 0 ? (
+        <div className="py-12">
+          <h2 className="font-display text-[24px] leading-tight text-[#eef3f8]">No models on this computer yet</h2>
+          <p className="mt-3 max-w-[52ch] text-[14px] leading-relaxed text-[#8d9cac]">
+            Download an open model and it runs here, offline. Not sure which one? We’ll suggest models that fit your hardware.
+          </p>
+          <div className="mt-6 flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent('openllm:show-model-wizard'))}
+              className="rounded-[10px] bg-[#f7a41d] px-4 py-2.5 text-[13px] font-medium text-[#1b1203] transition-colors hover:bg-[#e0920f] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ffc15e]"
+            >
+              Recommend a model
+            </button>
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent('openllm:show-model-search'))}
+              className="rounded-[10px] border border-[rgba(214,228,243,0.12)] px-4 py-2.5 text-[13px] text-[#eef3f8] transition-colors hover:bg-[#151e27] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
+            >
+              Search Hugging Face
+            </button>
           </div>
-          <button
-            onClick={refreshModels}
-            className="text-[#627181] hover:text-[#d6dfe9] transition-colors p-2 rounded-lg hover:bg-[#151e27]"
-            title="Refresh"
-            aria-label="Refresh models"
-          >
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-            </svg>
-          </button>
         </div>
-
-        {installedModels.length === 0 ? (
-          <div className="bg-[#151e27] border border-dashed border-[rgba(214,228,243,0.12)] rounded-2xl p-14 text-center">
-            <div className="w-16 h-16 bg-[rgba(247,164,29,0.12)] rounded-2xl flex items-center justify-center mx-auto mb-5 border border-[rgba(247,164,29,0.24)]">
-              <svg className="w-8 h-8 text-[#f7a41d]" fill="none" stroke="currentColor" strokeWidth={1.5} viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4" />
-              </svg>
-            </div>
-            <h3 className="text-[#d6dfe9] font-semibold text-base mb-1.5">Get your first model</h3>
-            <p className="text-[#8d9cac] text-sm max-w-sm mx-auto mb-5">
-              The <span className="text-[#f7a41d] font-medium">Search</span> tab has free models ready to download, or let the <span className="text-[#f7a41d] font-medium">Model Wizard</span> pick one for your hardware.
-            </p>
-            <div className="flex items-center justify-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => window.dispatchEvent(new CustomEvent('openllm:show-model-search'))}
-                className="px-5 py-2.5 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-xs font-medium transition-colors"
-              >
-                Search models
-              </button>
-              <button
-                type="button"
-                onClick={() => window.dispatchEvent(new CustomEvent('openllm:show-model-wizard'))}
-                className="px-5 py-2.5 bg-[#1c2733] hover:bg-[#263242] border border-[rgba(214,228,243,0.07)] text-[#d6dfe9] rounded-lg text-xs font-medium transition-colors"
-              >
-                Model Wizard
-              </button>
-            </div>
+      ) : (
+        <section aria-label="Installed models">
+          <div className="hidden grid-cols-[minmax(0,1fr)_88px_minmax(0,220px)_auto] gap-x-4 border-b border-[rgba(214,228,243,0.07)] pb-2 text-[12px] font-medium text-[#627181] md:grid">
+            <span>Model</span>
+            <span className="text-right">Size</span>
+            <span>Fit for this computer</span>
+            <span className="w-[176px]" />
           </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          <ul>
             {installedModels.map((model) => {
-              const sizeInGB = (model.size / (1024 * 1024 * 1024)).toFixed(1);
-              const modifiedDate = new Date(model.modified_at).toLocaleDateString('en-US', {
-                month: 'short',
-                day: 'numeric',
-                year: 'numeric',
-              });
-
+              const quant = parseQuantizationType(model.name);
+              const fit = fitFor(model, hardware);
+              const modified = new Date(model.modified_at);
+              const confirming = pendingDelete === model.name;
               return (
-                <div
+                <li
                   key={model.name}
-                  className="bg-[#151e27] rounded-xl p-5 border border-[rgba(214,228,243,0.07)] hover:border-[rgba(214,228,243,0.15)] hover:bg-[#1c2733] transition-all"
+                  className="grid grid-cols-1 items-center gap-x-4 gap-y-2 border-b border-[rgba(214,228,243,0.07)] py-3.5 md:grid-cols-[minmax(0,1fr)_88px_minmax(0,220px)_auto]"
                 >
-                  <div className="flex items-start justify-between gap-3 mb-4">
-                    <div className="flex-1 min-w-0">
-                      <h3 className="text-[#d6dfe9] font-semibold truncate mb-1">{model.name}</h3>
-                      <div className="flex items-center gap-2 text-[11px] text-[#627181] font-mono">
-                        <span>{sizeInGB} GB</span>
-                        <span>·</span>
-                        <span>{modifiedDate}</span>
-                      </div>
-                    </div>
+                  <div className="min-w-0">
+                    <p className="truncate font-mono text-[13px] text-[#eef3f8]" title={model.name}>{model.name}</p>
+                    <p className="mt-0.5 flex flex-wrap items-center gap-x-3 text-[12px] text-[#627181]">
+                      {quant && <span className="font-mono">{quant}</span>}
+                      {model.source === 'external' && <span>External folder</span>}
+                      {!Number.isNaN(modified.getTime()) && <span>Added {modified.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}</span>}
+                    </p>
                   </div>
-
-                  <div className="flex items-center gap-2">
-                    {model.source === 'external' ? (
-                      <button
-                        disabled
-                        className="flex-1 px-3 py-2 bg-[#101820] border border-[rgba(214,228,243,0.05)] text-[#627181] text-xs rounded-lg opacity-50 cursor-not-allowed"
-                        title="External models are managed in Settings > External Model Directories"
-                      >
-                        External
-                      </button>
+                  <p className="font-mono text-[12px] tabular-nums text-[#d6dfe9] md:text-right">{formatBytes(model.size)}</p>
+                  <p className={`text-[12px] ${fit ? TONE_CLASS[fit.tone] : 'text-[#627181]'}`}>{fit ? fit.label : ''}</p>
+                  <div className="flex items-center justify-start gap-2 md:w-[176px] md:justify-end">
+                    {confirming ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => { setPendingDelete(null); void deleteModel(model.name); }}
+                          className="rounded-md px-2.5 py-1.5 text-[12px] font-medium text-[#e07070] transition-colors hover:bg-[rgba(224,112,112,0.12)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#e07070]"
+                          autoFocus
+                        >
+                          Delete file
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPendingDelete(null)}
+                          className="rounded-md px-2.5 py-1.5 text-[12px] text-[#8d9cac] transition-colors hover:bg-[rgba(214,228,243,0.07)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
+                        >
+                          Cancel
+                        </button>
+                      </>
                     ) : (
-                      <button
-                        onClick={() => deleteModel(model.name)}
-                        className="flex-1 px-3 py-2 bg-[#101820] hover:bg-[#1c2733] border border-[rgba(214,228,243,0.07)] text-[#d6dfe9] text-xs rounded-lg transition-colors"
-                      >
-                        Delete
-                      </button>
+                      <>
+                        {model.source !== 'external' && (
+                          <button
+                            type="button"
+                            onClick={() => setPendingDelete(model.name)}
+                            aria-label={`Delete ${model.name}`}
+                            className="rounded-md px-2.5 py-1.5 text-[12px] text-[#8d9cac] transition-colors hover:bg-[rgba(214,228,243,0.07)] hover:text-[#e07070] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
+                          >
+                            Delete
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleUseInChat(model.name)}
+                          className="rounded-md bg-[#f7a41d] px-3 py-1.5 text-[12px] font-medium text-[#1b1203] transition-colors hover:bg-[#e0920f] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ffc15e]"
+                        >
+                          Use in chat
+                        </button>
+                      </>
                     )}
-                    <button
-                      onClick={() => handleUseInChat(model.name)}
-                      className="px-4 py-2 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] text-xs font-medium rounded-lg transition-colors"
-                      title="Use in chat"
-                    >
-                      Use in chat
-                    </button>
                   </div>
-                </div>
+                </li>
               );
             })}
-          </div>
-        )}
-      </div>
+          </ul>
+        </section>
+      )}
     </div>
   );
 }

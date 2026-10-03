@@ -58,7 +58,7 @@ export function DatabasePanel({
 
   if (error) {
     return (
-      <div className="p-3 text-[12px] text-[#E07070]">
+      <div className="p-3 text-[12px] text-[#e07070]">
         DB read failed: {error}
         <button onClick={() => void refresh()} className="ml-2 underline">
           Retry
@@ -109,7 +109,7 @@ export function DatabasePanel({
           )}
           {messages.map((m) => (
             <div key={m.id} className="text-[11px]">
-              <span className="text-[#627181] uppercase">{m.role}</span>
+              <span className="text-[#627181] ">{m.role}</span>
               <p className="text-[#cfccc5] whitespace-pre-wrap break-words">
                 {m.content.length > 400 ? `${m.content.slice(0, 400)}…` : m.content}
               </p>

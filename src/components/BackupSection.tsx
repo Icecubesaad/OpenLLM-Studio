@@ -6,7 +6,16 @@ import {
   restoreDatabase,
   type DatabaseBackupInfo,
 } from '../lib/coding/tauri';
-import { SettingsGroup, SettingsRow, GroupHeader } from './settings/SettingsKit';
+import {
+  Button,
+  ConfirmDialog,
+  LoadingRows,
+  Notice,
+  Section,
+  SettingsGroup,
+  SettingsRow,
+  errorMessage,
+} from './settings/SettingsKit';
 
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -15,35 +24,28 @@ function formatSize(bytes: number): string {
 }
 
 function formatDate(iso: string): string {
-  try {
-    return new Date(iso).toLocaleString();
-  } catch {
-    return iso;
-  }
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
 }
 
 /**
- * Backup & restore (P2-2): one-click snapshots of the app database plus a
- * restore flow with a confirm guard. A pre-restore safety snapshot is always
- * taken by the backend before overwriting, and restores take effect after the
- * app restarts.
+ * One-click snapshots of the app database. Restoring always takes a safety
+ * snapshot first, and takes effect after Studio restarts.
  */
 export function BackupSection() {
   const [backups, setBackups] = useState<DatabaseBackupInfo[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [backingUp, setBackingUp] = useState(false);
-  const [restoringPath, setRestoringPath] = useState<string | null>(null);
-  const [confirmingPath, setConfirmingPath] = useState<string | null>(null);
-  const [confirmingDeletePath, setConfirmingDeletePath] = useState<string | null>(null);
-  const [notice, setNotice] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+  const [restoring, setRestoring] = useState(false);
+  const [confirm, setConfirm] = useState<{ kind: 'restore' | 'delete'; backup: DatabaseBackupInfo } | null>(null);
+  const [notice, setNotice] = useState<{ tone: 'ok' | 'danger'; text: string } | null>(null);
 
   const refresh = useCallback(async () => {
     setLoading(true);
-    setNotice(null);
     try {
       setBackups(await listDatabaseBackups());
     } catch (e) {
-      setNotice({ tone: 'err', text: `Could not list backups: ${e}` });
+      setNotice({ tone: 'danger', text: `Couldn’t list your backups: ${errorMessage(e)}` });
     } finally {
       setLoading(false);
     }
@@ -58,145 +60,97 @@ export function BackupSection() {
     setNotice(null);
     try {
       const created = await backupDatabase();
-      setNotice({ tone: 'ok', text: `Backup created — ${created.name}` });
+      setNotice({ tone: 'ok', text: `Backup created: ${created.name}` });
       await refresh();
     } catch (e) {
-      setNotice({ tone: 'err', text: `Backup failed: ${e}` });
+      setNotice({ tone: 'danger', text: `Backup failed: ${errorMessage(e)}. Check that you have free disk space.` });
     } finally {
       setBackingUp(false);
     }
   };
 
-  const handleRestore = async (path: string) => {
-    setRestoringPath(path);
+  const handleConfirm = async () => {
+    if (!confirm) return;
+    const { kind, backup } = confirm;
     setNotice(null);
-    try {
-      const message = await restoreDatabase(path);
-      setNotice({ tone: 'ok', text: message });
-      setConfirmingPath(null);
-      await refresh();
-    } catch (e) {
-      setNotice({ tone: 'err', text: `Restore failed: ${e}` });
-    } finally {
-      setRestoringPath(null);
-    }
-  };
-
-  const handleDelete = async (path: string) => {
-    setNotice(null);
-    try {
-      await deleteDatabaseBackup(path);
-      await refresh();
-    } catch (e) {
-      setNotice({ tone: 'err', text: `Delete failed: ${e}` });
+    if (kind === 'restore') {
+      setRestoring(true);
+      try {
+        setNotice({ tone: 'ok', text: await restoreDatabase(backup.path) });
+        await refresh();
+      } catch (e) {
+        setNotice({ tone: 'danger', text: `Restore failed: ${errorMessage(e)}` });
+      } finally {
+        setRestoring(false);
+        setConfirm(null);
+      }
+    } else {
+      setConfirm(null);
+      try {
+        await deleteDatabaseBackup(backup.path);
+        await refresh();
+      } catch (e) {
+        setNotice({ tone: 'danger', text: `Couldn’t delete the backup: ${errorMessage(e)}` });
+      }
     }
   };
 
   return (
-    <div>
-      <GroupHeader
-        title="Backup & restore"
-        hint="Snapshot your conversations, sessions and settings. A safety backup is taken automatically before every app-version migration."
-        action={
-          <button
-            onClick={() => void handleBackup()}
-            disabled={backingUp}
-            className="h-9 px-4 text-[11px] font-medium rounded-lg bg-[#3fb596] hover:bg-[#4A8460] text-white transition-colors disabled:opacity-50"
-          >
-            {backingUp ? 'Backing up…' : 'Back up now'}
-          </button>
-        }
-      />
-
+    <Section
+      id="backups"
+      title="Backups"
+      description="Snapshots of your conversations, sessions and settings. Studio also takes one automatically before each version update."
+      action={
+        <Button variant="primary" onClick={() => void handleBackup()} loading={backingUp}>
+          {backingUp ? 'Backing up…' : 'Back up now'}
+        </Button>
+      }
+    >
       {notice && (
-        <div
-          className={`mt-3 p-3 rounded-xl border text-xs ${
-            notice.tone === 'ok'
-              ? 'bg-[rgba(90,154,110,0.08)] border-[rgba(90,154,110,0.25)] text-[#8ecba4]'
-              : 'bg-[#1c2733] border-[rgba(214,228,243,0.08)] text-red-400'
-          }`}
-        >
-          {notice.text}
+        <div className="mb-3">
+          <Notice tone={notice.tone}>{notice.text}</Notice>
         </div>
       )}
 
-      <div className="mt-4">
-        {loading ? (
-          <p className="text-[11px] text-[#627181]">Loading backups…</p>
-        ) : backups.length === 0 ? (
-          <div className="p-4 rounded-lg border border-dashed border-[rgba(214,228,243,0.08)] text-center">
-            <p className="text-[12px] text-[#627181]">No backups yet.</p>
-            <p className="text-[11px] text-[#3e4a59] mt-0.5">
-              Backups live in <span className="font-mono">app-data/backups/</span>
-            </p>
-          </div>
-        ) : (
-          <SettingsGroup>
-            {backups.map((backup) => (
-              <SettingsRow
-                key={backup.path}
-                title={<span className="font-mono text-[12.5px] truncate">{backup.name}</span>}
-                description={`${formatSize(backup.sizeBytes)} · ${formatDate(backup.createdAt)}`}
-              >
-                {confirmingPath === backup.path ? (
-                  <div className="flex items-center gap-1.5 flex-shrink-0">
-                    <span className="text-[10px] text-[#8d9cac] mr-1">Restore this backup?</span>
-                    <button
-                      onClick={() => void handleRestore(backup.path)}
-                      disabled={restoringPath === backup.path}
-                      className="px-2.5 py-1 text-[10px] font-medium rounded-md bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] transition-colors disabled:opacity-50"
-                    >
-                      {restoringPath === backup.path ? 'Restoring…' : 'Confirm'}
-                    </button>
-                    <button
-                      onClick={() => setConfirmingPath(null)}
-                      className="px-2.5 py-1 text-[10px] font-medium rounded-md bg-[#2c3a4b] hover:bg-[#3e4a59] text-[#d6dfe9] transition-colors"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                ) : confirmingDeletePath === backup.path ? (
-                  <div className="flex items-center gap-1.5 flex-shrink-0">
-                    <span className="text-[10px] text-[#8d9cac] mr-1">Delete this backup?</span>
-                    <button
-                      onClick={() => {
-                        setConfirmingDeletePath(null);
-                        void handleDelete(backup.path);
-                      }}
-                      className="px-2.5 py-1 text-[10px] font-medium rounded-md bg-[rgba(190,80,80,0.85)] hover:bg-[#BE5050] text-white transition-colors"
-                    >
-                      Confirm
-                    </button>
-                    <button
-                      onClick={() => setConfirmingDeletePath(null)}
-                      className="px-2.5 py-1 text-[10px] font-medium rounded-md bg-[#2c3a4b] hover:bg-[#3e4a59] text-[#d6dfe9] transition-colors"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                ) : (
-                  <div className="flex items-center gap-1.5 flex-shrink-0">
-                    <button
-                      onClick={() => setConfirmingPath(backup.path)}
-                      className="px-2.5 py-1 text-[10px] font-medium rounded-md bg-[#2c3a4b] hover:bg-[#3e4a59] text-[#d6dfe9] transition-colors"
-                      title="Restore this backup"
-                    >
-                      Restore
-                    </button>
-                    <button
-                      onClick={() => setConfirmingDeletePath(backup.path)}
-                      className="px-2.5 py-1 text-[10px] font-medium rounded-md bg-[#2c3a4b] hover:bg-[rgba(190,80,80,0.2)] hover:text-red-400 text-[#8d9cac] transition-colors"
-                      title="Delete this backup"
-                    >
-                      Delete
-                    </button>
-                  </div>
-                )}
-              </SettingsRow>
-            ))}
-          </SettingsGroup>
-        )}
-      </div>
-    </div>
+      {loading ? (
+        <LoadingRows rows={2} label="Loading backups" />
+      ) : backups.length === 0 ? (
+        <SettingsGroup>
+          <SettingsRow title="No backups yet" description="Choose “Back up now” to save your first snapshot. Backups are stored in your app data folder." />
+        </SettingsGroup>
+      ) : (
+        <SettingsGroup>
+          {backups.map((backup) => (
+            <SettingsRow
+              key={backup.path}
+              title={<span className="break-all font-mono text-[12px]">{backup.name}</span>}
+              description={<span className="tabular-nums">{formatSize(backup.sizeBytes)} · {formatDate(backup.createdAt)}</span>}
+            >
+              <Button size="sm" onClick={() => setConfirm({ kind: 'restore', backup })} aria-label={`Restore ${backup.name}`}>
+                Restore
+              </Button>
+              <Button variant="ghost" size="sm" onClick={() => setConfirm({ kind: 'delete', backup })} aria-label={`Delete ${backup.name}`}>
+                Delete
+              </Button>
+            </SettingsRow>
+          ))}
+        </SettingsGroup>
+      )}
+
+      <ConfirmDialog
+        open={confirm !== null}
+        tone={confirm?.kind === 'restore' ? 'primary' : 'danger'}
+        title={confirm?.kind === 'restore' ? 'Restore this backup?' : 'Delete this backup?'}
+        description={
+          confirm?.kind === 'restore'
+            ? 'Studio saves a safety backup of your current data first, then restores this one. Restart Studio afterwards to finish.'
+            : `${confirm?.backup.name ?? 'This backup'} is removed from disk and can’t be recovered.`
+        }
+        confirmLabel={confirm?.kind === 'restore' ? 'Restore backup' : 'Delete backup'}
+        busy={restoring}
+        onConfirm={() => void handleConfirm()}
+        onCancel={() => !restoring && setConfirm(null)}
+      />
+    </Section>
   );
 }

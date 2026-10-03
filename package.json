@@ -2,9 +2,9 @@
   "name": "openllm-studio",
   "private": true,
   "version": "0.1.7",
-  "description": "A beautiful desktop application for managing and interacting with local AI models. Features an autonomous coding agent, model management, and integrated development environment.",
+  "description": "Run open-source models on your own hardware with a model library, chat and an autonomous coding agent.",
   "author": "OpenLLM Studio Team",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",
     "url": "https://github.com/openllm-studio/openllm-studio"
@@ -26,6 +26,9 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
+    "site:dev": "vite --config site/vite.config.ts",
+    "site:build": "vite build --config site/vite.config.ts",
+    "site:preview": "vite preview --config site/vite.config.ts",
     "tauri": "tauri",
     "build:tauri": "npm run build && tauri build",
     "test": "vitest",

@@ -1,76 +1,81 @@
-import { useState, useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { getModelsRootPath, setModelsRootPath } from '../lib/tauri';
 import { openFolderDialog } from '../lib/coding/tauri';
-import { SettingsGroup, SettingsRow, GroupHeader } from './settings/SettingsKit';
+import { Button, Notice, SaveStatus, Section, SettingsGroup, SettingsRow, errorMessage, useSaveState } from './settings/SettingsKit';
 
 interface ModelStorageSectionProps {
   dbPath: string;
 }
 
 export function ModelStorageSection({ dbPath }: ModelStorageSectionProps) {
-  const [currentPath, setCurrentPath] = useState<string>('');
+  const [currentPath, setCurrentPath] = useState('');
   const [isLoading, setIsLoading] = useState(true);
-  const [isSaving, setIsSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const save = useSaveState();
 
-  const loadPath = async () => {
+  const loadPath = useCallback(async () => {
+    setIsLoading(true);
+    setLoadError(null);
     try {
-      const path = await getModelsRootPath(dbPath);
-      setCurrentPath(path);
-    } catch {
-      setError('Failed to load model storage path');
+      setCurrentPath(await getModelsRootPath(dbPath));
+    } catch (e) {
+      setLoadError(errorMessage(e));
     } finally {
       setIsLoading(false);
     }
-  };
-
-  useEffect(() => {
-    loadPath();
   }, [dbPath]);
 
-  const handleChangeLocation = async () => {
-    try {
-      setError(null);
-      const selected = await openFolderDialog();
-      if (!selected) return;
+  useEffect(() => {
+    void loadPath();
+  }, [loadPath]);
 
-      setIsSaving(true);
-      await setModelsRootPath(dbPath, selected);
-      setCurrentPath(selected);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to set storage location');
-    } finally {
-      setIsSaving(false);
+  const handleChangeLocation = async () => {
+    let selected: string | null | undefined;
+    try {
+      selected = await openFolderDialog();
+    } catch (e) {
+      setLoadError(`Couldn’t open the folder picker: ${errorMessage(e)}`);
+      return;
     }
+    if (!selected) return;
+    const result = await save.run(() => setModelsRootPath(dbPath, selected as string));
+    if (result.ok) setCurrentPath(selected);
   };
 
   return (
-    <div>
-      <GroupHeader title="Model Storage" />
-
-      {error && (
-        <div className="mb-4 p-3 bg-[rgba(214,228,243,0.03)] border border-[rgba(214,228,243,0.1)] rounded-lg">
-          <p className="text-xs text-[#8d9cac]">{error}</p>
+    <Section
+      id="model-storage"
+      title="Download location"
+      description="Where new models are saved. Models you already have stay where they are — Studio doesn’t move them, and they keep working."
+    >
+      {loadError && (
+        <div className="mb-3">
+          <Notice
+            tone="danger"
+            title="Couldn’t read the download location"
+            action={
+              <Button size="sm" onClick={() => void loadPath()}>
+                Try again
+              </Button>
+            }
+          >
+            {loadError}
+          </Notice>
         </div>
       )}
-
       <SettingsGroup>
-        <SettingsRow
-          title="Download location"
-          description="Previously installed models remain in their current directory and can still be used. Directories are not moved."
-        >
-          <span className="text-[12px] font-mono text-[#8d9cac] max-w-[300px] truncate" title={currentPath}>
+        <SettingsRow title="Models folder" description="Pick a drive with plenty of free space — models are several gigabytes each.">
+          <span className="max-w-[320px] truncate font-mono text-[12px] text-[#d6dfe9]" title={currentPath}>
             {isLoading ? 'Loading…' : currentPath || 'Not set'}
           </span>
-          <button
-            onClick={handleChangeLocation}
-            disabled={isSaving || isLoading}
-            className="h-9 px-4 bg-[#1c2733] hover:bg-[#263242] border border-[rgba(214,228,243,0.07)] text-[#d6dfe9] rounded-lg text-xs font-medium transition-colors disabled:opacity-50 whitespace-nowrap"
-          >
-            {isSaving ? 'Saving…' : 'Change'}
-          </button>
+          <Button onClick={() => void handleChangeLocation()} disabled={isLoading} loading={save.saving}>
+            {save.saving ? 'Saving…' : 'Choose folder'}
+          </Button>
         </SettingsRow>
       </SettingsGroup>
-    </div>
+      <div className="mt-2">
+        <SaveStatus state={save.state} error={save.error} savedText="Download location saved" fix="Check the folder exists and Studio can write to it." />
+      </div>
+    </Section>
   );
 }

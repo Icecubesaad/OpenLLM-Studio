@@ -131,7 +131,7 @@ export function NewSkillDialog({
       }}
     >
       <div
-        className="w-[480px] max-w-[92vw] flex flex-col rounded-xl border border-[rgba(214,228,243,0.08)] bg-[#090e14] shadow-2xl overflow-hidden"
+        className="w-[480px] max-w-[92vw] flex flex-col rounded-xl border border-[rgba(214,228,243,0.08)] bg-[#101820] shadow-2xl overflow-hidden"
         role="dialog"
         aria-modal="true"
         aria-labelledby="new-skill-title"
@@ -154,7 +154,7 @@ export function NewSkillDialog({
               reset();
               onClose();
             }}
-            className="click-scale p-1.5 rounded text-[#8d9cac] hover:text-white hover:bg-[#243040] transition-colors"
+            className="click-scale p-1.5 rounded text-[#8d9cac] hover:text-white hover:bg-[#1c2733] transition-colors"
             title="Close"
             aria-label="Close"
           >
@@ -242,7 +242,7 @@ export function NewSkillDialog({
             </div>
           )}
           {success && (
-            <div className="px-3 py-2 rounded-md bg-[#1f3a2a] border border-[#307a4a] text-[11px] text-[#b4ffcd] break-words">
+            <div className="px-3 py-2 rounded-md bg-[rgba(95,211,179,0.10)] border border-[rgba(95,211,179,0.3)] text-[11px] text-[#a8e0cf] break-words">
               {success}
             </div>
           )}

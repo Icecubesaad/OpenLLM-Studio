@@ -32,6 +32,15 @@ export function PersonasDialog({ open, personas, onSave, onClose }: PersonasDial
     }
   }, [open]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const startCreate = () => {
@@ -128,7 +137,7 @@ export function PersonasDialog({ open, personas, onSave, onClose }: PersonasDial
                   <button
                     type="button"
                     onClick={() => remove(persona.id)}
-                    className="px-2 py-1 text-[11px] text-[#E07070] hover:text-white rounded-lg hover:bg-[rgba(224,112,112,0.15)] transition-colors"
+                    className="px-2 py-1 text-[11px] text-[#e07070] hover:text-white rounded-lg hover:bg-[rgba(224,112,112,0.15)] transition-colors"
                     aria-label={`Delete persona ${persona.name}`}
                   >
                     Delete

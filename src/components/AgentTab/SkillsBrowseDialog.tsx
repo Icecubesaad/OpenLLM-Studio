@@ -70,6 +70,18 @@ export function SkillsBrowseDialog({
     }
   }, [open, load, refreshKey]);
 
+  // Escape closes the browser, unless the New skill dialog is stacked above it
+  // (that one handles its own Escape).
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || document.getElementById('new-skill-title')) return;
+      onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
   if (typeof document === 'undefined') return null;
 
@@ -170,7 +182,7 @@ export function SkillsBrowseDialog({
 
   return createPortal(
     <div className="fixed inset-0 z-[180] flex items-center justify-center bg-black/50 p-4">
-      <div className="w-[560px] max-w-[92vw] max-h-[80vh] flex flex-col rounded-xl border border-[rgba(214,228,243,0.08)] bg-[#090e14] shadow-2xl overflow-hidden">
+      <div role="dialog" aria-modal="true" aria-label="Browse skills" className="w-[560px] max-w-[92vw] max-h-[80vh] flex flex-col rounded-xl border border-[rgba(214,228,243,0.08)] bg-[#101820] shadow-2xl overflow-hidden">
         {/* Header */}
         <div className="flex flex-col gap-2 px-4 py-3 border-b border-[rgba(214,228,243,0.06)] flex-shrink-0">
           <div className="flex items-center justify-between gap-2">
@@ -184,7 +196,7 @@ export function SkillsBrowseDialog({
             <button
               type="button"
               onClick={onClose}
-              className="click-scale p-1.5 rounded text-[#8d9cac] hover:text-white hover:bg-[#243040] transition-colors flex-shrink-0"
+              className="click-scale p-1.5 rounded text-[#8d9cac] hover:text-white hover:bg-[#1c2733] transition-colors flex-shrink-0"
               title="Close"
               aria-label="Close"
             >
@@ -205,7 +217,7 @@ export function SkillsBrowseDialog({
                 className="click-scale px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-[#f7a41d]/15 text-[#f7a41d] hover:bg-[#f7a41d]/25 border border-[#f7a41d]/20 transition-colors"
                 title="Create a new project skill (.openllm/skills)"
               >
-                + New skill
+                New skill
               </button>
             )}
             <button
@@ -250,7 +262,7 @@ export function SkillsBrowseDialog({
                   if (e.key === 'Enter') void handleGhList();
                 }}
                 placeholder="owner/repo (e.g. juliusbrussee/caveman)"
-                className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[#0b1118] border border-[rgba(214,228,243,0.10)] text-[12px] text-[#d6dfe9] placeholder-[#3e4a59] outline-none focus:border-[#f7a41d]/50"
+                className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[#0b1118] border border-[rgba(214,228,243,0.10)] text-[12px] text-[#d6dfe9] placeholder-[#627181] outline-none focus:border-[#f7a41d]/50"
                 aria-label="GitHub repo"
               />
               <button
@@ -285,7 +297,7 @@ export function SkillsBrowseDialog({
                 ))}
               </ul>
             )}
-            <p className="mt-2 text-[10px] text-[#3e4a59]">
+            <p className="mt-2 text-[10px] text-[#627181]">
               Installs into <span className="font-mono">.agents/skills/&lt;name&gt;/</span> and records the source in{' '}
               <span className="font-mono">skills-lock.json</span>.
             </p>
@@ -295,7 +307,7 @@ export function SkillsBrowseDialog({
         {/* Body */}
         <div className="flex-1 min-h-0 overflow-y-auto p-2">
           {loading && (
-            <div className="flex items-center justify-center h-32 text-[12px] text-[#3e4a59]">
+            <div className="flex items-center justify-center h-32 text-[12px] text-[#627181]">
               <svg className="w-4 h-4 animate-spin mr-2" fill="none" viewBox="0 0 24 24">
                 <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
                 <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
@@ -312,10 +324,10 @@ export function SkillsBrowseDialog({
 
           {!loading && !error && skills.length === 0 && (
             <div className="flex flex-col items-center justify-center h-40 px-6 text-center">
-              <FilesIcon className="w-8 h-8 text-[#3e4a59] mb-3" />
+              <FilesIcon className="w-8 h-8 text-[#627181] mb-3" />
               <p className="text-[13px] text-[#627181] mb-1">No global skills found</p>
-              <p className="text-[11px] text-[#3e4a59] max-w-[300px] leading-relaxed">
-                Use <span className="text-[#f7a41d] font-medium">+ New skill</span> to author a global skill the agent
+              <p className="text-[11px] text-[#627181] max-w-[300px] leading-relaxed">
+                Use <span className="text-[#f7a41d] font-medium">New skill</span> to author a global skill the agent
                 can use in every project, or Import folder / Migrate legacy.
               </p>
             </div>
@@ -343,16 +355,16 @@ export function SkillsBrowseDialog({
                           {skill.name}
                         </span>
                         {highlighted && (
-                          <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-[rgba(122,192,144,0.15)] text-[#5fd3b3] uppercase font-medium">
+                          <span className="text-[11px] px-1.5 py-0.5 rounded-full bg-[rgba(122,192,144,0.15)] text-[#5fd3b3] font-medium">
                             just created
                           </span>
                         )}
                         {skill.category ? (
-                          <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-[rgba(122,192,144,0.10)] text-[#5fd3b3] uppercase font-medium">
+                          <span className="text-[11px] px-1.5 py-0.5 rounded-full bg-[rgba(122,192,144,0.10)] text-[#5fd3b3] font-medium">
                             {skill.category}
                           </span>
                         ) : (
-                          <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-[rgba(247,164,29,0.10)] text-[#f7a41d] uppercase font-medium">
+                          <span className="text-[11px] px-1.5 py-0.5 rounded-full bg-[rgba(247,164,29,0.10)] text-[#f7a41d] font-medium">
                             global
                           </span>
                         )}
@@ -398,7 +410,7 @@ export function SkillsBrowseDialog({
 
         {/* Footer */}
         <div className="px-4 py-2 border-t border-[rgba(214,228,243,0.06)] flex items-center justify-between flex-shrink-0">
-          <span className="text-[10px] text-[#3e4a59]">
+          <span className="text-[10px] text-[#627181]">
             Copies <span className="font-mono">SKILL.md</span> + docs into your project
           </span>
           <button
@@ -415,7 +427,7 @@ export function SkillsBrowseDialog({
             className={`absolute bottom-4 left-1/2 -translate-x-1/2 px-4 py-2 rounded-md shadow-2xl border text-[12px] font-mono z-50 ${
               toast.kind === 'error'
                 ? 'bg-[#3a1f1f] border-[#7a3030] text-[#ffb4b4]'
-                : 'bg-[#1f3a2a] border-[#307a4a] text-[#b4ffcd]'
+                : 'bg-[rgba(95,211,179,0.10)] border-[rgba(95,211,179,0.3)] text-[#a8e0cf]'
             }`}
             role="status"
           >

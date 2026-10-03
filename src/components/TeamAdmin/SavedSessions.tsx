@@ -1,71 +1,118 @@
-import { useState, useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { listSavedSessions, restoreAgentSession, deleteSavedSession } from '../../lib/tauri';
 import type { SavedAgentSession } from '../../lib/types';
+import { Button, ConfirmDialog, LoadingRows, Notice, PageHeader, Section, SettingsGroup, SettingsRow, StatusPill, errorMessage } from '../settings/SettingsKit';
+import { dateTime } from './teamKit';
 
 export function SavedSessions({ workspaceRoot }: { workspaceRoot: string }) {
   const [sessions, setSessions] = useState<SavedAgentSession[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [restoringId, setRestoringId] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<SavedAgentSession | null>(null);
 
   const load = async () => {
     if (!workspaceRoot) return;
     setLoading(true);
     setError(null);
     try {
-      const data = await listSavedSessions(workspaceRoot);
-      setSessions(data || []);
+      setSessions((await listSavedSessions(workspaceRoot)) || []);
     } catch (e) {
-      setError(String(e));
+      setError(errorMessage(e));
     } finally {
       setLoading(false);
     }
   };
 
-  useEffect(() => { load(); }, [workspaceRoot]);
+  useEffect(() => {
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workspaceRoot]);
 
   const handleRestore = async (id: string) => {
+    setRestoringId(id);
+    setError(null);
+    setMessage(null);
     try {
       await restoreAgentSession(id);
-      alert('Session restored. Reload the chat to continue.');
+      setMessage('Session restored. Open the agent tab to continue where it left off.');
     } catch (e) {
-      setError(String(e));
+      setError(`Couldn’t restore the session: ${errorMessage(e)}`);
+    } finally {
+      setRestoringId(null);
     }
   };
 
-  const handleDelete = async (id: string) => {
-    if (!confirm('Delete this saved checkpoint?')) return;
+  const handleDelete = async () => {
+    if (!pendingDelete) return;
+    const id = pendingDelete.id;
+    setPendingDelete(null);
     try {
       await deleteSavedSession(id);
-      load();
+      await load();
     } catch (e) {
-      setError(String(e));
+      setError(`Couldn’t delete the checkpoint: ${errorMessage(e)}`);
     }
   };
 
   return (
-    <div className="bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)] p-6 space-y-4">
-      <div>
-        <h3 className="text-base font-medium text-[#eef3f8]">Saved Checkpoints</h3>
-        <p className="text-xs text-[#627181] mt-1">Restore previous agent sessions, including workspace state.</p>
-      </div>
-      {error && <div className="bg-red-900/10 border border-red-800/30 rounded-xl p-3"><p className="text-xs text-red-400">{error}</p></div>}
-      {loading && <p className="text-xs text-[#627181]">Loading...</p>}
-      {!loading && sessions.length === 0 && <p className="text-xs text-[#627181]">No saved checkpoints for this workspace.</p>}
-      <div className="space-y-2">
-        {sessions.map((s) => (
-          <div key={s.id} className="flex items-center justify-between bg-[#1c2733] rounded-lg p-3">
-            <div>
-              <p className="text-sm text-[#d6dfe9]">{s.title}</p>
-              <p className="text-[11px] text-[#627181]">{s.model_name} · {s.messages.length} messages · {new Date(s.updated_at * 1000).toLocaleString()}</p>
-              {s.checkpoint_ref && <p className="text-[10px] text-emerald-400 mt-0.5">Git checkpoint {s.checkpoint_ref.slice(0, 8)}</p>}
-            </div>
-            <div className="flex gap-2">
-              <button onClick={() => handleRestore(s.id)} className="px-3 py-1.5 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-xs font-medium transition-colors">Restore</button>
-              <button onClick={() => handleDelete(s.id)} className="px-3 py-1.5 bg-red-900/20 hover:bg-red-900/30 text-red-400 border border-red-800/30 rounded-lg text-xs font-medium transition-colors">Delete</button>
-            </div>
-          </div>
-        ))}
-      </div>
+    <div>
+      <PageHeader title="Saved checkpoints" description="Restore an earlier agent session, including the state of your workspace when you saved it." />
+      {!workspaceRoot && (
+        <Notice tone="info" title="No project is open">
+          Open a project in the agent tab to see its saved checkpoints.
+        </Notice>
+      )}
+      {error && (
+        <div className="mb-4">
+          <Notice tone="danger">{error}</Notice>
+        </div>
+      )}
+      {message && (
+        <div className="mb-4">
+          <Notice tone="ok">{message}</Notice>
+        </div>
+      )}
+      {workspaceRoot && loading && sessions.length === 0 && <LoadingRows rows={3} label="Loading checkpoints" />}
+      {workspaceRoot && !loading && sessions.length === 0 && !error && (
+        <p className="border-y border-[rgba(214,228,243,0.07)] py-6 text-[13px] text-[#8d9cac]">
+          No saved checkpoints for this workspace. Save one from the agent tab and it will show up here.
+        </p>
+      )}
+      {sessions.length > 0 && (
+        <Section id="checkpoints" title={`${sessions.length} ${sessions.length === 1 ? 'checkpoint' : 'checkpoints'}`}>
+          <SettingsGroup>
+            {sessions.map((s) => (
+              <SettingsRow
+                key={s.id}
+                title={s.title}
+                description={
+                  <span className="tabular-nums">
+                    {s.model_name} · {s.messages.length} messages · {dateTime(s.updated_at)}
+                  </span>
+                }
+                badge={s.checkpoint_ref ? <StatusPill tone="ok">Git checkpoint {s.checkpoint_ref.slice(0, 8)}</StatusPill> : undefined}
+              >
+                <Button size="sm" variant="primary" onClick={() => void handleRestore(s.id)} loading={restoringId === s.id} aria-label={`Restore ${s.title}`}>
+                  Restore
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => setPendingDelete(s)} aria-label={`Delete ${s.title}`}>
+                  Delete
+                </Button>
+              </SettingsRow>
+            ))}
+          </SettingsGroup>
+        </Section>
+      )}
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        title="Delete this checkpoint?"
+        description={`“${pendingDelete?.title ?? ''}” is removed and can’t be restored.`}
+        confirmLabel="Delete checkpoint"
+        onConfirm={() => void handleDelete()}
+        onCancel={() => setPendingDelete(null)}
+      />
     </div>
   );
 }

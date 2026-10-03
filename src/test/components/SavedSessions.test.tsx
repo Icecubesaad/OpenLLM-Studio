@@ -58,7 +58,6 @@ describe('SavedSessions', () => {
   });
 
   it('restores a session when restore is clicked', async () => {
-    window.alert = vi.fn();
     mockedInvoke.mockResolvedValueOnce([
       {
         id: 'saved-1',
@@ -88,7 +87,7 @@ describe('SavedSessions', () => {
       expect(mockedInvoke).toHaveBeenLastCalledWith('restore_agent_session', { savedSessionId: 'saved-1' });
     });
 
-    expect(window.alert).toHaveBeenCalledWith('Session restored. Reload the chat to continue.');
+    expect(await screen.findByText(/Session restored/i)).toBeInTheDocument();
   });
 
   it('deletes a session when delete is confirmed', async () => {
@@ -108,7 +107,6 @@ describe('SavedSessions', () => {
     ]);
     mockedInvoke.mockResolvedValueOnce(undefined);
     mockedInvoke.mockResolvedValueOnce([]);
-    window.confirm = vi.fn().mockReturnValue(true);
 
     render(<SavedSessions workspaceRoot="/workspace" />);
 
@@ -116,8 +114,9 @@ describe('SavedSessions', () => {
       expect(screen.getByText('Checkpoint Alpha')).toBeInTheDocument();
     });
 
-    const deleteButton = screen.getByRole('button', { name: /Delete/i });
-    fireEvent.click(deleteButton);
+    fireEvent.click(screen.getByRole('button', { name: /^Delete Checkpoint Alpha$/i }));
+    // Deleting asks for confirmation in an in-app dialog.
+    fireEvent.click(await screen.findByRole('button', { name: /^Delete checkpoint$/i }));
 
     await waitFor(() => {
       expect(mockedInvoke).toHaveBeenLastCalledWith('delete_saved_session', { id: 'saved-1' });

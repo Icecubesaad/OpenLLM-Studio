@@ -1,6 +1,20 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../../store/appStore';
+import { downloadFile } from '../../lib/downloadFile';
+import {
+  Button,
+  Field,
+  Notice,
+  PageHeader,
+  Select,
+  StatusPill,
+  TableShell,
+  TextInput,
+  errorMessage,
+  tdClass,
+  thClass,
+} from '../settings/SettingsKit';
 
 export type AuditSeverity = 'info' | 'warning' | 'critical';
 
@@ -37,34 +51,23 @@ const LABELS: Record<string, string> = {
   model_loaded: 'Model Loaded',
 };
 
-const TYPE_COLORS: Record<string, string> = {
-  agent_session_created: 'bg-blue-900/20 text-blue-400 border-blue-800/30',
-  agent_message_sent: 'bg-emerald-900/20 text-emerald-400 border-emerald-800/30',
-  tool_call_executed: 'bg-purple-900/20 text-purple-400 border-purple-800/30',
-  file_accessed: 'bg-amber-900/20 text-amber-400 border-amber-800/30',
-};
-
-const SEVERITY_COLORS: Record<AuditSeverity, string> = {
-  info: 'bg-blue-900/20 text-blue-400 border-blue-800/30',
-  warning: 'bg-amber-900/20 text-amber-400 border-amber-800/30',
-  critical: 'bg-red-900/20 text-red-400 border-red-800/30',
+const SEVERITY_TONE: Record<AuditSeverity, 'neutral' | 'warn' | 'danger'> = {
+  info: 'neutral',
+  warning: 'warn',
+  critical: 'danger',
 };
 
 function formatDetails(details: string): string {
   try {
-    const parsed = JSON.parse(details);
-    return JSON.stringify(parsed, null, 2);
+    return JSON.stringify(JSON.parse(details), null, 2);
   } catch {
     return details;
   }
 }
 
 function formatTimestamp(timestamp: string): string {
-  try {
-    return new Date(timestamp).toLocaleString();
-  } catch {
-    return timestamp;
-  }
+  const d = new Date(timestamp);
+  return Number.isNaN(d.getTime()) ? timestamp : d.toLocaleString();
 }
 
 async function verifyIntegrity(event: AuditEvent): Promise<boolean | null> {
@@ -105,8 +108,15 @@ async function verifyIntegrity(event: AuditEvent): Promise<boolean | null> {
   return computed === event.integrity_hash;
 }
 
+function stamp(): string {
+  const now = new Date();
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}`;
+}
+
 export function TeamAuditLog() {
   const licenseTier = useAppStore((s) => s.licenseTier);
+  const setUpgradeBanner = useAppStore((s) => s.setUpgradeBanner);
   const isTeamOrAbove = licenseTier === 'team' || licenseTier === 'enterprise';
 
   const [events, setEvents] = useState<AuditEvent[]>([]);
@@ -119,20 +129,13 @@ export function TeamAuditLog() {
     session_id: string;
     from_timestamp: string;
     to_timestamp: string;
-  }>({
-    event_type: '',
-    severity: '',
-    user_id: '',
-    session_id: '',
-    from_timestamp: '',
-    to_timestamp: '',
-  });
-  const [pagination, setPagination] = useState<{ limit: number; offset: number }>({
-    limit: 25,
-    offset: 0,
-  });
+  }>({ event_type: '', severity: '', user_id: '', session_id: '', from_timestamp: '', to_timestamp: '' });
+  const [pagination, setPagination] = useState<{ limit: number; offset: number }>({ limit: 25, offset: 0 });
   const [verification, setVerification] = useState<Record<number, boolean | null>>({});
   const [exportLoading, setExportLoading] = useState<'json' | 'csv' | null>(null);
+  const [exported, setExported] = useState<string | null>(null);
+  // Keep every type seen so far, so choosing one doesn't remove the others from the list.
+  const knownTypes = useRef<Set<string>>(new Set(Object.keys(LABELS)));
 
   const buildFilter = useCallback((): AuditFilter => {
     return {
@@ -151,13 +154,12 @@ export function TeamAuditLog() {
     setLoading(true);
     setError(null);
     try {
-      const data = await invoke<AuditEvent[]>('query_audit_events', {
-        filter: buildFilter(),
-      });
+      const data = await invoke<AuditEvent[]>('query_audit_events', { filter: buildFilter() });
+      (data ?? []).forEach((e) => knownTypes.current.add(e.event_type));
       setEvents(data ?? []);
     } catch (err) {
       setEvents([]);
-      setError(err instanceof Error ? err.message : 'Failed to load audit events');
+      setError(errorMessage(err));
     } finally {
       setLoading(false);
     }
@@ -165,16 +167,13 @@ export function TeamAuditLog() {
 
   useEffect(() => {
     if (!isTeamOrAbove) return;
-    fetchEvents();
+    void fetchEvents();
   }, [fetchEvents, isTeamOrAbove]);
 
-  const handleFilterChange = useCallback(
-    (key: keyof typeof filters, value: string) => {
-      setFilters((prev) => ({ ...prev, [key]: value } as typeof prev));
-      setPagination((prev) => ({ ...prev, offset: 0 }));
-    },
-    []
-  );
+  const handleFilterChange = useCallback((key: keyof typeof filters, value: string) => {
+    setFilters((prev) => ({ ...prev, [key]: value }) as typeof prev);
+    setPagination((prev) => ({ ...prev, offset: 0 }));
+  }, []);
 
   const handleVerify = useCallback(async (event: AuditEvent) => {
     const result = await verifyIntegrity(event);
@@ -185,417 +184,201 @@ export function TeamAuditLog() {
     async (format: 'json' | 'csv') => {
       setExportLoading(format);
       setError(null);
+      setExported(null);
       try {
-        const exportFilter: AuditFilter = {
-          ...buildFilter(),
-          limit: null,
-          offset: null,
-        };
-        const payload = await invoke<string>('export_audit_events', {
-          filter: exportFilter,
-          format,
-        });
-        const blob = new Blob([payload], {
-          type: format === 'json' ? 'application/json' : 'text/csv',
-        });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        const now = new Date();
-        const ts = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}-${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`;
-        a.href = url;
-        a.download = `audit-export-${ts}.${format}`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
+        const exportFilter: AuditFilter = { ...buildFilter(), limit: null, offset: null };
+        const payload = await invoke<string>('export_audit_events', { filter: exportFilter, format });
+        const name = `audit-export-${stamp()}.${format}`;
+        downloadFile(name, payload, format === 'json' ? 'application/json' : 'text/csv');
+        setExported(`Saved ${name} to your downloads. It includes every event that matches the filters, not just this page.`);
       } catch (err) {
-        setError(err instanceof Error ? err.message : `Failed to export ${format.toUpperCase()}`);
+        setError(`Couldn’t export ${format.toUpperCase()}: ${errorMessage(err)}`);
       } finally {
         setExportLoading(null);
       }
     },
-    [buildFilter]
+    [buildFilter],
   );
 
-  const eventTypes = useMemo(
-    () => [...new Set(events.map((e) => e.event_type))],
-    [events]
-  );
+  const eventTypes = useMemo(() => [...knownTypes.current].sort(), [events]); // eslint-disable-line react-hooks/exhaustive-deps
+  const filtered = Object.values(filters).some(Boolean);
 
   if (!isTeamOrAbove) {
     return (
-      <div className="flex flex-col items-center justify-center py-16 text-center">
-        <div className="w-16 h-16 mb-4 rounded-2xl bg-[#1c2733] border border-[rgba(214,228,243,0.07)] flex items-center justify-center">
-          <svg
-            className="w-8 h-8 text-[#627181]"
-            fill="none"
-            stroke="currentColor"
-            viewBox="0 0 24 24"
-            strokeWidth={1.6}
-          >
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"
-            />
-          </svg>
-        </div>
-        <h2 className="font-display text-xl tracking-display text-[#d6dfe9] mb-2">
-          Audit Log
-        </h2>
-        <p className="text-sm text-[#627181] max-w-md mb-6">
-          Audit logging is available on{' '}
-          <span className="text-[#f7a41d] font-medium">Team</span> and{' '}
-          <span className="text-[#f7a41d] font-medium">Enterprise</span> plans.
-          Upgrade to track immutable records of every agent action across your team.
+      <div className="max-w-[480px] text-left">
+        <h1 className="font-display text-[28px] leading-[1.1] tracking-display text-[#eef3f8]">Audit log</h1>
+        <p className="mt-3 text-[13px] leading-relaxed text-[#8d9cac]">
+          A tamper-evident record of every agent action across your team, included with the Team and Enterprise plans.
         </p>
-        <button className="px-4 py-2.5 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-xs font-medium transition-colors">
-          Upgrade to Team
-        </button>
+        <div className="mt-5">
+          <Button variant="primary" onClick={() => setUpgradeBanner('team_dashboard')}>
+            Upgrade to Team
+          </Button>
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h2 className="font-display text-2xl tracking-display text-[#d6dfe9]">Audit Log</h2>
-        <p className="text-sm text-[#8d9cac] mt-1">
-          Immutable record of all agent actions across the team.
-        </p>
-      </div>
+    <div>
+      <PageHeader
+        title="Audit log"
+        description="Every agent action on this team, with an integrity hash on each event so edits can be detected."
+        action={
+          <>
+            <Button onClick={() => void handleExport('json')} loading={exportLoading === 'json'} disabled={exportLoading !== null}>
+              {exportLoading === 'json' ? 'Exporting…' : 'Export JSON'}
+            </Button>
+            <Button onClick={() => void handleExport('csv')} loading={exportLoading === 'csv'} disabled={exportLoading !== null}>
+              {exportLoading === 'csv' ? 'Exporting…' : 'Export CSV'}
+            </Button>
+          </>
+        }
+      />
 
-      <div className="flex flex-wrap gap-3 p-4 bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)]">
-        <div className="flex-1 min-w-[12rem]">
-          <label className="block text-[10px] uppercase tracking-wider text-[#627181] mb-1.5">
-            Event Type
-          </label>
-          <select
-            value={filters.event_type}
-            onChange={(e) => handleFilterChange('event_type', e.target.value)}
-            className="w-full px-3 py-2 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-lg text-sm text-[#d6dfe9] focus:outline-none focus:border-[#f7a41d] transition-colors appearance-none cursor-pointer"
-          >
-            <option value="">All Types</option>
+      <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <Field label="Event type" htmlFor="audit-type">
+          <Select id="audit-type" value={filters.event_type} onChange={(e) => handleFilterChange('event_type', e.target.value)} className="w-full">
+            <option value="">All events</option>
             {eventTypes.map((t) => (
               <option key={t} value={t}>
-                {LABELS[t] ?? t}
+                {LABELS[t] ?? t.replace(/_/g, ' ')}
               </option>
             ))}
-          </select>
-        </div>
-
-        <div className="flex-1 min-w-[12rem]">
-          <label className="block text-[10px] uppercase tracking-wider text-[#627181] mb-1.5">
-            Severity
-          </label>
-          <select
-            value={filters.severity}
-            onChange={(e) => handleFilterChange('severity', e.target.value)}
-            className="w-full px-3 py-2 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-lg text-sm text-[#d6dfe9] focus:outline-none focus:border-[#f7a41d] transition-colors appearance-none cursor-pointer"
-          >
-            <option value="">All Severities</option>
-            <option value="info">Info</option>
+          </Select>
+        </Field>
+        <Field label="Severity" htmlFor="audit-severity">
+          <Select id="audit-severity" value={filters.severity} onChange={(e) => handleFilterChange('severity', e.target.value)} className="w-full">
+            <option value="">Any severity</option>
+            <option value="info">Routine</option>
             <option value="warning">Warning</option>
             <option value="critical">Critical</option>
-          </select>
-        </div>
-
-        <div className="flex-1 min-w-[12rem]">
-          <label className="block text-[10px] uppercase tracking-wider text-[#627181] mb-1.5">
-            User ID
-          </label>
-          <input
-            type="text"
-            value={filters.user_id}
-            onChange={(e) => handleFilterChange('user_id', e.target.value)}
-            placeholder="Filter by user..."
-            className="w-full px-3 py-2 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-lg text-sm text-[#d6dfe9] placeholder-[#627181] focus:outline-none focus:border-[#f7a41d] transition-colors"
-          />
-        </div>
-
-        <div className="flex-1 min-w-[12rem]">
-          <label className="block text-[10px] uppercase tracking-wider text-[#627181] mb-1.5">
-            Session ID
-          </label>
-          <input
-            type="text"
-            value={filters.session_id}
-            onChange={(e) => handleFilterChange('session_id', e.target.value)}
-            placeholder="Filter by session..."
-            className="w-full px-3 py-2 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-lg text-sm text-[#d6dfe9] placeholder-[#627181] focus:outline-none focus:border-[#f7a41d] transition-colors"
-          />
-        </div>
-
-        <div className="flex-1 min-w-[12rem]">
-          <label className="block text-[10px] uppercase tracking-wider text-[#627181] mb-1.5">
-            From
-          </label>
-          <input
-            type="datetime-local"
-            value={filters.from_timestamp}
-            onChange={(e) => handleFilterChange('from_timestamp', e.target.value)}
-            className="w-full px-3 py-2 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-lg text-sm text-[#d6dfe9] placeholder-[#627181] focus:outline-none focus:border-[#f7a41d] transition-colors"
-          />
-        </div>
-
-        <div className="flex-1 min-w-[12rem]">
-          <label className="block text-[10px] uppercase tracking-wider text-[#627181] mb-1.5">
-            To
-          </label>
-          <input
-            type="datetime-local"
-            value={filters.to_timestamp}
-            onChange={(e) => handleFilterChange('to_timestamp', e.target.value)}
-            className="w-full px-3 py-2 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-lg text-sm text-[#d6dfe9] placeholder-[#627181] focus:outline-none focus:border-[#f7a41d] transition-colors"
-          />
-        </div>
-
-        <div className="flex items-end gap-2">
-          <button
-            onClick={() => handleExport('json')}
-            disabled={exportLoading !== null}
-            className="px-4 py-2.5 bg-[#1c2733] hover:bg-[#263242] disabled:opacity-50 border border-[rgba(214,228,243,0.07)] text-[#d6dfe9] rounded-lg text-xs font-medium transition-colors flex items-center gap-2"
-          >
-            <svg
-              className="w-3.5 h-3.5"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-              strokeWidth={2}
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"
-              />
-            </svg>
-            {exportLoading === 'json' ? 'Exporting...' : 'Export JSON'}
-          </button>
-          <button
-            onClick={() => handleExport('csv')}
-            disabled={exportLoading !== null}
-            className="px-4 py-2.5 bg-[#1c2733] hover:bg-[#263242] disabled:opacity-50 border border-[rgba(214,228,243,0.07)] text-[#d6dfe9] rounded-lg text-xs font-medium transition-colors flex items-center gap-2"
-          >
-            <svg
-              className="w-3.5 h-3.5"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-              strokeWidth={2}
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"
-              />
-            </svg>
-            {exportLoading === 'csv' ? 'Exporting...' : 'Export CSV'}
-          </button>
-          <button
-            onClick={fetchEvents}
-            disabled={loading}
-            className="px-4 py-2.5 bg-[#1c2733] hover:bg-[#263242] disabled:opacity-50 border border-[rgba(214,228,243,0.07)] text-[#d6dfe9] rounded-lg text-xs font-medium transition-colors flex items-center gap-2"
-          >
-            <svg
-              className="w-3.5 h-3.5"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-              strokeWidth={2}
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
-              />
-            </svg>
-            Refresh
-          </button>
-        </div>
+          </Select>
+        </Field>
+        <Field label="User" htmlFor="audit-user">
+          <TextInput id="audit-user" value={filters.user_id} onChange={(e) => handleFilterChange('user_id', e.target.value)} placeholder="Filter by user..." />
+        </Field>
+        <Field label="Session" htmlFor="audit-session">
+          <TextInput id="audit-session" value={filters.session_id} onChange={(e) => handleFilterChange('session_id', e.target.value)} placeholder="Filter by session..." />
+        </Field>
+        <Field label="From" htmlFor="audit-from">
+          <TextInput id="audit-from" type="datetime-local" value={filters.from_timestamp} onChange={(e) => handleFilterChange('from_timestamp', e.target.value)} />
+        </Field>
+        <Field label="To" htmlFor="audit-to">
+          <TextInput id="audit-to" type="datetime-local" value={filters.to_timestamp} onChange={(e) => handleFilterChange('to_timestamp', e.target.value)} />
+        </Field>
       </div>
 
-      {error && (
-        <div className="p-4 rounded-lg bg-red-900/20 border border-red-800/30 text-sm text-red-400">
-          {error}
-        </div>
-      )}
-
-      <div className="bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)] overflow-hidden">
-        {loading ? (
-          <div className="p-8 text-center">
-            <p className="text-sm text-[#627181]">Loading audit events...</p>
-          </div>
-        ) : events.length === 0 ? (
-          <div className="p-8 text-center">
-            <p className="text-sm text-[#627181]">No audit events found.</p>
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-[rgba(214,228,243,0.07)]">
-                  <th className="px-4 py-3 text-[11px] font-medium text-[#627181] uppercase tracking-wider">
-                    Timestamp
-                  </th>
-                  <th className="px-4 py-3 text-[11px] font-medium text-[#627181] uppercase tracking-wider">
-                    Severity
-                  </th>
-                  <th className="px-4 py-3 text-[11px] font-medium text-[#627181] uppercase tracking-wider">
-                    Event Type
-                  </th>
-                  <th className="px-4 py-3 text-[11px] font-medium text-[#627181] uppercase tracking-wider">
-                    User
-                  </th>
-                  <th className="px-4 py-3 text-[11px] font-medium text-[#627181] uppercase tracking-wider">
-                    Session
-                  </th>
-                  <th className="px-4 py-3 text-[11px] font-medium text-[#627181] uppercase tracking-wider">
-                    Details
-                  </th>
-                  <th className="px-4 py-3 text-[11px] font-medium text-[#627181] uppercase tracking-wider">
-                    Integrity
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[rgba(214,228,243,0.05)]">
-                {events.map((event) => {
-                  const severityColor = SEVERITY_COLORS[event.severity] ?? SEVERITY_COLORS.info;
-                  const typeColor = TYPE_COLORS[event.event_type] ?? 'bg-gray-800/30 text-gray-400 border-gray-700/30';
-                  const label = LABELS[event.event_type] ?? event.event_type.replace(/_/g, ' ');
-                  const details = formatDetails(event.details);
-                  const verifyState = verification[event.id];
-
-                  return (
-                    <tr
-                      key={event.id}
-                      className="hover:bg-[rgba(214,228,243,0.03)] transition-colors"
-                    >
-                      <td className="px-4 py-3 text-[11px] text-[#8d9cac] font-mono whitespace-nowrap">
-                        {formatTimestamp(event.timestamp)}
-                      </td>
-                      <td className="px-4 py-3">
-                        <span
-                          className={`inline-flex items-center text-[10px] px-2 py-0.5 rounded-full font-medium border ${severityColor}`}
-                        >
-                          {event.severity}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3">
-                        <span
-                          className={`inline-flex items-center text-[10px] px-2 py-0.5 rounded-full font-medium border ${typeColor}`}
-                        >
-                          {label}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 text-[11px] text-[#8d9cac]">
-                        {event.user_id ?? '—'}
-                      </td>
-                      <td className="px-4 py-3 text-[11px] text-[#627181] font-mono max-w-[12rem] truncate">
-                        {event.session_id ?? '—'}
-                      </td>
-                      <td className="px-4 py-3">
-                        <pre className="text-[11px] text-[#8d9cac] font-mono whitespace-pre-wrap break-words max-w-md">
-                          {details}
-                        </pre>
-                      </td>
-                      <td className="px-4 py-3">
-                        {event.integrity_hash ? (
-                          <button
-                            onClick={() => handleVerify(event)}
-                            title={event.integrity_hash}
-                            className="inline-flex items-center gap-1.5 text-[11px] text-[#8d9cac] hover:text-[#d6dfe9] transition-colors"
-                          >
-                            {verifyState === true ? (
-                              <>
-                                <svg
-                                  className="w-4 h-4 text-emerald-400"
-                                  fill="none"
-                                  stroke="currentColor"
-                                  viewBox="0 0 24 24"
-                                  strokeWidth={2}
-                                >
-                                  <path
-                                    strokeLinecap="round"
-                                    strokeLinejoin="round"
-                                    d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"
-                                  />
-                                </svg>
-                                <span className="text-emerald-400">Verified</span>
-                              </>
-                            ) : verifyState === false ? (
-                              <>
-                                <svg
-                                  className="w-4 h-4 text-red-400"
-                                  fill="none"
-                                  stroke="currentColor"
-                                  viewBox="0 0 24 24"
-                                  strokeWidth={2}
-                                >
-                                  <path
-                                    strokeLinecap="round"
-                                    strokeLinejoin="round"
-                                    d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-                                  />
-                                </svg>
-                                <span className="text-red-400">Mismatch</span>
-                              </>
-                            ) : (
-                              <>
-                                <svg
-                                  className="w-4 h-4 text-[#627181]"
-                                  fill="none"
-                                  stroke="currentColor"
-                                  viewBox="0 0 24 24"
-                                  strokeWidth={2}
-                                >
-                                  <path
-                                    strokeLinecap="round"
-                                    strokeLinejoin="round"
-                                    d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"
-                                  />
-                                </svg>
-                                <span>Verify</span>
-                              </>
-                            )}
-                          </button>
-                        ) : (
-                          <span className="text-[11px] text-[#627181]">—</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+      <div className="mb-4 flex flex-wrap items-center gap-3">
+        <Button onClick={() => void fetchEvents()} loading={loading}>
+          Refresh
+        </Button>
+        {filtered && (
+          <Button
+            variant="ghost"
+            onClick={() => {
+              setFilters({ event_type: '', severity: '', user_id: '', session_id: '', from_timestamp: '', to_timestamp: '' });
+              setPagination((p) => ({ ...p, offset: 0 }));
+            }}
+          >
+            Clear filters
+          </Button>
         )}
       </div>
 
-      <div className="flex items-center justify-between">
-        <div className="text-[11px] text-[#627181]">
-          <p>This log is immutable and append-only.</p>
-          <p className="mt-1">
-            Exports include a per-event integrity hash and an export-level integrity hash for compliance verification.
-          </p>
+      {error && (
+        <div className="mb-4">
+          <Notice tone="danger" title="Something went wrong">
+            {error}
+          </Notice>
         </div>
+      )}
+      {exported && (
+        <div className="mb-4" role="status">
+          <Notice tone="ok">{exported}</Notice>
+        </div>
+      )}
+
+      {loading && events.length === 0 ? (
+        <p className="border-y border-[rgba(214,228,243,0.07)] py-6 text-[13px] text-[#8d9cac]" role="status">
+          Loading audit events…
+        </p>
+      ) : events.length === 0 ? (
+        <p className="border-y border-[rgba(214,228,243,0.07)] py-6 text-[13px] text-[#8d9cac]">
+          {error ? 'No events could be loaded.' : filtered ? 'No events match these filters.' : 'No audit events yet. They appear as people use the agent.'}
+        </p>
+      ) : (
+        <TableShell caption="Audit events">
+          <thead>
+            <tr className="border-b border-[rgba(214,228,243,0.07)]">
+              <th className={thClass}>Time</th>
+              <th className={thClass}>Severity</th>
+              <th className={thClass}>Event</th>
+              <th className={thClass}>User</th>
+              <th className={thClass}>Session</th>
+              <th className={thClass}>Details</th>
+              <th className={thClass}>Integrity</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-[rgba(214,228,243,0.06)]">
+            {events.map((event) => {
+              const label = LABELS[event.event_type] ?? event.event_type.replace(/_/g, ' ');
+              const details = formatDetails(event.details);
+              const verifyState = verification[event.id];
+              return (
+                <tr key={event.id} className="align-top">
+                  <td className={`${tdClass} whitespace-nowrap tabular-nums text-[12px] text-[#8d9cac]`}>{formatTimestamp(event.timestamp)}</td>
+                  <td className={tdClass}>
+                    <StatusPill tone={SEVERITY_TONE[event.severity] ?? 'neutral'}>{event.severity}</StatusPill>
+                  </td>
+                  <td className={tdClass}>{label}</td>
+                  <td className={`${tdClass} text-[12px]`}>{event.user_id ?? '—'}</td>
+                  <td className={`${tdClass} max-w-[140px] truncate font-mono text-[11px] text-[#8d9cac]`} title={event.session_id ?? undefined}>
+                    {event.session_id ?? '—'}
+                  </td>
+                  <td className={`${tdClass} max-w-[280px]`}>
+                    <details>
+                      <summary className="cursor-pointer text-[12px] text-[#8d9cac] hover:text-[#d6dfe9]">View details</summary>
+                      <pre className="mt-1.5 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-md bg-[#070b10] p-2 font-mono text-[11px] text-[#8d9cac]">{details}</pre>
+                    </details>
+                  </td>
+                  <td className={tdClass}>
+                    {event.integrity_hash ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleVerify(event)}
+                        title={event.integrity_hash}
+                        className={
+                          verifyState === true
+                            ? 'inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12px] font-medium text-[#5fd3b3] focus-visible:rounded-md'
+                            : verifyState === false
+                              ? 'inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12px] font-medium text-[#e07070] focus-visible:rounded-md'
+                              : 'inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12px] font-medium text-[#8d9cac] hover:text-[#eef3f8] focus-visible:rounded-md'
+                        }
+                      >
+                        {verifyState === true ? 'Verified' : verifyState === false ? 'Mismatch' : 'Verify'}
+                      </button>
+                    ) : (
+                      <span className="text-[#627181]">—</span>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </TableShell>
+      )}
+
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+        <p className="text-[12px] text-[#8d9cac]">Exports include a hash for each event and one for the whole file, so auditors can check them.</p>
         <div className="flex items-center gap-2">
-          <button
-            onClick={() => setPagination((p) => ({ ...p, offset: Math.max(0, p.offset - p.limit) }))}
-            disabled={pagination.offset === 0 || loading}
-            className="px-3 py-1.5 bg-[#1c2733] hover:bg-[#263242] disabled:opacity-50 border border-[rgba(214,228,243,0.07)] text-[#d6dfe9] rounded-lg text-[11px] font-medium transition-colors"
-          >
+          <Button size="sm" onClick={() => setPagination((p) => ({ ...p, offset: Math.max(0, p.offset - p.limit) }))} disabled={pagination.offset === 0 || loading}>
             Previous
-          </button>
-          <span className="text-[11px] text-[#627181]">
-            Offset {pagination.offset}
-          </span>
-          <button
-            onClick={() => setPagination((p) => ({ ...p, offset: p.offset + p.limit }))}
-            disabled={events.length < pagination.limit || loading}
-            className="px-3 py-1.5 bg-[#1c2733] hover:bg-[#263242] disabled:opacity-50 border border-[rgba(214,228,243,0.07)] text-[#d6dfe9] rounded-lg text-[11px] font-medium transition-colors"
-          >
+          </Button>
+          <span className="text-[12px] tabular-nums text-[#8d9cac]">Page {pagination.offset / pagination.limit + 1}</span>
+          <Button size="sm" onClick={() => setPagination((p) => ({ ...p, offset: p.offset + p.limit }))} disabled={events.length < pagination.limit || loading}>
             Next
-          </button>
+          </Button>
         </div>
       </div>
     </div>

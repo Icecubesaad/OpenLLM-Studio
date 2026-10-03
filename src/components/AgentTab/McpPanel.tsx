@@ -104,11 +104,9 @@ export function McpPanel({ onOpenMcpPage, refreshKey, workspaceRoot }: McpPanelP
   };
 
   return (
-    <div className="h-full flex flex-col overflow-hidden min-w-0 bg-[#090e14]">
+    <div className="h-full flex flex-col overflow-hidden min-w-0 bg-[#101820]">
       {/* Header — normalized 40px inspector sub-panel header */}
-      <div className="flex-shrink-0 flex items-center gap-2 px-3 h-10 border-b border-[rgba(214,228,243,0.06)] min-w-0">
-        <McpIcon className="w-4 h-4 text-[#f7a41d] flex-shrink-0" />
-        <h2 className="text-[12px] font-medium text-[#d6dfe9] flex-shrink-0">MCP</h2>
+      <div className="flex-shrink-0 flex items-center gap-3 px-3 h-9 border-b border-[rgba(214,228,243,0.07)] min-w-0">
         {runningCount > 0 && (
           <span className="flex items-center gap-1 text-[11px] text-[#8d9cac] min-w-0">
             <span className="w-1.5 h-1.5 rounded-full bg-[#8d9cac] flex-shrink-0" />
@@ -116,7 +114,7 @@ export function McpPanel({ onOpenMcpPage, refreshKey, workspaceRoot }: McpPanelP
           </span>
         )}
         {failedCount > 0 && (
-          <span className="text-[11px] text-[#E07070] flex-shrink-0">{failedCount} failed</span>
+          <span className="text-[11px] text-[#e07070] flex-shrink-0">{failedCount} failed</span>
         )}
         <div className="flex-1" />
         <button
@@ -140,7 +138,7 @@ export function McpPanel({ onOpenMcpPage, refreshKey, workspaceRoot }: McpPanelP
           </div>
         ) : error && servers.length === 0 ? (
           <div className="m-1 rounded-lg border border-[rgba(224,112,112,0.2)] bg-[rgba(224,112,112,0.05)] p-3">
-            <p className="text-[12px] text-[#E07070] mb-1">Failed to load MCP servers</p>
+            <p className="text-[12px] text-[#e07070] mb-1">Failed to load MCP servers</p>
             <p className="text-[11px] text-[#8d9cac] break-words">{error}</p>
             <button
               type="button"
@@ -173,7 +171,7 @@ export function McpPanel({ onOpenMcpPage, refreshKey, workspaceRoot }: McpPanelP
         ) : (
           <>
             {error && (
-              <p className="mx-1 mb-1 text-[11px] text-[#E07070] break-words">{error}</p>
+              <p className="mx-1 mb-1 text-[11px] text-[#e07070] break-words">{error}</p>
             )}
             {servers.map((server) => {
               const serverTools = toolsByServer.get(server.name) ?? [];
@@ -202,7 +200,7 @@ export function McpPanel({ onOpenMcpPage, refreshKey, workspaceRoot }: McpPanelP
                           server.running
                             ? 'bg-[#8d9cac]'
                             : server.error
-                              ? 'bg-[#E07070]'
+                              ? 'bg-[#e07070]'
                               : 'bg-[#3e4a59]'
                         }`}
                         aria-hidden="true"
@@ -249,7 +247,7 @@ export function McpPanel({ onOpenMcpPage, refreshKey, workspaceRoot }: McpPanelP
                   </div>
 
                   {server.error && (
-                    <p className="px-2.5 pb-2 text-[11px] text-[#E07070] break-words">
+                    <p className="px-2.5 pb-2 text-[11px] text-[#e07070] break-words">
                       {server.error}
                     </p>
                   )}
@@ -264,7 +262,7 @@ export function McpPanel({ onOpenMcpPage, refreshKey, workspaceRoot }: McpPanelP
                         </p>
                       ) : (
                         <>
-                          <span className="text-[10px] text-[#627181] uppercase tracking-wide">
+                          <span className="text-[11px] text-[#627181]">
                             Agent-callable tools
                           </span>
                           {serverTools.map((t) => (

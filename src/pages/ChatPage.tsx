@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { CustomTitleBar } from '../components/CustomTitleBar';
+import { BrandMark } from '../components/brand/BrandMark';
 import { ChatInterface } from '../components/ChatInterface';
 import { useAppStore } from '../store/appStore';
 import { useConversations } from '../hooks/useConversations';
@@ -23,7 +24,7 @@ interface ChatPageProps {
 }
 
 export function ChatPage({ dbPath }: ChatPageProps) {
-  const { installedModels } = useAppStore();
+  const installedModels = useAppStore((s) => s.installedModels);
   const appSidebarOpen = useAppStore((s) => s.appSidebarOpen ?? true);
   const openRouterApiKey = useAppStore((s) => s.openRouterApiKey);
   const claudeApiKey = useAppStore((s) => s.claudeApiKey);
@@ -35,8 +36,8 @@ export function ChatPage({ dbPath }: ChatPageProps) {
   } = useConversations(dbPath);
 
   // The active conversation id lives in the global store so it survives
-  // navigating away from / back to the chat section (ChatPage is kept mounted
-  // but hidden by App.tsx — but even if it remounts, the store restores it).
+  // navigating away from / back to the chat section (App.tsx keeps ChatPage
+  // mounted once opened, and the store restores the selection if it remounts).
   // It defaults to the transient "new chat" sentinel rather than auto-opening
   // an existing conversation.
   const currentConversationId = useAppStore((s) => s.currentConversationId);
@@ -58,14 +59,36 @@ export function ChatPage({ dbPath }: ChatPageProps) {
     }
   }, [currentConversationId, selectConversation]);
 
-  // Seed draft model once installed models are known.
+  // Seed the draft model once installed models are known. A model picked via
+  // "Use in chat" (or the last one chosen here) wins over the first installed.
   const hasSeededDraftRef = useRef(false);
   useEffect(() => {
-    if (!hasSeededDraftRef.current && installedModels[0]?.name) {
-      hasSeededDraftRef.current = true;
-      setDraftModelName(installedModels[0].name);
-    }
+    if (hasSeededDraftRef.current || installedModels.length === 0) return;
+    hasSeededDraftRef.current = true;
+    let preferred: string | null = null;
+    try { preferred = localStorage.getItem('selected-model'); } catch { /* storage unavailable */ }
+    setDraftModelName(
+      preferred && installedModels.some((m) => m.name === preferred) ? preferred : installedModels[0].name,
+    );
   }, [installedModels]);
+
+  // "Use in chat" from the library: open a fresh chat on that model.
+  useEffect(() => {
+    const onUseModel = (event: Event) => {
+      const model = (event as CustomEvent<{ model?: string }>).detail?.model;
+      if (!model) return;
+      hasSeededDraftRef.current = true;
+      setDraftModelName(model);
+      selectConversation(NEW_CHAT_ID);
+    };
+    window.addEventListener('navigate-to-chat', onUseModel);
+    return () => window.removeEventListener('navigate-to-chat', onUseModel);
+  }, [selectConversation]);
+
+  const handleDraftModelChange = (model: string) => {
+    setDraftModelName(model);
+    try { localStorage.setItem('selected-model', model); } catch { /* storage unavailable */ }
+  };
 
   // Resolve the conversation object to render. For the transient composer this is
   // a synthetic "New Chat"; for a real id it comes from the list. If a brand
@@ -154,17 +177,20 @@ export function ChatPage({ dbPath }: ChatPageProps) {
     await refreshConversations();
   };
 
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const addToast = useAppStore((state) => state.addToast);
+
   const handleDeleteConversation = async (id: string) => {
-    const conversationToDelete = conversations.find((conversation) => conversation.id === id);
-    const label = conversationToDelete?.title || 'this conversation';
-    if (!window.confirm(`Delete "${label}"? This cannot be undone.`)) {
+    setPendingDeleteId(null);
+    try {
+      await deleteConversation(dbPath, id);
+      await refreshConversations();
+    } catch (err) {
+      console.error('[ChatPage] Failed to delete conversation:', err);
+      addToast('Could not delete that chat. Try again.', 'error');
       return;
     }
-
-    await deleteConversation(dbPath, id);
-    await refreshConversations();
-
-    if (currentConversationId === id) {
+    if (useAppStore.getState().currentConversationId === id) {
       // Return to the new-chat composer rather than auto-opening another chat.
       selectConversation(NEW_CHAT_ID);
     }
@@ -193,96 +219,114 @@ export function ChatPage({ dbPath }: ChatPageProps) {
   const activeConversation = currentConversation ?? syntheticConversation;
 
   return (
-    <div className="flex flex-col h-full min-h-0 bg-[#0b1118]">
+    <div className="flex h-full min-h-0 flex-col bg-[#0b1118]">
       <CustomTitleBar />
 
       <div className="flex flex-1 overflow-hidden">
-        <div data-testid="conversation-list" className={`w-64 border-r border-[rgba(214,228,243,0.07)] flex-col bg-[#101820] ${appSidebarOpen ? 'flex' : 'hidden'}`}>
-          <div className="p-4 pb-3">
-            <div className="flex items-center justify-between">
-              <span className="text-[12px] font-medium uppercase tracking-wider text-[#627181]">Recents</span>
-              <button
-                data-testid="new-chat"
-                onClick={createNewSession}
-                disabled={installedModels.length === 0 && modelOptions.length === 0}
-                className="p-1 rounded-md text-[#627181] hover:text-[#f7a41d] hover:bg-[rgba(247,164,29,0.08)] transition-all disabled:opacity-40 disabled:cursor-not-allowed"
-                title="New chat"
-              >
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-                </svg>
-              </button>
-            </div>
+        <aside
+          data-testid="conversation-list"
+          aria-label="Chats"
+          className={`w-64 shrink-0 flex-col border-r border-[rgba(214,228,243,0.07)] bg-[#101820] ${appSidebarOpen ? 'flex' : 'hidden'}`}
+        >
+          <div className="p-3">
+            <button
+              type="button"
+              data-testid="new-chat"
+              onClick={createNewSession}
+              className="flex w-full items-center gap-2 rounded-[10px] border border-[rgba(214,228,243,0.12)] px-3 py-2 text-[13px] text-[#d6dfe9] transition-colors hover:bg-[#1c2733] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
+              title="Start a new chat"
+            >
+              <svg className="h-4 w-4 text-[#f7a41d]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2} aria-hidden="true">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M12 5v14M5 12h14" />
+              </svg>
+              New chat
+            </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto px-2 py-1">
+          <div className="px-4 pb-1 pt-1 text-[12px] font-medium text-[#627181]">Recent chats</div>
+          <div className="flex-1 overflow-y-auto px-2 pb-2">
             {isLoadingConversations ? (
-              <div className="text-center py-8">
-                <p className="text-[#627181] text-xs">Loading conversations...</p>
-              </div>
+              <p className="px-2 py-6 text-[12px] text-[#627181]" role="status">Loading chats…</p>
             ) : conversations.length === 0 ? (
-              <div className="text-center py-8">
-                <p className="text-[#627181] text-xs">No conversations yet</p>
-              </div>
+              <p className="px-2 py-6 text-[12px] leading-relaxed text-[#627181]">No chats yet. Send a message to start one.</p>
             ) : (
-              <div className="space-y-px">
+              <ul className="space-y-px">
                 {conversations.map((conversation) => {
                   const isActive = currentConversationId === conversation.id;
+                  const confirming = pendingDeleteId === conversation.id;
                   return (
-                    <div
+                    <li
                       key={conversation.id}
                       data-testid="conversation-item"
-                      className={`group relative flex items-center rounded-lg transition-all duration-150 ${
-                        isActive
-                          ? 'bg-[rgba(247,164,29,0.10)]'
-                          : 'hover:bg-[rgba(214,228,243,0.03)]'
-                      }`}
+                      className={`group relative flex items-center rounded-md transition-colors ${isActive ? 'bg-[#1c2733]' : 'hover:bg-[rgba(214,228,243,0.04)]'}`}
                     >
-                      {isActive && (
-                        <div className="absolute left-0 top-1/2 -translate-y-1/2 w-[3px] h-4 rounded-r-full bg-[#f7a41d]" />
+                      {isActive && <span aria-hidden="true" className="absolute left-0 top-2 bottom-2 w-[2px] rounded-r-full bg-[#f7a41d]" />}
+                      {confirming ? (
+                        <div className="flex min-w-0 flex-1 items-center justify-between gap-2 py-1.5 pl-3 pr-1.5" role="alertdialog" aria-label={`Delete ${conversation.title}?`}>
+                          <span className="truncate text-[12px] text-[#d6dfe9]">Delete this chat?</span>
+                          <span className="flex shrink-0 items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteConversation(conversation.id)}
+                              className="rounded px-2 py-1 text-[12px] font-medium text-[#e07070] hover:bg-[rgba(224,112,112,0.12)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#e07070]"
+                              autoFocus
+                            >
+                              Delete
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPendingDeleteId(null)}
+                              className="rounded px-2 py-1 text-[12px] text-[#8d9cac] hover:bg-[rgba(214,228,243,0.07)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
+                            >
+                              Cancel
+                            </button>
+                          </span>
+                        </div>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => selectConversation(conversation.id)}
+                            aria-current={isActive ? 'true' : undefined}
+                            title={conversation.title}
+                            className="min-w-0 flex-1 rounded-md py-2 pl-3 pr-8 text-left text-[13px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
+                          >
+                            <span className={`block truncate ${isActive ? 'font-medium text-[#eef3f8]' : 'text-[#8d9cac] group-hover:text-[#d6dfe9]'}`}>
+                              {conversation.title}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="delete-conversation"
+                            title="Delete chat"
+                            aria-label={`Delete ${conversation.title}`}
+                            onClick={() => setPendingDeleteId(conversation.id)}
+                            className="absolute right-1 flex h-6 w-6 items-center justify-center rounded text-[#627181] opacity-0 transition-opacity hover:bg-[rgba(224,112,112,0.12)] hover:text-[#e07070] focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d] group-hover:opacity-100"
+                          >
+                            <svg className="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8} aria-hidden="true">
+                              <path strokeLinecap="round" strokeLinejoin="round" d="M4 7h16M10 11v6m4-6v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3" />
+                            </svg>
+                          </button>
+                        </>
                       )}
-                      <button
-                        onClick={() => selectConversation(conversation.id)}
-                        className="flex-1 text-left py-2.5 px-3 text-[13px] min-w-0"
-                      >
-                        <span className={`block truncate transition-colors ${
-                          isActive ? 'text-[#eef3f8] font-medium' : 'text-[#8d9cac]'
-                        }`}>
-                          {conversation.title}
-                        </span>
-                      </button>
-
-                      <button
-                        data-testid="delete-conversation"
-                        title="Delete conversation"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void handleDeleteConversation(conversation.id);
-                        }}
-                        className="mr-2 p-1 rounded-md opacity-0 group-hover:opacity-100 hover:bg-[rgba(239,68,68,0.12)] hover:text-[#ef4444] transition-all text-[#627181]"
-                      >
-                        <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                        </svg>
-                      </button>
-                    </div>
+                    </li>
                   );
                 })}
-              </div>
+              </ul>
             )}
           </div>
 
-          <div className="p-2 pt-4 border-t border-[rgba(214,228,243,0.07)]">
+          <div className="border-t border-[rgba(214,228,243,0.07)] p-2 pt-3">
             <SemanticSearchPanel dbPath={dbPath} workspacePath="" />
           </div>
-        </div>
+        </aside>
 
-        <div className="flex-1 bg-[#0b1118]">
+        <div className="min-w-0 flex-1 bg-[#0b1118]">
           {isLoadingConversations ? (
-            <div className="flex items-center justify-center h-full">
-              <div className="flex flex-col items-center gap-3 text-[#627181]">
-                <div className="w-6 h-6 border-2 border-[#f7a41d] border-t-transparent rounded-full animate-spin" />
-                <p className="text-sm">Loading conversations…</p>
+            <div className="flex h-full items-center justify-center" role="status">
+              <div className="flex items-center gap-3 text-[13px] text-[#8d9cac]">
+                <BrandMark size={22} spinning />
+                Loading chats…
               </div>
             </div>
           ) : (
@@ -306,7 +350,7 @@ export function ChatPage({ dbPath }: ChatPageProps) {
                   : false
               }
               draftModelName={draftModelName}
-              onDraftModelChange={setDraftModelName}
+              onDraftModelChange={handleDraftModelChange}
               onRefreshMessages={async (conversationId) => {
                 // Always load by the id the sender just used — the hook's
                 // conversationId can lag a render behind a mid-send select.

@@ -179,7 +179,7 @@ export function ChatSessionTabs({
                     e.stopPropagation();
                     onCloseTab(session.id);
                   }}
-                  className="ml-0.5 opacity-0 group-hover:opacity-100 hover:text-[#E07070] transition-all flex-shrink-0"
+                  className="ml-0.5 opacity-0 group-hover:opacity-100 hover:text-[#e07070] transition-all flex-shrink-0"
                   title="Close tab"
                 >
                   <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -206,7 +206,7 @@ export function ChatSessionTabs({
 
         {showAllDropdown && (
           <div className="absolute right-0 top-full mt-1 z-50 bg-[#151515] border border-[rgba(214,228,243,0.10)] rounded-lg shadow-xl py-1 min-w-[260px] max-h-[360px] overflow-y-auto">
-            <div className="px-3 py-1.5 text-[10px] uppercase tracking-wider text-[#627181] font-medium border-b border-[rgba(214,228,243,0.07)]">
+            <div className="px-3 py-1.5 text-[11px] text-[#627181] font-medium border-b border-[rgba(214,228,243,0.07)]">
               {sessions.length} chat{sessions.length !== 1 ? 's' : ''}
             </div>
             {sessions
@@ -218,7 +218,7 @@ export function ChatSessionTabs({
                 <div
                   key={session.id}
                   className={`flex items-center gap-2 px-3 py-2 cursor-pointer transition-colors ${
-                    isActive ? 'bg-[#243040]' : 'hover:bg-[#18222d]'
+                    isActive ? 'bg-[#1c2733]' : 'hover:bg-[rgba(214,228,243,0.05)]'
                   }`}
                   onClick={() => {
                     onSelectSession(session.id);
@@ -245,7 +245,7 @@ export function ChatSessionTabs({
                         onDeleteSession(session.id);
                         if (activeSessionId === session.id) setShowAllDropdown(false);
                       }}
-                      className="p-0.5 text-[#627181] hover:text-[#E07070] transition-colors flex-shrink-0"
+                      className="p-0.5 text-[#627181] hover:text-[#e07070] transition-colors flex-shrink-0"
                       title="Delete session"
                     >
                       <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -303,7 +303,7 @@ export function ChatSessionTabs({
           </button>
           {sessions.length > 1 && (
             <button
-              className="w-full text-left px-3 py-1.5 text-xs text-[#E07070] hover:bg-[#3A2020] transition-colors"
+              className="w-full text-left px-3 py-1.5 text-xs text-[#e07070] hover:bg-[#3A2020] transition-colors"
               onClick={() => {
                 onDeleteSession(contextMenu.id);
                 setContextMenu(null);

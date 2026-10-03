@@ -206,7 +206,7 @@ export function SubagentToolCard({
           isInProgress
             ? 'border-[rgba(214,228,243,0.12)] bg-[rgba(214,228,243,0.03)] hover:bg-[rgba(214,228,243,0.06)]'
             : isFailed
-            ? 'border-red-500/20 bg-red-500/[0.02] hover:bg-red-500/[0.05]'
+            ? 'border-[rgba(224,112,112,0.25)] bg-[rgba(224,112,112,0.03)] hover:bg-[rgba(224,112,112,0.06)]'
             : 'border-[rgba(214,228,243,0.08)] bg-[rgba(214,228,243,0.02)] hover:bg-[rgba(214,228,243,0.04)]',
         )}
         onClick={handleClick}
@@ -219,7 +219,7 @@ export function SubagentToolCard({
           </svg>
           <span className={cn(
             'font-medium',
-            isInProgress ? 'text-[#8d9cac]' : isFailed ? 'text-red-400' : 'text-[#7f8fa0]',
+            isInProgress ? 'text-[#8d9cac]' : isFailed ? 'text-[#e07070]' : 'text-[#8d9cac]',
           )}>
             {isBatch
               ? `${tasks.length || 0} parallel subagent${tasks.length !== 1 ? 's' : ''}`
@@ -233,18 +233,18 @@ export function SubagentToolCard({
             </span>
           )}
           {isDone && !isFailed && (
-            <svg className="w-3.5 h-3.5 text-[#b8b3aa] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <svg className="w-3.5 h-3.5 text-[#a5b3c1] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
             </svg>
           )}
           {isFailed && (
-            <svg className="w-3.5 h-3.5 text-red-400 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <svg className="w-3.5 h-3.5 text-[#e07070] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
             </svg>
           )}
           <div className="flex-1" />
           {/* Inspector chevron */}
-          <svg className="w-3 h-3 text-[#7f8fa0] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+          <svg className="w-3 h-3 text-[#8d9cac] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
             <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
           </svg>
         </div>
@@ -259,7 +259,7 @@ export function SubagentToolCard({
                   isInProgress
                     ? 'bg-[rgba(214,228,243,0.07)] text-[#8d9cac]'
                     : isFailed
-                    ? 'bg-red-500/10 text-red-400/70'
+                    ? 'bg-[rgba(224,112,112,0.12)] text-[#e07070]'
                     : 'bg-[rgba(214,228,243,0.06)] text-[#8d9cac]',
                 )}>
                   {t.agent || 'agent'}
@@ -682,9 +682,9 @@ export function UnifiedToolCard({
   const LineBadge = lineBadge ? (
     <span className="flex items-center gap-1.5 whitespace-nowrap flex-shrink-0 ml-0.5 font-mono text-[12px]">
       {lineBadge.split(' ').map((part, i) => {
-        let colorClass = 'text-[#7f8fa0]';
-        if (part.startsWith('+')) colorClass = 'text-[#b8b3aa] font-medium';
-        if (part.startsWith('-')) colorClass = 'text-[#E07070] font-medium';
+        let colorClass = 'text-[#8d9cac]';
+        if (part.startsWith('+')) colorClass = 'text-[#7fc8a9] font-medium';
+        if (part.startsWith('-')) colorClass = 'text-[#e07070] font-medium';
         return (
           <span key={i} className={colorClass}>
             {part}
@@ -696,12 +696,12 @@ export function UnifiedToolCard({
 
   return (
     <div className="flex flex-col mb-1.5 font-sans">
-      <div
+      <button
+        type="button"
+        aria-expanded={expanded}
         className={cn(
-          'flex items-center gap-1.5 text-[13px] cursor-pointer w-full max-w-full transition-colors',
-          isInProgress
-            ? 'text-[#8d9cac] animate-pulse'
-            : 'text-[#7f8fa0] hover:text-[#8d9cac]',
+          'flex items-center gap-1.5 text-[13px] text-left w-full max-w-full rounded-md transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]',
+          isInProgress ? 'text-[#d6dfe9]' : isFailed ? 'text-[#e07070]' : 'text-[#8d9cac] hover:text-[#d6dfe9]',
         )}
         onClick={() => setExpanded(!expanded)}
       >
@@ -792,19 +792,19 @@ export function UnifiedToolCard({
           <span className="w-1.5 h-1.5 rounded-full bg-[#8d9cac] animate-pulse ml-0.5 flex-shrink-0" title="Still working…" />
         )}
         {isFailed && (
-          <svg className="w-3 h-3 text-red-400 ml-0.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <svg className="w-3 h-3 text-[#e07070] ml-0.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-label="Failed" role="img">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
           </svg>
         )}
-      </div>
+      </button>
 
       {expanded && (pathReady || commandReady || query || pattern || webUrl || lineBadge || resultSummary || toolName.startsWith('memory_')) && (
         <div className="mt-1 space-y-1.5">
           <div className="flex items-center gap-1.5 text-[13px] flex-wrap">
-          <span className="text-[#7f8fa0]">{displayAction}</span>
+          <span className="text-[#8d9cac]">{displayAction}</span>
 
           {toolName === 'webfetch' && webUrl ? (
-            <span className="text-[#6CB6FF] font-mono text-[12px] min-w-0 overflow-hidden text-ellipsis whitespace-nowrap" title={webUrl}>
+            <span className="text-[#ffc15e] font-mono text-[12px] min-w-0 overflow-hidden text-ellipsis whitespace-nowrap" title={webUrl}>
               {truncate(webUrl, 70)}
             </span>
           ) : toolName === 'websearch' && query ? (
@@ -814,7 +814,7 @@ export function UnifiedToolCard({
           ) : toolName === 'memory_store' ? (
             <span className="text-[#d6dfe9] font-medium min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
               {(typeof args.entity === 'string' ? args.entity : '') || extractFromRaw('entity') || 'fact'}
-              {' → '}
+              {': '}
               {truncate((typeof args.observation === 'string' ? args.observation : '') || extractFromRaw('observation') || '', 50)}
             </span>
           ) : toolName === 'memory_recall' ? (
@@ -824,7 +824,7 @@ export function UnifiedToolCard({
           ) : handleOpen ? (
             <button
               onClick={handleOpen}
-              className="text-[#6CB6FF] hover:underline focus:outline-none min-w-0 overflow-hidden text-ellipsis whitespace-nowrap"
+              className="text-[#d6dfe9] underline-offset-2 hover:text-[#ffc15e] hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d] min-w-0 overflow-hidden text-ellipsis whitespace-nowrap"
               title={cleanedPath}
             >
               {fileText || cleanedPath}
@@ -842,14 +842,14 @@ export function UnifiedToolCard({
           {LineBadge}
 
           {toolName === 'read_file' && readEnd !== null && pathReady && (
-            <span className="text-[12px] text-[#7f8fa0] whitespace-nowrap flex-shrink-0">
+            <span className="text-[12px] text-[#8d9cac] whitespace-nowrap flex-shrink-0">
               L{readStart}-L{readEnd}
             </span>
           )}
 
           </div>
           {resultPreview && (
-            <pre className="max-h-44 overflow-auto rounded-md border border-[rgba(214,228,243,0.06)] bg-[#070b10] px-2.5 py-2 text-[11px] leading-relaxed text-[#b8b3aa] font-mono whitespace-pre-wrap break-words">
+            <pre className="max-h-44 overflow-auto rounded-md border border-[rgba(214,228,243,0.06)] bg-[#070b10] px-2.5 py-2 text-[11px] leading-relaxed text-[#a5b3c1] font-mono whitespace-pre-wrap break-words">
               {resultPreview}
             </pre>
           )}
@@ -866,10 +866,8 @@ export interface CommandRunCardProps {
   output?: string;
   elapsedSecs?: number;
   exitCode?: number | null;
+  /** Shows the "needs approval" state; the actual decision lives in ApprovalDialog. */
   isPendingApproval?: boolean;
-  onRun?: () => void;
-  onSkip?: () => void;
-  onAutoApproveSession?: () => void;
   onSelect?: () => void;
   /** Collapse the card by default (used for older/historical messages). */
   defaultCollapsed?: boolean;
@@ -921,9 +919,6 @@ export function CommandRunCard({
   elapsedSecs,
   exitCode: exitCodeProp,
   isPendingApproval,
-  onRun,
-  onSkip,
-  onAutoApproveSession,
   onSelect,
   defaultCollapsed,
 }: CommandRunCardProps) {
@@ -991,18 +986,20 @@ export function CommandRunCard({
         : 'done'
       : isPending
         ? isPendingApproval
-          ? 'waiting'
+          ? 'needs approval'
           : 'starting'
         : 'running';
   const statusClass = isFailed
-    ? 'text-[#E07070] bg-[rgba(224,112,112,0.1)]'
+    ? 'text-[#e07070] bg-[rgba(224,112,112,0.1)]'
     : isDone
       ? 'text-[#5fd3b3] bg-[rgba(122,192,144,0.1)]'
-      : 'text-[#8d9cac] bg-[rgba(214,228,243,0.07)]';
+      : isPending && isPendingApproval
+        ? 'text-[#ffc15e] bg-[rgba(247,164,29,0.12)]'
+        : 'text-[#8d9cac] bg-[rgba(214,228,243,0.07)]';
 
   return (
     <div
-      className="my-1.5 max-w-full rounded-lg border border-[rgba(214,228,243,0.08)] bg-[#0e151c] overflow-hidden"
+      className="my-1.5 max-w-full rounded-[10px] border border-[rgba(214,228,243,0.08)] bg-[#101820] overflow-hidden"
       title={workspaceRoot}
       data-testid="command-run-card"
     >
@@ -1031,13 +1028,13 @@ export function CommandRunCard({
           {command || (isInProgress || isPending ? '…' : 'command')}
         </span>
         {elapsedSecs !== undefined && (isInProgress || isDone || isFailed) && (
-          <span className="text-[10px] font-mono text-[#5B6D86] flex-shrink-0 tabular-nums">
+          <span className="text-[10px] font-mono text-[#627181] flex-shrink-0 tabular-nums">
             {elapsedSecs}s
           </span>
         )}
         <span
           className={cn(
-            'text-[9px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded flex-shrink-0',
+            'text-[11px] font-medium px-1.5 py-0.5 rounded-[6px] flex-shrink-0',
             statusClass,
             isInProgress && 'animate-pulse',
           )}
@@ -1048,7 +1045,7 @@ export function CommandRunCard({
         <button
           type="button"
           onClick={handleCopyCmd}
-          className="click-scale text-[#5B6D86] hover:text-white transition-colors flex-shrink-0 opacity-70 group-hover:opacity-100 focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#5B6D86]"
+          className="click-scale text-[#627181] hover:text-white transition-colors flex-shrink-0 opacity-70 group-hover:opacity-100 focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#627181]"
           title="Copy command"
           aria-label="Copy command"
         >
@@ -1061,7 +1058,7 @@ export function CommandRunCard({
           <button
             type="button"
             onClick={handleCopyOutput}
-            className="click-scale text-[#5B6D86] hover:text-white transition-colors flex-shrink-0 opacity-70 group-hover:opacity-100 focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#5B6D86]"
+            className="click-scale text-[#627181] hover:text-white transition-colors flex-shrink-0 opacity-70 group-hover:opacity-100 focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#627181]"
             title="Copy output"
             aria-label="Copy output"
           >
@@ -1071,7 +1068,7 @@ export function CommandRunCard({
           </button>
         ) : null}
         <svg
-          className={cn('w-3 h-3 flex-shrink-0 text-[#5B6D86] transition-transform', expanded && 'rotate-180')}
+          className={cn('w-3 h-3 flex-shrink-0 text-[#627181] transition-transform', expanded && 'rotate-180')}
           fill="none"
           stroke="currentColor"
           viewBox="0 0 24 24"
@@ -1081,73 +1078,38 @@ export function CommandRunCard({
         </svg>
       </div>
 
-      {isPendingApproval && (
-        <div className="flex items-center gap-2 px-2.5 py-2 border-b border-[rgba(214,228,243,0.06)] bg-[#101820]">
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              onRun?.();
-            }}
-            className="click-scale flex items-center gap-1 px-3 py-1 text-[11px] font-medium rounded-lg bg-[#3fb596]/20 hover:bg-[#3fb596]/30 text-[#5fd3b3] transition-all"
-          >
-            Run
-          </button>
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              onSkip?.();
-            }}
-            className="click-scale flex items-center gap-1 px-3 py-1 bg-[#1c2733] hover:bg-[#223041] text-[#a5b3c1] text-[11px] font-medium rounded-lg transition-all"
-          >
-            Skip
-          </button>
-          {onAutoApproveSession && (
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                onAutoApproveSession();
-              }}
-              className="click-scale flex items-center gap-1 px-3 py-1 bg-[#4F86E5]/10 hover:bg-[#4F86E5]/20 text-[#4F86E5] text-[11px] font-medium rounded-lg transition-all ml-auto"
-              title="Automatically approve all commands for the rest of this session"
-            >
-              Auto-approve session
-            </button>
-          )}
-        </div>
-      )}
-
       {/* Always-visible compact output box */}
       <div
         ref={scrollRef}
         className={cn(
-          'bg-[#0c0c0b] px-2.5 py-1.5 overflow-y-auto scroll-smooth',
+          'bg-[#070b10] px-2.5 py-1.5 overflow-y-auto scroll-smooth',
           expanded ? 'max-h-64' : 'max-h-[6.5rem]',
         )}
       >
         {isInProgress && !cleanOutput && (
-          <div className="flex items-center gap-1.5 text-[10px] text-[#e6d25a]">
+          <div className="flex items-center gap-1.5 text-[11px] text-[#8d9cac]">
             <Spinner className="w-3 h-3" />
             Running{elapsedSecs !== undefined ? ` (${elapsedSecs}s)` : ''}…
           </div>
         )}
         {isPending && !isPendingApproval && !cleanOutput && (
-          <div className="text-[10px] text-[#5B6D86]">Starting…</div>
+          <div className="text-[11px] text-[#627181]">Starting…</div>
         )}
         {isPending && isPendingApproval && !cleanOutput && (
-          <div className="text-[10px] text-[#5B6D86]">Waiting for approval…</div>
+          <div className="text-[11px] text-[#ffc15e]">Waiting for your approval below</div>
         )}
         {(cleanOutput || isFailed) && (
           <pre
             className={cn(
               'text-[11px] font-mono whitespace-pre-wrap break-words leading-relaxed m-0',
-              isFailed ? 'text-[#E07070]' : 'text-[#9aa3b2]',
+              isFailed ? 'text-[#e07070]' : 'text-[#a5b3c1]',
             )}
           >
             {displayOutput || (isFailed ? 'Command failed or was skipped' : '')}
           </pre>
         )}
         {!cleanOutput && !isInProgress && !isPending && !isFailed && (
-          <div className="text-[10px] text-[#3e4a59] font-mono">No output</div>
+          <div className="text-[10px] text-[#627181] font-mono">No output</div>
         )}
         {truncated && (
           <button
@@ -1157,7 +1119,7 @@ export function CommandRunCard({
               if (!expanded) setExpanded(true);
               setShowFullOutput(true);
             }}
-            className="mt-1 text-[10px] text-[#5B6D86] hover:text-[#8FA1B8] transition-colors"
+            className="mt-1 text-[10px] text-[#627181] hover:text-[#8d9cac] transition-colors"
           >
             Show all {outputLines.length} lines
           </button>
@@ -1177,12 +1139,15 @@ export function TurnToolGroup({
   live,
   durationMs = null,
   defaultOpen = false,
+  failedCount = 0,
   children,
 }: {
   count: number;
   live?: boolean;
   durationMs?: number | null;
   defaultOpen?: boolean;
+  /** Tool calls in this turn that failed; surfaced on the collapsed row so errors are not hidden. */
+  failedCount?: number;
   children: React.ReactNode;
 }) {
   const [open, setOpen] = useState(defaultOpen || Boolean(live));
@@ -1202,11 +1167,11 @@ export function TurnToolGroup({
   const verb = durationLabel ?? (count === 1 ? 'Ran 1 tool call' : `Ran ${count} tool calls`);
 
   return (
-    <div className="mt-1 rounded-xl border border-[rgba(214,228,243,0.06)] bg-[#0e151c]/60 overflow-hidden">
+    <div className={`mt-1 rounded-[10px] border overflow-hidden ${failedCount > 0 && !live ? 'border-[rgba(224,112,112,0.3)]' : 'border-[rgba(214,228,243,0.07)]'}`}>
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-[rgba(214,228,243,0.03)] transition-colors"
+        className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-[rgba(214,228,243,0.03)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
         aria-expanded={open}
       >
         {live ? (
@@ -1216,7 +1181,10 @@ export function TurnToolGroup({
             <path d="M5 13l4 4L19 7" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
         )}
-        <span className="text-[11px] text-[#8d9cac]">{live ? 'Working…' : verb}</span>
+        <span className="text-[12px] text-[#8d9cac]">{live ? 'Working…' : verb}</span>
+        {!live && failedCount > 0 && (
+          <span className="text-[12px] font-medium text-[#e07070]">{failedCount} failed</span>
+        )}
         <svg
           className={`ml-auto h-3.5 w-3.5 text-[#627181] transition-transform ${open ? 'rotate-90' : ''}`}
           viewBox="0 0 24 24"
@@ -1288,16 +1256,17 @@ export function ToolRow({
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        className="group/row flex w-full items-center gap-2 px-1 py-[3px] text-left rounded-md hover:bg-[rgba(214,228,243,0.03)] transition-colors min-w-0"
+        className="group/row flex w-full items-center gap-2 px-1 py-[3px] text-left rounded-md hover:bg-[rgba(214,228,243,0.03)] transition-colors min-w-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
+        aria-expanded={open}
       >
         {isInProgress ? (
           <Spinner className="w-3 h-3 text-[#8d9cac] flex-shrink-0" />
         ) : isFailed ? (
-          <svg className="w-3 h-3 text-[#E07070] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.4"><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
+          <svg className="w-3 h-3 text-[#e07070] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.4"><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
         ) : (
           <svg className="w-3 h-3 text-[#5fd3b3] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.4"><path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" /></svg>
         )}
-        <span className={`text-[12px] truncate min-w-0 ${isFailed ? 'text-[#E07070]' : 'text-[#b3c0cd]'} group-hover/row:text-[#d6dfe9] transition-colors`}>
+        <span className={`text-[12px] truncate min-w-0 ${isFailed ? 'text-[#e07070]' : 'text-[#b3c0cd]'} group-hover/row:text-[#d6dfe9] transition-colors`}>
           {argPreview || toolName.replace(/_/g, ' ')}
         </span>
         <span className="font-mono text-[10px] text-[#627181] flex-shrink-0">{argKind}</span>

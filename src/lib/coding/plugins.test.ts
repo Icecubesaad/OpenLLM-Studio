@@ -15,54 +15,54 @@ const manifest = (name: string, trust?: 'trusted' | 'untrusted') =>
 
 beforeEach(() => {
   vi.resetAllMocks();
-  readWorkspaceFile.mockImplementation(async (_p: string, ws: string) => {
-    // loadPluginTrust reads <ws>/.openllm/plugin-trust.json
-    if (/_p\.endsWith/.test('')) return '';
-    return '';
-  });
+  readWorkspaceFile.mockResolvedValue('');
 });
+
+// plugins.ts reads `readWorkspaceFile(<relative path>, <root dir>)`; join them
+// so the fakes can key on the real file location.
+const fullPath = (path: unknown, root: unknown) => `${String(root)}/${String(path)}`;
 
 describe('plugin trust wiring', () => {
   it('project plugins are trusted only via explicit persisted trust (fail closed)', async () => {
-    globSearch.mockResolvedValue(['/ws/.openllm/plugins/alpha/plugin.json']);
-    readWorkspaceFile.mockImplementation(async (path: string) => {
-      const p = String(path);
-      if (p.endsWith('plugin.json')) return manifest('alpha', 'trusted'); // manifest self-claims
+    globSearch.mockImplementation(async (dir: string) =>
+      dir === '/ws/.openllm/plugins' ? ['/ws/.openllm/plugins/alpha/plugin.json'] : [],
+    );
+    readWorkspaceFile.mockImplementation(async (path: string, root: string) => {
+      const p = fullPath(path, root);
+      if (p.endsWith('alpha/plugin.json')) return manifest('alpha', 'trusted'); // manifest self-claims
       if (p.includes('plugin-trust.json')) return JSON.stringify({ trustedPlugins: [] });
       return '';
     });
     const records = await discoverPlugins('/ws');
-    expect(records[0]?.trusted).toBe(false);
+    expect(records.find((r) => r.manifest.name === 'alpha')?.trusted).toBe(false);
   });
 
   it('project plugins trusted via trustPlugin activate', async () => {
-    globSearch.mockResolvedValue(['/ws/.openllm/plugins/beta/plugin.json']);
-    readWorkspaceFile.mockImplementation(async (path: string) => {
-      const p = String(path);
-      if (p.endsWith('plugin.json')) return manifest('beta'); // no manifest claim
+    globSearch.mockImplementation(async (dir: string) =>
+      dir === '/ws/.openllm/plugins' ? ['/ws/.openllm/plugins/beta/plugin.json'] : [],
+    );
+    readWorkspaceFile.mockImplementation(async (path: string, root: string) => {
+      const p = fullPath(path, root);
+      if (p.endsWith('beta/plugin.json')) return manifest('beta'); // no manifest claim
       if (p.includes('plugin-trust.json')) return JSON.stringify({ trustedPlugins: ['beta'] });
       return '';
     });
     const records = await discoverPlugins('/ws');
-    expect(records[0]?.trusted).toBe(true);
+    expect(records.find((r) => r.manifest.name === 'beta')?.trusted).toBe(true);
   });
 
-  it('global plugins may trust via manifest alone, and persisted trust also applies', async () => {
-    // Patch the global plugins dir lookup by stubbing node os module path.
+  it('extra-dir plugins may trust via manifest alone, and persisted trust also applies', async () => {
     globSearch.mockImplementation(async (dir: string) =>
-      String(dir).includes('.openllm/plugins')
-        ? [`${dir}/gamma/plugin.json`, `${dir}/delta/plugin.json`]
-        : [],
+      dir === '/extra' ? ['/extra/gamma/plugin.json', '/extra/delta/plugin.json'] : [],
     );
-    readWorkspaceFile.mockImplementation(async (path: string) => {
-      const p = String(path);
+    readWorkspaceFile.mockImplementation(async (path: string, root: string) => {
+      const p = fullPath(path, root);
       if (p.endsWith('gamma/plugin.json')) return manifest('gamma', 'trusted');
       if (p.endsWith('delta/plugin.json')) return manifest('delta');
       if (p.includes('plugin-trust.json')) return JSON.stringify({ trustedPlugins: ['delta'] });
       return '';
     });
-    vi.doMock('node:os', () => ({ homedir: () => '/home/tester' }));
-    const records = await discoverPlugins('/ws', []);
+    const records = await discoverPlugins('/ws', ['/extra']);
     const byName = Object.fromEntries(records.map((r) => [r.manifest.name, r.trusted]));
     expect(byName.gamma).toBe(true);
     expect(byName.delta).toBe(true);

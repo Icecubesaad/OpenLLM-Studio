@@ -1,12 +1,12 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { invokeUnpinned } from '../lib/tauriInvoke';
 import { useAppStore } from '../store/appStore';
+import { formatGb, fitRungs, largestFit, memoryBudget } from '../lib/machineFit';
+import type { HardwareInfo } from '../lib/types';
 
 /**
- * First-run onboarding — full-screen walkthrough in the VS Code / Cursor
- * style: left rail with the step list, large content panel, keyboard
- * navigation. Shows once (localStorage flag) until finished or skipped.
- * Same theme: dark warm surfaces, mono labels, #f7a41d accent.
+ * First-run setup: welcome, connect a provider key or choose local models,
+ * ready. Shows once (localStorage flag) until finished or skipped.
  */
 
 const ONBOARDING_KEY = 'openllm-onboarding-v1';
@@ -27,424 +27,385 @@ export function markOnboardingDone(): void {
   }
 }
 
+/** Lets the Models page open its guided setup after onboarding hands off. */
+export const OPEN_WIZARD_FLAG = 'openllm:open-wizard';
+
 interface OnboardingProps {
   onFinished: () => void;
   hasProviderKey: boolean;
-  dbReady?: boolean;
 }
 
-const RECOMMENDED_MODELS = [
-  {
-    id: 'deepseek/deepseek-v4-flash-0731',
-    name: 'DeepSeek V4 Flash',
-    blurb: 'Best price/performance. Certified by our 13-task gauntlet.',
-    tag: 'recommended',
-  },
-  {
-    id: 'anthropic/claude-sonnet-4.5',
-    name: 'Claude Sonnet 4.5',
-    blurb: 'Frontier quality for hard, long-horizon tasks.',
-    tag: 'premium',
-  },
-  {
-    id: 'openai/gpt-5.1-codex',
-    name: 'GPT-5.1 Codex',
-    blurb: 'Strong agentic coding from OpenAI.',
-    tag: 'premium',
-  },
+type ProviderId = 'openrouter' | 'claude' | 'openai';
+type Path = 'provider' | 'local';
+type Step = 0 | 1 | 2;
+
+const PROVIDERS: Array<{ id: ProviderId; name: string; placeholder: string; prefix: string }> = [
+  { id: 'openrouter', name: 'OpenRouter', placeholder: 'sk-or-v1-…', prefix: 'sk-or-' },
+  { id: 'claude', name: 'Anthropic', placeholder: 'sk-ant-…', prefix: 'sk-ant-' },
+  { id: 'openai', name: 'OpenAI', placeholder: 'sk-…', prefix: 'sk-' },
 ];
 
-type StepId = 0 | 1 | 2 | 3;
+type KeyCheck = 'valid' | 'invalid' | 'unreachable';
 
-const STEPS: Array<{ id: StepId; label: string; hint: string }> = [
-  { id: 0, label: 'Welcome', hint: 'What OpenLLM Studio is' },
-  { id: 1, label: 'Connect models', hint: 'OpenRouter key — encrypted, local' },
-  { id: 2, label: 'Pick a model', hint: 'Recommended starting point' },
-  { id: 3, label: 'Ready', hint: 'Open the Agent tab and build' },
-];
+/** Asks the provider whether the key is accepted. Network trouble is not "invalid". */
+async function checkProviderKey(provider: ProviderId, key: string): Promise<KeyCheck> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 8000);
+  try {
+    const request: [string, Record<string, string>] =
+      provider === 'openrouter'
+        ? ['https://openrouter.ai/api/v1/auth/key', { Authorization: `Bearer ${key}` }]
+        : provider === 'openai'
+          ? ['https://api.openai.com/v1/models', { Authorization: `Bearer ${key}` }]
+          : [
+              'https://api.anthropic.com/v1/models',
+              {
+                'x-api-key': key,
+                'anthropic-version': '2023-06-01',
+                'anthropic-dangerous-direct-browser-access': 'true',
+              },
+            ];
+    const res = await fetch(request[0], { headers: request[1], signal: controller.signal });
+    if (res.ok) return 'valid';
+    if (res.status === 401 || res.status === 403) return 'invalid';
+    return 'unreachable';
+  } catch {
+    return 'unreachable';
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
 
-export function Onboarding({ onFinished, hasProviderKey, dbReady = true }: OnboardingProps) {
+const PRIMARY_BTN =
+  'rounded-[10px] bg-[#f7a41d] px-5 py-2.5 text-[13px] font-medium text-[#1b1203] transition-colors hover:bg-[#e0920f] disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ffc15e]';
+const QUIET_BTN =
+  'rounded-[10px] px-3 py-2.5 text-[13px] text-[#8d9cac] transition-colors hover:text-[#eef3f8] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]';
+const H1_BASE = 'font-display text-[#eef3f8] outline-none focus-visible:shadow-none';
+
+export function Onboarding({ onFinished, hasProviderKey }: OnboardingProps) {
   const setOpenRouterApiKey = useAppStore((s) => s.setOpenRouterApiKey);
   const setClaudeApiKey = useAppStore((s) => s.setClaudeApiKey);
   const setOpenAiApiKey = useAppStore((s) => s.setOpenAiApiKey);
-  const [chosenProvider, setChosenProvider] = useState<'openrouter' | 'claude' | 'openai' | null>(null);
-  const [providerKey, setProviderKey] = useState('');
-  const [savedProviders, setSavedProviders] = useState<Set<string>>(
-    () => new Set(hasProviderKey ? ['openrouter'] : []),
-  );
-
-  const PROVIDERS = [
-    {
-      id: 'openrouter' as const,
-      name: 'OpenRouter',
-      blurb: '400+ models behind one key — including our certified DeepSeek pick.',
-      keyLabel: 'OpenRouter API key',
-      placeholder: 'sk-or-v1-...',
-    },
-    {
-      id: 'claude' as const,
-      name: 'Anthropic',
-      blurb: 'Claude Sonnet and Opus — frontier quality on hard tasks.',
-      keyLabel: 'Anthropic API key',
-      placeholder: 'sk-ant-...',
-    },
-    {
-      id: 'openai' as const,
-      name: 'OpenAI',
-      blurb: 'GPT-5 family — strong agentic coding.',
-      keyLabel: 'OpenAI API key',
-      placeholder: 'sk-...',
-    },
-  ];
-
-  const saveProviderKey = async () => {
-    const trimmed = providerKey.trim();
-    if (!trimmed || !chosenProvider) {
-      setError('Paste the API key for the selected provider first.');
-      return;
-    }
-    setSaving(true);
-    setError(null);
-    try {
-      await invokeUnpinned('set_app_secret', { name: chosenProvider, value: trimmed });
-      if (chosenProvider === 'openrouter') {
-        setOpenRouterApiKey(trimmed);
-        setWizardProvider('openrouter');
-        setOpenRouterModel('deepseek/deepseek-v4-flash-0731');
-      } else if (chosenProvider === 'claude') {
-        setClaudeApiKey(trimmed);
-        setWizardProvider('claude');
-      } else {
-        setOpenAiApiKey(trimmed);
-        setWizardProvider('openai');
-      }
-      setSavedProviders((prev) => new Set(prev).add(chosenProvider));
-      setProviderKey('');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSaving(false);
-    }
-  };
-
   const setWizardProvider = useAppStore((s) => s.setWizardProvider);
   const setOpenRouterModel = useAppStore((s) => s.setOpenRouterModel);
+  const storedHardware = useAppStore((s) => s.hardwareInfo);
 
-  const [step, setStep] = useState<StepId>(0);
-  const [saving, setSaving] = useState(false);
+  const [step, setStep] = useState<Step>(0);
+  const [path, setPath] = useState<Path | null>(null);
+  const [provider, setProvider] = useState<ProviderId>('openrouter');
+  const [providerKey, setProviderKey] = useState('');
+  const [saved, setSaved] = useState<Partial<Record<ProviderId, 'verified' | 'unverified'>>>(
+    () => (hasProviderKey ? { openrouter: 'verified' } : {}),
+  );
+  const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [pickedModel, setPickedModel] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [hardware, setHardware] = useState<HardwareInfo | null>(storedHardware);
+  const headingRef = useRef<HTMLHeadingElement>(null);
 
-  const finish = () => {
+  const savedCount = Object.keys(saved).length;
+  const currentProvider = PROVIDERS.find((p) => p.id === provider)!;
+
+  useEffect(() => {
+    if (hardware) return;
+    let cancelled = false;
+    invokeUnpinned<HardwareInfo>('detect_hardware')
+      .then((hw) => { if (!cancelled) setHardware(hw); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [hardware]);
+
+  // Move focus to the new step's heading so keyboard and screen-reader users
+  // land on the content that just changed.
+  useEffect(() => {
+    headingRef.current?.focus();
+  }, [step]);
+
+  const finish = (opts?: { openWizard?: boolean }) => {
     markOnboardingDone();
+    if (opts?.openWizard) {
+      try { sessionStorage.setItem(OPEN_WIZARD_FLAG, '1'); } catch { /* storage unavailable */ }
+      window.dispatchEvent(new CustomEvent('navigate-to-library'));
+    }
     onFinished();
   };
 
-  const next = () => setStep((s) => Math.min(3, s + 1) as StepId);
-  const back = () => setStep((s) => Math.max(0, s - 1) as StepId);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        markOnboardingDone();
+        onFinished();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onFinished]);
 
-
-
-  const pickModel = (id: string) => {
-    setPickedModel(id);
-    setWizardProvider('openrouter');
-    setOpenRouterModel(id);
+  const saveKey = async () => {
+    const key = providerKey.trim();
+    if (!key) {
+      setError(`Paste your ${currentProvider.name} API key first.`);
+      return;
+    }
+    if (!key.startsWith(currentProvider.prefix)) {
+      setError(`${currentProvider.name} keys start with ${currentProvider.prefix}. Check the key, or pick the provider it came from.`);
+      return;
+    }
+    setChecking(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await checkProviderKey(provider, key);
+      if (result === 'invalid') {
+        setError(`${currentProvider.name} rejected this key. Copy it again from your ${currentProvider.name} dashboard.`);
+        return;
+      }
+      await invokeUnpinned('set_app_secret', { name: provider, value: key });
+      if (provider === 'openrouter') {
+        setOpenRouterApiKey(key);
+        setWizardProvider('openrouter');
+        setOpenRouterModel('deepseek/deepseek-v4-flash-0731');
+      } else if (provider === 'claude') {
+        setClaudeApiKey(key);
+        setWizardProvider('claude');
+      } else {
+        setOpenAiApiKey(key);
+        setWizardProvider('openai');
+      }
+      setSaved((prev) => ({ ...prev, [provider]: result === 'valid' ? 'verified' : 'unverified' }));
+      setProviderKey('');
+      if (result === 'unreachable') {
+        setNotice(`Saved, but ${currentProvider.name} could not be reached to check the key. If requests fail, re-enter it in Settings.`);
+      }
+    } catch (err) {
+      setError(`Could not save the key: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setChecking(false);
+    }
   };
 
-  const railButton = (target: StepId) => {
-    if (target <= step) setStep(target);
-  };
+  const budget = hardware ? memoryBudget(hardware) : null;
+  const top = budget ? largestFit(fitRungs(budget)) : null;
+  const machineLine = hardware && budget
+    ? `${hardware.selected_gpu_name || hardware.gpu_name}, ${formatGb(budget.gb)} for models. ${top ? `Comfortable up to ${top.sizeB}B parameters.` : 'Best with models under 3B parameters.'}`
+    : null;
+
+  const canContinue = path === 'local' || savedCount > 0;
 
   return (
-    // The overlay must never cover the window chrome: top-10 keeps the
-    // title bar draggable, and the 8px inset on the other sides leaves the
-    // undecorated-window resize borders reachable.
-    <div className="fixed top-10 left-2 right-2 bottom-2 z-[100] flex rounded-xl overflow-hidden bg-[#0b1118] text-[#d6dfe9]">
-      {/* ── Left rail ─────────────────────────────────────────────── */}
-      <aside className="flex w-[300px] shrink-0 flex-col border-r border-[rgba(214,228,243,0.06)] bg-[#090e14]">
-        <div className="flex items-center gap-3 px-6 pt-7 pb-5">
-          <img src="/animation-logo.gif" alt="" className="h-9 w-9 rounded-lg object-contain" />
-          <div>
-            <div className="font-display text-[15px] tracking-display">OpenLLM Studio</div>
-            <div className="text-[10px] uppercase tracking-[0.14em] text-[#627181]">setup</div>
-          </div>
-        </div>
-
-        <nav className="mt-2 flex-1 px-3">
-          {STEPS.map((s) => {
-            const active = s.id === step;
-            const complete = s.id < step;
-            return (
-              <button
-                key={s.id}
-                type="button"
-                onClick={() => railButton(s.id)}
-                className={`flex w-full items-start gap-3 rounded-xl px-3 py-3 text-left transition-colors ${
-                  active ? 'bg-[rgba(247,164,29,0.1)]' : 'hover:bg-[rgba(214,228,243,0.04)]'
-                }`}
-              >
-                <span
-                  className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-[11px] font-mono ${
-                    complete
-                      ? 'border-[#f7a41d] bg-[#f7a41d] text-[#1b1203]'
-                      : active
-                        ? 'border-[#f7a41d] text-[#f7a41d]'
-                        : 'border-[rgba(214,228,243,0.18)] text-[#627181]'
-                  }`}
-                >
-                  {complete ? '✓' : s.id + 1}
-                </span>
-                <span>
-                  <span className={`block text-[13px] ${active ? 'text-[#eef3f8]' : 'text-[#8d9cac]'}`}>{s.label}</span>
-                  <span className="mt-0.5 block text-[11px] leading-snug text-[#627181]">{s.hint}</span>
-                </span>
-              </button>
-            );
-          })}
-        </nav>
-
-        <div className="border-t border-[rgba(214,228,243,0.06)] px-6 py-4">
-          <div className="flex items-center gap-2 font-mono text-[11px]">
-            <span className={`h-1.5 w-1.5 rounded-full ${dbReady ? 'bg-[#5fd3b3]' : 'bg-[#E07070]'}`} />
-            <span className="text-[#627181]">{dbReady ? 'local database ready' : 'checking database…'}</span>
-          </div>
-          <button
-            type="button"
-            onClick={finish}
-            className="mt-3 text-[11px] text-[#627181] hover:text-[#d6dfe9] transition-colors"
-          >
-            Skip setup — explore first
-          </button>
-        </div>
-      </aside>
-
-      {/* ── Content panel ─────────────────────────────────────────── */}
-      <main className="relative flex min-w-0 flex-1 flex-col overflow-y-auto">
-        <button
-          type="button"
-          onClick={finish}
-          className="absolute right-6 top-6 rounded-lg px-3 py-1.5 text-[12px] text-[#627181] hover:bg-[rgba(214,228,243,0.05)] hover:text-[#d6dfe9] transition-colors"
-        >
-          Skip
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="onboarding-heading"
+      // Keep clear of the window chrome: top-10 leaves the title bar draggable,
+      // the 8px inset leaves the undecorated-window resize borders reachable.
+      className="fixed top-10 left-2 right-2 bottom-2 z-[100] flex flex-col overflow-hidden rounded-xl bg-[#0b1118] text-[#d6dfe9]"
+    >
+      <header className="flex items-center justify-end px-8 py-4">
+        <button type="button" onClick={() => finish()} className={QUIET_BTN}>
+          Skip setup
         </button>
+      </header>
 
-        <div className="mx-auto flex w-full max-w-[640px] flex-1 flex-col justify-center px-12 py-12">
+      <main className="flex min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto flex w-full max-w-[560px] flex-col justify-center px-8 pb-16">
+          <StepMarker step={step} />
+
           {step === 0 && (
-            <div className="animate-fade-in-soft">
-              <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#f7a41d]">onboarding</div>
-              <h1 className="mt-3 font-display text-[40px] leading-tight tracking-display">
-                Your AI workspace,
-                <br />
-                <span className="text-[#8d9cac]">entirely on your machine.</span>
+            <div>
+              <h1 id="onboarding-heading" ref={headingRef} tabIndex={-1} className={`${H1_BASE} text-[40px] leading-[1.08]`}>
+                Run open models on your own computer.
               </h1>
-              <p className="mt-5 max-w-[520px] text-[14px] leading-relaxed text-[#8d9cac]">
-                A terminal-native coding agent, model management, and a full local runtime —
-                with your files, your keys, and nothing leaving this computer unless you connect a provider.
+              <p className="mt-4 text-[15px] leading-relaxed text-[#8d9cac]">
+                Download open-source models and run them locally, then hand coding tasks to an agent that works inside your project folders. Nothing leaves this computer unless you connect a provider.
               </p>
-              <div className="mt-8 grid grid-cols-3 gap-3">
-                {[
-                  ['Agent', 'Multi-step coding with tools, approvals, and verification'],
-                  ['Models', 'Local runtimes or any provider through one key'],
-                  ['Privacy', 'Local-first by default — cloud only when you choose'],
-                ].map(([title, blurb]) => (
-                  <div key={title} className="rounded-xl border border-[rgba(214,228,243,0.06)] bg-[#101820] p-4">
-                    <div className="text-[12px] text-[#d6dfe9]">{title}</div>
-                    <div className="mt-1.5 text-[11px] leading-snug text-[#627181]">{blurb}</div>
-                  </div>
-                ))}
-              </div>
+              {machineLine && (
+                <p className="mt-6 border-l-2 border-[#f7a41d] pl-4 text-[13px] leading-relaxed text-[#d6dfe9]">
+                  <span className="text-[#8d9cac]">This computer: </span>
+                  {machineLine}
+                </p>
+              )}
               <div className="mt-10 flex items-center gap-3">
-                <button
-                  type="button"
-                  onClick={next}
-                  className="rounded-xl bg-[#f7a41d] px-6 py-2.5 text-[13px] font-medium text-[#1b1203] hover:bg-[#e0920f] transition-colors"
-                >
-                  Get started →
+                <button type="button" onClick={() => setStep(1)} className={PRIMARY_BTN}>
+                  Get started
                 </button>
-                <span className="font-mono text-[11px] text-[#627181]">takes under a minute</span>
+                <span className="text-[13px] text-[#627181]">Takes about a minute.</span>
               </div>
             </div>
           )}
 
           {step === 1 && (
-            <div className="animate-fade-in-soft">
-              <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#f7a41d]">step 2</div>
-              <h1 className="mt-3 font-display text-[32px] tracking-display">Connect your models</h1>
-              <p className="mt-3 max-w-[520px] text-[14px] leading-relaxed text-[#8d9cac]">
-                Optional — connect any provider you like, or skip entirely and use a local
-                runtime. Keys are stored in the encrypted vault on this machine.
-              </p>
-              <div className="mt-6 grid grid-cols-2 gap-3">
-                {PROVIDERS.map((p) => {
-                  const active = chosenProvider === p.id;
-                  const connected = savedProviders.has(p.id);
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => { setChosenProvider(p.id); setProviderKey(''); setError(null); }}
-                      className={"rounded-xl border px-4 py-3 text-left transition-colors " +
-                        (active
-                          ? 'border-[#f7a41d] bg-[#f7a41d]/10'
-                          : connected
-                            ? 'border-[#5fd3b3]/40 bg-[#101820]'
-                            : 'border-[rgba(214,228,243,0.08)] bg-[#101820] hover:border-[rgba(214,228,243,0.2)]')}
-                    >
-                      <span className="flex items-center justify-between text-[13px] text-[#d6dfe9]">
-                        {p.name}
-                        {connected && <span className="text-[10px] font-mono text-[#5fd3b3]">connected</span>}
-                      </span>
-                      <span className="mt-1 block text-[11px] text-[#627181]">{p.blurb}</span>
-                    </button>
-                  );
-                })}
+            <div>
+              <h1 id="onboarding-heading" ref={headingRef} tabIndex={-1} className={`${H1_BASE} text-[32px] leading-[1.1]`}>
+                How do you want to run models?
+              </h1>
+              <p className="mt-3 text-[14px] leading-relaxed text-[#8d9cac]">You can change this any time in Settings.</p>
+
+              <div role="radiogroup" aria-label="Where models run" className="mt-6 border-y border-[rgba(214,228,243,0.07)]">
+                <ChoiceRow
+                  checked={path === 'provider'}
+                  onSelect={() => { setPath('provider'); setError(null); }}
+                  title="Use a provider key"
+                  detail="Connect OpenRouter, Anthropic or OpenAI. Keys are stored encrypted on this computer."
+                />
+                <ChoiceRow
+                  checked={path === 'local'}
+                  onSelect={() => { setPath('local'); setError(null); }}
+                  title="Run a local model"
+                  detail="Download an open model and run it with llama.cpp. Prompts and code stay on this computer."
+                  last
+                />
               </div>
 
-              {chosenProvider && (
-                <div className="mt-5 max-w-[520px]">
-                  <label className="text-[11px] font-mono uppercase tracking-[0.14em] text-[#627181]">
-                    {PROVIDERS.find((p) => p.id === chosenProvider)?.keyLabel}
+              {path === 'provider' && (
+                <div className="mt-6">
+                  <div role="radiogroup" aria-label="Provider" className="flex flex-wrap gap-2">
+                    {PROVIDERS.map((p) => {
+                      const active = provider === p.id;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => { setProvider(p.id); setProviderKey(''); setError(null); setNotice(null); }}
+                          className={`rounded-md border px-3 py-1.5 text-[13px] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d] ${
+                            active ? 'border-[#f7a41d] bg-[#f7a41d]/10 text-[#eef3f8]' : 'border-[rgba(214,228,243,0.12)] text-[#8d9cac] hover:text-[#eef3f8]'
+                          }`}
+                        >
+                          {p.name}
+                          {saved[p.id] && <span className="ml-2 text-[11px] text-[#5fd3b3]">connected</span>}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <label htmlFor="onboarding-key" className="mt-5 block text-[13px] font-medium text-[#d6dfe9]">
+                    {currentProvider.name} API key
                   </label>
-                  <input
-                    type="password"
-                    value={providerKey}
-                    onChange={(e) => setProviderKey(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === 'Enter') void saveProviderKey(); }}
-                    placeholder={PROVIDERS.find((p) => p.id === chosenProvider)?.placeholder}
-                    autoFocus
-                    className="mt-2 w-full rounded-xl border border-[rgba(214,228,243,0.1)] bg-[#090e14] px-4 py-3 font-mono text-[13px] text-[#d6dfe9] placeholder-[#3e4a59] outline-none focus:border-[#f7a41d]/60"
-                  />
-                  {error && <p className="mt-2 text-[12px] text-[#E07070]">{error}</p>}
+                  <div className="mt-2 flex gap-2">
+                    <input
+                      id="onboarding-key"
+                      type="password"
+                      value={providerKey}
+                      onChange={(e) => { setProviderKey(e.target.value); setError(null); }}
+                      onKeyDown={(e) => { if (e.key === 'Enter') void saveKey(); }}
+                      placeholder={currentProvider.placeholder}
+                      autoComplete="off"
+                      spellCheck={false}
+                      aria-invalid={error ? true : undefined}
+                      aria-describedby={error ? 'onboarding-key-error' : undefined}
+                      className="min-w-0 flex-1 rounded-md border border-[rgba(214,228,243,0.12)] bg-[#070b10] px-3.5 py-2.5 font-mono text-[13px] text-[#eef3f8] placeholder-[#3e4a59] focus:border-[#f7a41d]/70 focus:outline-none"
+                    />
+                    <button type="button" onClick={() => void saveKey()} disabled={checking || !providerKey.trim()} className={PRIMARY_BTN}>
+                      {checking ? 'Checking…' : 'Save key'}
+                    </button>
+                  </div>
+                  {error && <p id="onboarding-key-error" role="alert" className="mt-2 text-[13px] leading-relaxed text-[#e07070]">{error}</p>}
+                  {notice && <p role="status" className="mt-2 text-[13px] leading-relaxed text-[#e6d25a]">{notice}</p>}
+                  {!error && !notice && saved[provider] === 'verified' && (
+                    <p role="status" className="mt-2 text-[13px] text-[#5fd3b3]">{currentProvider.name} key verified and saved.</p>
+                  )}
                 </div>
               )}
 
-              <div className="mt-6 flex items-center gap-3">
-                {chosenProvider && !savedProviders.has(chosenProvider) && (
-                  <button
-                    type="button"
-                    onClick={() => void saveProviderKey()}
-                    disabled={saving}
-                    className="rounded-xl bg-[#f7a41d] px-6 py-2.5 text-[13px] font-medium text-[#1b1203] hover:bg-[#e0920f] transition-colors disabled:opacity-50"
-                  >
-                    {saving ? 'Saving…' : 'Connect'}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={next}
-                  className="rounded-xl border border-[rgba(214,228,243,0.12)] px-6 py-2.5 text-[13px] text-[#d6dfe9] hover:bg-[rgba(214,228,243,0.05)] transition-colors"
-                >
-                  Continue →
+              {path === 'local' && (
+                <p className="mt-6 text-[13px] leading-relaxed text-[#8d9cac]">
+                  {machineLine ?? 'You will pick a model next.'} We will suggest files that fit.
+                </p>
+              )}
+
+              <div className="mt-10 flex items-center gap-3">
+                <button type="button" onClick={() => setStep(2)} disabled={!canContinue} className={PRIMARY_BTN}>
+                  Continue
                 </button>
-                <span className="font-mono text-[11px] text-[#627181]">optional — skip anytime</span>
+                <button type="button" onClick={() => setStep(0)} className={QUIET_BTN}>
+                  Back
+                </button>
+                {!canContinue && <span className="text-[13px] text-[#627181]">Choose an option, or skip setup.</span>}
               </div>
-              <p className="mt-5 max-w-[520px] font-mono text-[11px] leading-relaxed text-[#627181]">
-                prefer fully local? install a llama.cpp runtime from Models → binaries,
-                and every token stays on this machine.
-              </p>
             </div>
           )}
 
           {step === 2 && (
-            <div className="animate-fade-in-soft">
-              <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#f7a41d]">step 3</div>
-              <h1 className="mt-3 font-display text-[32px] tracking-display">Pick a starting model</h1>
-              <p className="mt-3 max-w-[520px] text-[14px] leading-relaxed text-[#8d9cac]">
-                You can switch any time from the model picker. {savedProviders.size > 0 ? 'These use your connected provider key(s).' : 'Connect a provider key first to use cloud models — or skip and pick later.'}
+            <div>
+              <h1 id="onboarding-heading" ref={headingRef} tabIndex={-1} className={`${H1_BASE} text-[32px] leading-[1.1]`}>
+                {savedCount > 0 ? 'You’re ready.' : 'One more step: add a model.'}
+              </h1>
+              <dl className="mt-6 text-[13px]">
+                <SummaryRow label="Provider keys" value={savedCount > 0 ? PROVIDERS.filter((p) => saved[p.id]).map((p) => p.name).join(', ') : 'None connected'} />
+                <SummaryRow label="Local models" value={savedCount > 0 && path !== 'local' ? 'Add one any time from Models' : 'Not downloaded yet'} />
+                <SummaryRow label="Key storage" value="Encrypted on this computer" last />
+              </dl>
+              <p className="mt-6 text-[14px] leading-relaxed text-[#8d9cac]">
+                {savedCount > 0
+                  ? 'Open a project folder to hand the agent a task, or start a chat.'
+                  : 'The agent and chat need a model on this computer. We will suggest ones that fit.'}
               </p>
-              <div className="mt-6 space-y-3">
-                {RECOMMENDED_MODELS.map((m) => {
-                  const selected = pickedModel === m.id;
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => pickModel(m.id)}
-                      disabled={savedProviders.size === 0}
-                      className={`flex w-full items-center justify-between rounded-xl border px-5 py-4 text-left transition-colors disabled:opacity-40 ${
-                        selected
-                          ? 'border-[#f7a41d] bg-[#f7a41d]/10'
-                          : 'border-[rgba(214,228,243,0.08)] bg-[#101820] hover:border-[rgba(214,228,243,0.2)]'
-                      }`}
-                    >
-                      <span>
-                        <span className="flex items-center gap-2 text-[14px] text-[#d6dfe9]">
-                          {m.name}
-                          <span className="rounded-full border border-[rgba(247,164,29,0.4)] px-2 py-0.5 text-[10px] font-mono uppercase tracking-wide text-[#f7a41d]">
-                            {m.tag}
-                          </span>
-                        </span>
-                        <span className="mt-1 block text-[12px] text-[#627181]">{m.blurb}</span>
-                      </span>
-                      {selected && (
-                        <svg className="h-5 w-5 shrink-0 text-[#f7a41d]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4">
-                          <path d="M5 13l4 4L19 7" strokeLinecap="round" strokeLinejoin="round" />
-                        </svg>
-                      )}
+              <div className="mt-10 flex items-center gap-3">
+                {savedCount > 0 ? (
+                  <button type="button" onClick={() => finish()} className={PRIMARY_BTN}>
+                    Open Studio
+                  </button>
+                ) : (
+                  <>
+                    <button type="button" onClick={() => finish({ openWizard: true })} className={PRIMARY_BTN}>
+                      Add a model
                     </button>
-                  );
-                })}
-              </div>
-              <div className="mt-8 flex items-center gap-3">
-                <button
-                  type="button"
-                  onClick={next}
-                  className="rounded-xl bg-[#f7a41d] px-6 py-2.5 text-[13px] font-medium text-[#1b1203] hover:bg-[#e0920f] transition-colors"
-                >
-                  {pickedModel ? 'Continue →' : 'Skip — I’ll pick later →'}
-                </button>
-                <button
-                  type="button"
-                  onClick={back}
-                  className="rounded-xl px-4 py-2.5 text-[12px] text-[#627181] hover:text-[#d6dfe9] transition-colors"
-                >
-                  ← Back
+                    <button type="button" onClick={() => finish()} className={QUIET_BTN}>
+                      Open Studio
+                    </button>
+                  </>
+                )}
+                <button type="button" onClick={() => setStep(1)} className={QUIET_BTN}>
+                  Back
                 </button>
               </div>
-            </div>
-          )}
-
-          {step === 3 && (
-            <div className="animate-fade-in-soft">
-              <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-[#f7a41d]/15">
-                <svg className="h-8 w-8 text-[#f7a41d]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                  <path d="M5 13l4 4L19 7" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-              </div>
-              <h1 className="mt-5 font-display text-[36px] tracking-display">Ready to build.</h1>
-              <p className="mt-4 max-w-[520px] text-[14px] leading-relaxed text-[#8d9cac]">
-                Open the <span className="text-[#d6dfe9]">Agent</span> tab, point it at a project folder,
-                and describe what you want. It reads, edits, runs, and verifies — every change reviewable.
-              </p>
-              <div className="mt-8 space-y-2 font-mono text-[12px] text-[#627181]">
-                <div><span className="text-[#8d9cac]">model</span> — {pickedModel ?? 'choose one in the picker'}</div>
-                <div><span className="text-[#8d9cac]">key</span> — {savedProviders.size > 0 ? 'saved to encrypted vault' : 'not set (local runtime still works)'}</div>
-                <div><span className="text-[#8d9cac]">database</span> — {dbReady ? 'ready' : 'checking…'}</div>
-              </div>
-              <button
-                type="button"
-                onClick={finish}
-                className="mt-10 rounded-xl bg-[#f7a41d] px-8 py-3 text-[14px] font-medium text-[#1b1203] hover:bg-[#e0920f] transition-colors"
-              >
-                Open Studio →
-              </button>
             </div>
           )}
         </div>
-
-        {/* footer nav */}
-        {step > 0 && (
-          <div className="absolute bottom-6 left-12">
-            <button
-              type="button"
-              onClick={back}
-              className="rounded-lg px-3 py-1.5 text-[12px] text-[#627181] hover:bg-[rgba(214,228,243,0.05)] hover:text-[#d6dfe9] transition-colors"
-            >
-              ← Back
-            </button>
-          </div>
-        )}
       </main>
+    </div>
+  );
+}
+
+function StepMarker({ step }: { step: Step }) {
+  return (
+    <div className="mb-8 flex items-center gap-3">
+      <div className="flex gap-1.5" aria-hidden="true">
+        {[0, 1, 2].map((i) => (
+          <span key={i} className={`h-1 w-8 rounded-full ${i <= step ? 'bg-[#f7a41d]' : 'bg-[#243040]'}`} />
+        ))}
+      </div>
+      <span className="text-[12px] text-[#627181]">Step {step + 1} of 3</span>
+    </div>
+  );
+}
+
+function ChoiceRow({ checked, onSelect, title, detail, last }: { checked: boolean; onSelect: () => void; title: string; detail: string; last?: boolean }): ReactNode {
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={checked}
+      onClick={onSelect}
+      className={`flex w-full items-start gap-3.5 px-1 py-4 text-left transition-colors hover:bg-[rgba(214,228,243,0.03)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d] ${last ? '' : 'border-b border-[rgba(214,228,243,0.07)]'}`}
+    >
+      <span className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${checked ? 'border-[#f7a41d]' : 'border-[rgba(214,228,243,0.25)]'}`} aria-hidden="true">
+        {checked && <span className="h-2 w-2 rounded-full bg-[#f7a41d]" />}
+      </span>
+      <span>
+        <span className="block text-[14px] font-medium text-[#eef3f8]">{title}</span>
+        <span className="mt-0.5 block text-[13px] leading-relaxed text-[#8d9cac]">{detail}</span>
+      </span>
+    </button>
+  );
+}
+
+function SummaryRow({ label, value, last }: { label: string; value: string; last?: boolean }) {
+  return (
+    <div className={`flex items-baseline justify-between gap-6 border-t border-[rgba(214,228,243,0.07)] py-2.5 ${last ? 'border-b' : ''}`}>
+      <dt className="text-[#8d9cac]">{label}</dt>
+      <dd className="text-right text-[#d6dfe9]">{value}</dd>
     </div>
   );
 }

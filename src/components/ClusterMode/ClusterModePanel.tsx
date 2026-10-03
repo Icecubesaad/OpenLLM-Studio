@@ -1,15 +1,11 @@
 import { useEffect, useState, useCallback } from 'react';
 import type { ClusterWorker } from '../../lib/types';
-import {
-  getClusterStatus,
-  listClusterWorkers,
-  discoverClusterWorkers,
-  setClusterModeEnabled,
-} from '../../lib/tauri';
+import { getClusterStatus, listClusterWorkers, discoverClusterWorkers, setClusterModeEnabled, removeClusterWorker } from '../../lib/tauri';
 import { ClusterOverviewPanel } from './ClusterOverviewPanel';
 import { ClusterMetricsDashboard } from './ClusterMetricsDashboard';
 import { AddWorkerModal } from './AddWorkerModal';
 import { ClusterSecurityPanel } from './ClusterSecurityPanel';
+import { Button, ConfirmDialog, Notice, PageHeader, cx, errorMessage } from '../settings/SettingsKit';
 
 type ClusterSubTab = 'workers' | 'metrics' | 'security';
 
@@ -19,46 +15,32 @@ const subTabs: { id: ClusterSubTab; label: string }[] = [
   { id: 'security', label: 'Security' },
 ];
 
-const demoWorker: ClusterWorker = {
-  id: 'demo-worker-1',
-  host: 'localhost',
-  port: 11435,
-  os: 'Linux',
-  gpuBackend: 'nvidia',
-  vramTotalGb: 24,
-  vramFreeGb: 18,
-  status: 'online',
-  loadedModels: ['llama3.1:8b'],
-};
-
 const COACHMARK_KEY = 'cluster-mode-coachmark-dismissed';
 
 export function ClusterModePanel() {
   const [enabled, setEnabled] = useState(false);
-  const [workers, setWorkers] = useState<ClusterWorker[]>([demoWorker]);
+  const [workers, setWorkers] = useState<ClusterWorker[]>([]);
   const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [activeSubTab, setActiveSubTab] = useState<ClusterSubTab>('workers');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [showCoachmark, setShowCoachmark] = useState(false);
+  const [pendingRemove, setPendingRemove] = useState<ClusterWorker | null>(null);
+  const [removing, setRemoving] = useState(false);
 
   const loadClusterState = useCallback(async () => {
-    if (!enabled) {
-      return;
-    }
     setIsLoading(true);
+    setError(null);
     try {
-      const [status, workerList] = await Promise.all([
-        getClusterStatus(),
-        listClusterWorkers(),
-      ]);
+      const [status, workerList] = await Promise.all([getClusterStatus(), listClusterWorkers()]);
       setEnabled(status.enabled);
-      setWorkers(workerList);
-    } catch (error) {
-      console.error('Failed to load cluster state:', error);
+      setWorkers(workerList ?? []);
+    } catch (e) {
+      setError(`Couldn’t read the cluster: ${errorMessage(e)}`);
     } finally {
       setIsLoading(false);
     }
-  }, [enabled]);
+  }, []);
 
   useEffect(() => {
     void loadClusterState();
@@ -67,47 +49,49 @@ export function ClusterModePanel() {
   const handleToggleEnabled = useCallback(async () => {
     const next = !enabled;
     setEnabled(next);
+    setError(null);
     try {
       await setClusterModeEnabled(next);
-    } catch (error) {
-      console.error('Failed to set cluster mode:', error);
+    } catch (e) {
       setEnabled((prev) => !prev);
+      setError(`Couldn’t turn cluster mode ${next ? 'on' : 'off'}: ${errorMessage(e)}`);
     }
   }, [enabled]);
 
   const handleDiscover = useCallback(async () => {
     if (!enabled) return;
     setIsLoading(true);
+    setError(null);
     try {
-      const discovered = await discoverClusterWorkers();
-      setWorkers(discovered);
-    } catch (error) {
-      console.error('Failed to discover workers:', error);
+      setWorkers(await discoverClusterWorkers());
+    } catch (e) {
+      setError(`The scan didn’t finish: ${errorMessage(e)}`);
     } finally {
       setIsLoading(false);
     }
-  }, [enabled]);
-
-  const handleAddWorker = useCallback(() => {
-    if (!enabled) return;
-    setIsAddModalOpen(true);
   }, [enabled]);
 
   const handleWorkerAdded = useCallback(async () => {
-    setIsLoading(true);
     try {
-      const workerList = await listClusterWorkers();
-      setWorkers(workerList);
-    } catch (error) {
-      console.error('Failed to refresh worker list:', error);
-    } finally {
-      setIsLoading(false);
+      setWorkers(await listClusterWorkers());
+    } catch (e) {
+      setError(`The worker connected, but the list didn’t refresh: ${errorMessage(e)}`);
     }
   }, []);
 
-  const handleCloseAddModal = useCallback(() => {
-    setIsAddModalOpen(false);
-  }, []);
+  const handleRemove = async () => {
+    if (!pendingRemove) return;
+    setRemoving(true);
+    try {
+      await removeClusterWorker(pendingRemove.id);
+      setWorkers((prev) => prev.filter((w) => w.id !== pendingRemove.id));
+    } catch (e) {
+      setError(`Couldn’t remove ${pendingRemove.host}: ${errorMessage(e)}`);
+    } finally {
+      setRemoving(false);
+      setPendingRemove(null);
+    }
+  };
 
   useEffect(() => {
     try {
@@ -122,96 +106,89 @@ export function ClusterModePanel() {
     try {
       localStorage.setItem(COACHMARK_KEY, 'true');
     } catch {
-      // ignore storage errors
+      // Storage can be unavailable; the tip just shows again next time.
     }
   }, []);
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h2 className="font-display text-2xl tracking-display text-[#d6dfe9]">Cluster Mode</h2>
-        <p className="text-sm text-[#8d9cac] mt-1">Distribute inference across multiple worker nodes</p>
-      </div>
+    <div>
+      <PageHeader title="Cluster Mode" description="Distribute inference across multiple worker nodes on your network, so large models can use more than one GPU." />
 
       {showCoachmark && (
-        <div className="rounded-xl border border-[rgba(247,164,29,0.24)] bg-[rgba(247,164,29,0.08)] p-4">
-          <div className="flex items-start gap-3">
-            <div className="mt-0.5 h-4 w-4 rounded-full bg-[#f7a41d] flex items-center justify-center flex-shrink-0">
-              <span className="text-[9px] font-bold text-white">?</span>
-            </div>
-            <div className="flex-1">
-              <h3 className="text-sm font-medium text-[#d6dfe9]">Welcome to Cluster Mode</h3>
-              <p className="text-xs text-[#8d9cac] mt-1">
-                Cluster Mode lets you spread inference across multiple worker GPUs on your LAN.
-                Start by enabling cluster mode, then add a worker from the{' '}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveSubTab('workers');
-                    handleAddWorker();
-                  }}
-                  className="text-[#f7a41d] hover:underline font-medium"
-                >
-                  Workers tab
-                </button>{' '}
-                or use the mDNS discovery flow.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={dismissCoachmark}
-              className="text-[#8d9cac] hover:text-[#d6dfe9] transition-colors"
-              aria-label="Dismiss cluster mode coachmark"
-            >
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            </button>
-          </div>
+        <div className="mb-5">
+          <Notice
+            tone="info"
+            title="How it works"
+            action={
+              <Button variant="ghost" size="sm" onClick={dismissCoachmark} aria-label="Dismiss cluster mode coachmark">
+                Got it
+              </Button>
+            }
+          >
+            Turn cluster mode on, then add a worker by scanning your network or entering its address. Workers appear below once they connect.
+          </Notice>
         </div>
       )}
 
-      <div className="bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)] p-6">
-        <div className="flex items-center gap-2 mb-5 border-b border-[rgba(214,228,243,0.07)] pb-3">
-          {subTabs.map((tab) => {
-            const active = activeSubTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                onClick={() => setActiveSubTab(tab.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${active ? 'bg-[#f7a41d] text-[#1b1203]' : 'text-[#8d9cac] hover:text-[#1b1203] hover:bg-[rgba(214,228,243,0.05)]'}`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
+      {error && (
+        <div className="mb-5">
+          <Notice
+            tone="danger"
+            action={
+              <Button size="sm" onClick={() => void loadClusterState()}>
+                Try again
+              </Button>
+            }
+          >
+            {error}
+          </Notice>
         </div>
+      )}
 
-        {activeSubTab === 'workers' && (
-          <ClusterOverviewPanel
-            workers={workers}
-            enabled={enabled}
-            onToggleEnabled={handleToggleEnabled}
-            onAddWorker={handleAddWorker}
-            onDiscover={handleDiscover}
-          />
-        )}
-
-        {activeSubTab === 'metrics' && <ClusterMetricsDashboard />}
-
-        {activeSubTab === 'security' && <ClusterSecurityPanel />}
+      <div role="group" aria-label="Cluster sections" className="mb-6 inline-flex rounded-[10px] border border-[rgba(214,228,243,0.12)] bg-[#070b10] p-0.5">
+        {subTabs.map((tab) => {
+          const active = activeSubTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              aria-pressed={active}
+              onClick={() => setActiveSubTab(tab.id)}
+              className={cx(
+                'h-8 rounded-lg px-4 text-[12px] font-medium transition-colors focus-visible:rounded-lg motion-reduce:transition-none',
+                active ? 'bg-[#263242] text-[#eef3f8] shadow-[inset_0_0_0_1px_rgba(247,164,29,0.55)]' : 'text-[#8d9cac] hover:text-[#eef3f8]',
+              )}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
       </div>
 
-      {isLoading && (
-        <div className="fixed bottom-4 right-4 rounded-lg bg-[#151e27] border border-[rgba(214,228,243,0.07)] px-3 py-2 text-xs text-[#8d9cac]">
-          Loading cluster…
-        </div>
+      {activeSubTab === 'workers' && (
+        <ClusterOverviewPanel
+          workers={workers}
+          enabled={enabled}
+          loading={isLoading}
+          onToggleEnabled={() => void handleToggleEnabled()}
+          onAddWorker={() => enabled && setIsAddModalOpen(true)}
+          onDiscover={() => void handleDiscover()}
+          onRemoveWorker={setPendingRemove}
+        />
       )}
+      {activeSubTab === 'metrics' && <ClusterMetricsDashboard />}
+      {activeSubTab === 'security' && <ClusterSecurityPanel />}
 
-      <AddWorkerModal
-        isOpen={isAddModalOpen}
-        onClose={handleCloseAddModal}
-        onAdded={handleWorkerAdded}
+      <AddWorkerModal isOpen={isAddModalOpen} onClose={() => setIsAddModalOpen(false)} onAdded={() => void handleWorkerAdded()} />
+
+      <ConfirmDialog
+        open={pendingRemove !== null}
+        title={`Remove ${pendingRemove ? `${pendingRemove.host}:${pendingRemove.port}` : 'this worker'}?`}
+        description="Jobs stop routing to it. You can add it again later, which issues a new token."
+        confirmLabel="Remove worker"
+        busy={removing}
+        onConfirm={() => void handleRemove()}
+        onCancel={() => !removing && setPendingRemove(null)}
       />
     </div>
   );

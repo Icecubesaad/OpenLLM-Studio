@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { BorderBeam } from 'border-beam';
+import { ThinkingOrb } from 'thinking-orbs';
 import type { ClusterGpuBackend, ClusterWorker } from '../../lib/types';
+import { Notice, errorMessage, usePrefersReducedMotion } from '../settings/SettingsKit';
 import {
   addClusterWorkerByIp,
   discoverClusterWorkers,
@@ -65,6 +68,10 @@ export function AddWorkerModal({ isOpen, onClose, onAdded }: AddWorkerModalProps
   const [manualGpu, setManualGpu] = useState<ClusterGpuBackend>('nvidia');
   const [manualError, setManualError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [discoverError, setDiscoverError] = useState<string | null>(null);
+  const [addError, setAddError] = useState<string | null>(null);
+  const [timedOut, setTimedOut] = useState(false);
+  const reduceMotion = usePrefersReducedMotion();
 
   const hostInputRef = useRef<HTMLInputElement>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -100,6 +107,9 @@ export function AddWorkerModal({ isOpen, onClose, onAdded }: AddWorkerModalProps
     setManualGpu('nvidia');
     setManualError(null);
     setIsSubmitting(false);
+    setDiscoverError(null);
+    setAddError(null);
+    setTimedOut(false);
   };
 
   const handleClose = () => {
@@ -109,12 +119,14 @@ export function AddWorkerModal({ isOpen, onClose, onAdded }: AddWorkerModalProps
 
   const runDiscovery = async () => {
     setIsDiscovering(true);
+    setDiscoverError(null);
     try {
       const workers = await discoverClusterWorkers();
       setDiscovered(workers);
     } catch (error) {
       console.error('Failed to discover workers:', error);
       setDiscovered([]);
+      setDiscoverError(`The scan didn’t finish: ${errorMessage(error)}. You can still add a worker by address on the Manual tab.`);
     } finally {
       setIsDiscovering(false);
     }
@@ -122,6 +134,7 @@ export function AddWorkerModal({ isOpen, onClose, onAdded }: AddWorkerModalProps
 
   const waitForWorkerOnline = async (host: string, port: number) => {
     abortPollRef.current = false;
+    setTimedOut(false);
     setPhase('waiting');
     setPendingHost(host);
 
@@ -149,13 +162,14 @@ export function AddWorkerModal({ isOpen, onClose, onAdded }: AddWorkerModalProps
       }
       if (attempts >= maxAttempts) {
         clearPoll();
-        // Keep in waiting state; user can close and retry
+        setTimedOut(true);
       }
     }, 1000);
   };
 
   const handleAddDiscovered = async (worker: ClusterWorker) => {
     if (phase !== 'idle') return;
+    setAddError(null);
     try {
       const response = await addClusterWorkerByIp({
         id: generateWorkerId(),
@@ -171,6 +185,7 @@ export function AddWorkerModal({ isOpen, onClose, onAdded }: AddWorkerModalProps
       void waitForWorkerOnline(worker.host, worker.port);
     } catch (error) {
       console.error('Failed to add discovered worker:', error);
+      setAddError(`Couldn’t add ${worker.host}:${worker.port}: ${errorMessage(error)}. Check that the worker is running and reachable.`);
     }
   };
 
@@ -222,6 +237,16 @@ export function AddWorkerModal({ isOpen, onClose, onAdded }: AddWorkerModalProps
   };
 
   useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') handleClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
+
+  useEffect(() => {
     if (isOpen) {
       abortPollRef.current = false;
       void runDiscovery();
@@ -258,26 +283,33 @@ export function AddWorkerModal({ isOpen, onClose, onAdded }: AddWorkerModalProps
       </button>
 
       <div>
-        <h3 className="text-lg font-medium text-[#eef3f8]">Add Worker</h3>
+        <h3 id="add-worker-title" className="text-lg font-medium text-[#eef3f8]">Add Worker</h3>
         <p className="text-sm text-[#8d9cac]">
           Add a worker node to distribute inference across your cluster.
         </p>
       </div>
 
       {phase === 'waiting' && (
-        <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-[rgba(214,228,243,0.07)] bg-[#101820] p-8 text-center">
-          <div className="h-8 w-8 animate-spin rounded-full border-2 border-[#f7a41d] border-t-transparent" />
-          <p className="text-sm font-medium text-[#eef3f8]">Waiting for worker to connect…</p>
-          <p className="text-xs text-[#8d9cac]">
-            Run the installer command on the worker node, then keep this window open.
-          </p>
-        </div>
+        <BorderBeam size="line" colorVariant="sunset" theme="dark" active={!timedOut && !reduceMotion}>
+          <div className="flex flex-col items-start gap-3 rounded-[10px] border border-[rgba(214,228,243,0.09)] bg-[#101820] p-5">
+            <div className="flex items-center gap-2.5" role="status">
+              {!timedOut && <ThinkingOrb state="connecting" size={20} />}
+              <p className="text-sm font-medium text-[#eef3f8]">Waiting for worker to connect…</p>
+            </div>
+            <p className="text-xs leading-relaxed text-[#8d9cac]">Run the command below on the worker node, then keep this window open.</p>
+            {timedOut && (
+              <Notice tone="warn" title="The worker hasn’t connected yet">
+                Check that the installer finished and the worker can reach this computer. You can close this window and try again.
+              </Notice>
+            )}
+          </div>
+        </BorderBeam>
       )}
 
       {phase === 'connected' && addedWorker && (
         <div className="space-y-4 rounded-xl border border-[rgba(214,228,243,0.07)] bg-[#101820] p-5">
           <div className="flex items-start gap-3">
-            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#2d3b2d] text-[#5fd3b3]">
+            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[rgba(95,211,179,0.12)] text-[#5fd3b3]">
               <svg
                 className="h-4 w-4"
                 viewBox="0 0 24 24"
@@ -293,7 +325,7 @@ export function AddWorkerModal({ isOpen, onClose, onAdded }: AddWorkerModalProps
             <div>
               <p className="text-sm font-medium text-[#eef3f8]">Worker connected</p>
               <p className="text-xs text-[#8d9cac]">
-                {addedWorker.host}:{addedWorker.port} is now online.
+                <span className="font-mono text-[#d6dfe9]">{addedWorker.host}:{addedWorker.port}</span> is now online.
               </p>
             </div>
           </div>
@@ -356,9 +388,12 @@ export function AddWorkerModal({ isOpen, onClose, onAdded }: AddWorkerModalProps
                 </button>
               </div>
 
+              {discoverError && <Notice tone="warn">{discoverError}</Notice>}
+              {addError && <Notice tone="danger">{addError}</Notice>}
+
               {isDiscovering && discovered.length === 0 && (
                 <div className="flex items-center justify-center gap-2 rounded-xl border border-dashed border-[rgba(214,228,243,0.1)] bg-[#101820] py-10">
-                  <div className="h-4 w-4 animate-spin rounded-full border-2 border-[#f7a41d] border-t-transparent" />
+                  <ThinkingOrb state="searching" size={20} />
                   <span className="text-xs text-[#8d9cac]">Discovering workers…</span>
                 </div>
               )}
@@ -477,7 +512,7 @@ export function AddWorkerModal({ isOpen, onClose, onAdded }: AddWorkerModalProps
               </div>
 
               {manualError && (
-                <p className="text-xs text-[#c15f5c]">{manualError}</p>
+                <p className="text-xs text-[#e07070]">{manualError}</p>
               )}
 
               <button
@@ -495,7 +530,7 @@ export function AddWorkerModal({ isOpen, onClose, onAdded }: AddWorkerModalProps
       {(phase === 'waiting' || phase === 'connected') && (
         <div className="space-y-2 rounded-xl border border-[rgba(214,228,243,0.07)] bg-[#101820] p-4">
           <div className="flex items-center justify-between">
-            <label className="text-xs font-medium text-[#8d9cac]">Installer command</label>
+            <p className="text-xs font-medium text-[#8d9cac]">Installer command</p>
             <button
               type="button"
               onClick={() => void handleCopy(installerCommand)}
@@ -529,7 +564,12 @@ export function AddWorkerModal({ isOpen, onClose, onAdded }: AddWorkerModalProps
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-      <div className="relative w-full max-w-lg rounded-xl border border-[rgba(214,228,243,0.07)] bg-[#151e27] p-6 shadow-xl">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="add-worker-title"
+        className="relative w-full max-w-lg rounded-[14px] border border-[rgba(214,228,243,0.12)] bg-[#151e27] p-6 shadow-xl"
+      >
         {modalContent}
       </div>
     </div>

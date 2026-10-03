@@ -3,7 +3,7 @@ import { getExternalModelPaths, addExternalModelPath, removeExternalModelPath, l
 import { openFolderDialog } from '../lib/coding/tauri';
 import type { ExternalModelPath } from '../lib/types';
 import { useAppStore } from '../store/appStore';
-import { SettingsGroup, SettingsRow, GroupHeader } from './settings/SettingsKit';
+import { Button, LoadingRows, Notice, Section, SettingsGroup, SettingsRow, StatusPill, errorMessage } from './settings/SettingsKit';
 
 interface ExternalModelsSectionProps {
   dbPath: string;
@@ -19,130 +19,114 @@ export function ExternalModelsSection({ dbPath }: ExternalModelsSectionProps) {
 
   const refreshGlobalModels = useCallback(async () => {
     try {
-      const models = await listModels();
-      setInstalledModels(models);
+      setInstalledModels(await listModels());
     } catch {
-      // Non-fatal — the local list still updates on next app-wide poll.
+      // Non-fatal — the list refreshes on the next app-wide poll.
     }
   }, [setInstalledModels]);
 
   const loadPaths = useCallback(async () => {
     try {
-      const data = await getExternalModelPaths(dbPath);
-      setPaths(data);
+      setPaths(await getExternalModelPaths(dbPath));
       setError(null);
-    } catch {
-      setError('Failed to load external model directories');
+    } catch (e) {
+      setError(`Couldn’t load your model folders: ${errorMessage(e)}`);
     } finally {
       setIsLoading(false);
     }
   }, [dbPath]);
 
   useEffect(() => {
-    loadPaths();
+    void loadPaths();
   }, [loadPaths]);
 
   const handleAdd = async () => {
+    setError(null);
+    if (!dbPath) {
+      setError('Settings aren’t ready yet. Wait a moment and try again.');
+      return;
+    }
+    setIsAdding(true);
     try {
-      setError(null);
-      if (!dbPath) {
-        setError('Settings database is not ready yet — please wait a moment and try again');
-        return;
-      }
       const selectedRaw = await openFolderDialog();
       if (!selectedRaw) return;
-      // Normalize: drop a trailing path separator so the same directory added
-      // again (e.g. "C:\models\" vs "C:\models") is treated as a duplicate
-      // rather than a confusing "directory does not exist" from the backend.
+      // Drop a trailing separator so "C:\models\" and "C:\models" count as one folder.
       const selected = selectedRaw.replace(/[\\/]+$/, '');
-
-      setIsAdding(true);
       await addExternalModelPath(dbPath, selected);
       await loadPaths();
       await refreshGlobalModels();
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to add directory';
-      // Surface a friendly message for the UNIQUE-constraint case.
-      if (/unique constraint failed/i.test(message)) {
-        setError('That directory is already registered');
-      } else {
-        setError(message);
-      }
+      const message = errorMessage(err);
+      setError(/unique constraint failed/i.test(message) ? 'That folder is already in the list.' : `Couldn’t add the folder: ${message}`);
     } finally {
       setIsAdding(false);
     }
   };
 
   const handleRemove = async (id: number) => {
+    setError(null);
+    setRemovingId(id);
     try {
-      setError(null);
-      setRemovingId(id);
       await removeExternalModelPath(dbPath, id);
       await loadPaths();
       await refreshGlobalModels();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to remove directory');
+      setError(`Couldn’t remove the folder: ${errorMessage(err)}`);
     } finally {
       setRemovingId(null);
     }
   };
 
   return (
-    <div>
-      <GroupHeader
-        title="External Model Directories"
-        action={
-          <button
-            onClick={handleAdd}
-            disabled={isAdding}
-            className="h-9 px-4 bg-[#eef3f8] hover:bg-white text-[#0b1118] rounded-lg text-xs font-medium transition-colors disabled:opacity-50 flex items-center gap-1.5"
-          >
-            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
-            </svg>
-            {isAdding ? 'Adding…' : 'Add Directory'}
-          </button>
-        }
-      />
-
+    <Section
+      id="external-models"
+      title="Other model folders"
+      description="Studio scans these folders for .gguf files and lists them with your downloads. Removing a folder here never deletes the files."
+      action={
+        <Button onClick={() => void handleAdd()} loading={isAdding}>
+          {isAdding ? 'Adding…' : 'Add folder'}
+        </Button>
+      }
+    >
       {error && (
-        <div className="mb-4 p-3 bg-[rgba(214,228,243,0.03)] border border-[rgba(214,228,243,0.1)] rounded-lg">
-          <p className="text-xs text-[#8d9cac]">{error}</p>
+        <div className="mb-3">
+          <Notice tone="danger">{error}</Notice>
         </div>
       )}
-
-      <div>
-        {isLoading ? (
-          <p className="text-xs text-[#627181]">Loading...</p>
-        ) : paths.length === 0 ? (
-          <SettingsGroup>
-            <SettingsRow title="No external directories" description="Added directories must contain .gguf files to be detected.">
-              <span />
-            </SettingsRow>
-          </SettingsGroup>
-        ) : (
-          <SettingsGroup>
-            {paths.map((extPath) => (
-              <SettingsRow
-                key={extPath.id}
-                title={<span className="font-mono text-[12.5px]">{extPath.path}</span>}
-                description={extPath.label || undefined}
+      {isLoading ? (
+        <LoadingRows rows={2} label="Loading model folders" />
+      ) : paths.length === 0 ? (
+        <SettingsGroup>
+          <SettingsRow
+            title="No extra folders yet"
+            description="Already have models from LM Studio, Ollama exports or a download folder? Add that folder and they show up here."
+          />
+        </SettingsGroup>
+      ) : (
+        <SettingsGroup>
+          {paths.map((extPath) => (
+            <SettingsRow
+              key={extPath.id}
+              title={<span className="break-all font-mono text-[12px]">{extPath.path}</span>}
+              description={extPath.label || undefined}
+            >
+              <StatusPill dot={false}>
+                {extPath.model_count} {extPath.model_count === 1 ? 'model' : 'models'}
+              </StatusPill>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => void handleRemove(extPath.id)}
+                loading={removingId === extPath.id}
+                aria-label={`Remove folder ${extPath.path}`}
               >
-                <span className="px-2 py-0.5 bg-[rgba(214,228,243,0.04)] border border-[rgba(214,228,243,0.08)] rounded-full text-[10px] text-[#8d9cac] font-mono">
-                  {extPath.model_count} {extPath.model_count === 1 ? 'model' : 'models'}
-                </span>
-                <button
-                  onClick={() => handleRemove(extPath.id)}
-                  disabled={removingId === extPath.id}
-                  className="h-8 px-3 text-xs font-medium text-[#E07070] hover:bg-[rgba(224,112,112,0.1)] rounded-lg transition-colors disabled:opacity-50"
-                >
-                  {removingId === extPath.id ? 'Removing...' : 'Remove'}
-                </button>
-              </SettingsRow>
-            ))}
-          </SettingsGroup>
-        )}
-      </div>
-    </div>
+                {removingId === extPath.id ? 'Removing…' : 'Remove'}
+              </Button>
+            </SettingsRow>
+          ))}
+        </SettingsGroup>
+      )}
+    </Section>
   );
 }
+

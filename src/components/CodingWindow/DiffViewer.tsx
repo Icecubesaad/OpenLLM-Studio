@@ -21,7 +21,7 @@ export interface DiffViewerProps {
  */
 function highlightCodeLine(line: string, tone: 'added' | 'removed' | 'unchanged'): ReactNode {
   const base =
-    tone === 'added' ? 'text-[#5fd3b3]' : tone === 'removed' ? 'text-[#E07070]' : 'text-[#8d9cac]';
+    tone === 'added' ? 'text-[#5fd3b3]' : tone === 'removed' ? 'text-[#e07070]' : 'text-[#8d9cac]';
   // Tokenize roughly: strings, comments, keywords, numbers, rest
   const parts: Array<{ text: string; className: string }> = [];
   const re =
@@ -357,20 +357,20 @@ export function DiffViewer({ oldText, newText, contextLines = 3 }: DiffViewerPro
                   isAdded
                     ? 'bg-[rgba(122,192,144,0.1)] border-l-2 border-l-[#5fd3b3]'
                     : isRemoved
-                    ? 'bg-[rgba(224,112,112,0.1)] border-l-2 border-l-[#E07070]'
+                    ? 'bg-[rgba(224,112,112,0.1)] border-l-2 border-l-[#e07070]'
                     : 'border-l-2 border-l-transparent'
                 }`}
                 data-diff-row={row.type}
               >
-                <span className="flex-shrink-0 w-9 text-right px-1 py-0.5 text-[10px] text-[#3e4a59] select-none border-r border-[rgba(214,228,243,0.05)]">
+                <span className="flex-shrink-0 w-9 text-right px-1 py-0.5 text-[10px] text-[#627181] select-none border-r border-[rgba(214,228,243,0.05)]">
                   {row.oldLine ?? ''}
                 </span>
-                <span className="flex-shrink-0 w-9 text-right px-1 py-0.5 text-[10px] text-[#3e4a59] select-none border-r border-[rgba(214,228,243,0.05)]">
+                <span className="flex-shrink-0 w-9 text-right px-1 py-0.5 text-[10px] text-[#627181] select-none border-r border-[rgba(214,228,243,0.05)]">
                   {row.newLine ?? ''}
                 </span>
                 <span
                   className={`flex-shrink-0 w-4 text-center py-0.5 select-none ${
-                    isAdded ? 'text-[#5fd3b3]' : isRemoved ? 'text-[#E07070]' : 'text-transparent'
+                    isAdded ? 'text-[#5fd3b3]' : isRemoved ? 'text-[#e07070]' : 'text-transparent'
                   }`}
                 >
                   {isAdded ? '+' : isRemoved ? '−' : ' '}

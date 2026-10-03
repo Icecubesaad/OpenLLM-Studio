@@ -538,7 +538,7 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
     }, [workspaceRoot]);
 
     return (
-      <div className="w-full h-full min-w-0 flex flex-col bg-[#090e14] text-[#eef3f8] pointer-events-auto overflow-hidden">
+      <div className="w-full h-full min-w-0 flex flex-col bg-[#101820] text-[#eef3f8] pointer-events-auto overflow-hidden">
         {/* ─── Mode 1: Rest Position (Document Viewer, Image 2) ─── */}
         {inspectorMode === 'rest' && (
           <DocumentViewer
@@ -558,25 +558,25 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
         {inspectorMode !== 'rest' && (
           <div className="w-full h-full flex flex-col min-h-0 overflow-hidden">
             {/* Header bar */}
-            <div className="flex items-center justify-between px-3 h-10 flex-shrink-0 border-b border-[rgba(214,228,243,0.06)] bg-[#070b10] min-w-0">
+            <div className="flex items-center justify-between px-3 h-12 flex-shrink-0 border-b border-[rgba(214,228,243,0.07)] bg-[#101820] min-w-0">
               {inspectorMode === 'detail' && view.type !== 'environment' ? (
                 <div className="flex items-center gap-2 min-w-0">
                   <button
                     type="button"
                     onClick={handleBack}
-                    className="p-1 rounded-md text-[#7a8a9c] hover:text-[#eef3f8] hover:bg-[rgba(214,228,243,0.04)] transition-colors"
-                    title="Back to Overview"
+                    className="p-1 rounded-md text-[#8d9cac] hover:text-[#eef3f8] hover:bg-[rgba(214,228,243,0.04)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
+                    title="Back to inspector"
                     aria-label="Back to overview"
                   >
                     <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
                       <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
                     </svg>
                   </button>
-                  <span className="font-display text-[15px] tracking-display text-[#d6dfe9] truncate">{viewTitle(view)}</span>
+                  <span className="text-[13px] font-medium text-[#eef3f8] truncate">{viewTitle(view)}</span>
                 </div>
               ) : (
                 <div className="flex items-center gap-2 min-w-0">
-                  <span className="font-display text-[15px] tracking-display text-[#d6dfe9] truncate">{viewTitle(view)}</span>
+                  <span className="text-[13px] font-medium text-[#eef3f8] truncate">{viewTitle(view)}</span>
                 </div>
               )}
 
@@ -585,8 +585,8 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
                 <button
                   type="button"
                   onClick={() => setInspectorMode('rest')}
-                  className="p-1.5 rounded-md text-[#7a8a9c] hover:text-[#eef3f8] hover:bg-[rgba(214,228,243,0.04)] transition-colors"
-                  title="Switch to Document View (Rest Position)"
+                  className="p-1.5 rounded-md text-[#8d9cac] hover:text-[#eef3f8] hover:bg-[rgba(214,228,243,0.04)] transition-colors"
+                  title="Show open documents"
                   aria-label="Switch to document view"
                 >
                   <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
@@ -737,13 +737,13 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
                 )}
 
                 {view.type === 'diff' && (
-                  <div className="w-full h-full overflow-auto p-4 bg-[#090e14]">
+                  <div className="w-full h-full overflow-auto p-4 bg-[#101820]">
                     {resolvedDiffLoading ? (
                       <div className="flex items-center justify-center h-full text-[12px] text-[#627181]">
                         Loading diff…
                       </div>
                     ) : resolvedDiffError ? (
-                      <div className="p-4 text-[12px] text-[#E07070]">
+                      <div className="p-4 text-[12px] text-[#e07070]">
                         Failed to load diff: {resolvedDiffError}
                       </div>
                     ) : activeEdit ? (
@@ -909,9 +909,9 @@ function AgentInspectorCards({
   return (
     <div className="space-y-3">
       {/* ─── Card 1: Git tools (Real Data) ─── */}
-      <div className="rounded-xl border border-[rgba(214,228,243,0.06)] bg-[#0e151c] overflow-hidden p-3 shadow-sm">
-        <div className="flex items-center justify-between pb-2 border-b border-[rgba(214,228,243,0.04)] mb-2">
-          <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#627181]">Git tools</span>
+      <div className="border-b border-[rgba(214,228,243,0.07)] pb-3">
+        <div className="flex items-center justify-between px-1 pb-1.5">
+          <h2 className="text-[12px] font-medium text-[#8d9cac]">Git tools</h2>
           <div className="flex items-center gap-1 text-[#627181]">
             <button
               type="button"
@@ -936,14 +936,14 @@ function AgentInspectorCards({
             className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-left hover:bg-[rgba(214,228,243,0.04)] transition-colors group"
           >
             <div className="flex items-center gap-2">
-              <svg className="w-4 h-4 text-[#7a8a9c] group-hover:text-[#eef3f8] transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+              <svg className="w-4 h-4 text-[#8d9cac] group-hover:text-[#eef3f8] transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
               </svg>
-              <span className="text-[12px] text-[#cbd5e0]">Changes</span>
+              <span className="text-[12px] text-[#d6dfe9]">Changes</span>
             </div>
             <span className="text-[11px] font-mono tabular-nums">
-              <span className="text-[#5fd3b3]">+{totalAdded.toLocaleString()}</span>{' '}
-              <span className="text-[#E07070]">-{totalRemoved.toLocaleString()}</span>
+              <span className="text-[#7fc8a9]">+{totalAdded.toLocaleString()}</span>{' '}
+              <span className="text-[#e07070]">-{totalRemoved.toLocaleString()}</span>
             </span>
           </button>
 
@@ -955,13 +955,13 @@ function AgentInspectorCards({
               className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-left hover:bg-[rgba(214,228,243,0.04)] transition-colors group"
             >
               <div className="flex items-center gap-2">
-                <svg className="w-4 h-4 text-[#7a8a9c] group-hover:text-[#eef3f8] transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+                <svg className="w-4 h-4 text-[#8d9cac] group-hover:text-[#eef3f8] transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
                   <line x1="6" y1="3" x2="6" y2="15" />
                   <circle cx="18" cy="6" r="3" />
                   <circle cx="6" cy="18" r="3" />
                   <path strokeLinecap="round" strokeLinejoin="round" d="M18 9a9 9 0 01-9 9" />
                 </svg>
-                <span className="text-[12px] text-[#cbd5e0] truncate">{currentBranch}</span>
+                <span className="text-[12px] text-[#d6dfe9] truncate">{currentBranch}</span>
               </div>
               <svg className="w-3.5 h-3.5 text-[#627181]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
@@ -1008,15 +1008,15 @@ function AgentInspectorCards({
             onClick={() => onViewChange({ type: 'git' })}
             className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-[rgba(214,228,243,0.04)] transition-colors group"
           >
-            <svg className="w-4 h-4 text-[#7a8a9c] group-hover:text-[#eef3f8] transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+            <svg className="w-4 h-4 text-[#8d9cac] group-hover:text-[#eef3f8] transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
               <circle cx="12" cy="12" r="3" />
               <path strokeLinecap="round" strokeLinejoin="round" d="M12 3v6m0 6v6" />
             </svg>
-            <span className="text-[12px] text-[#cbd5e0]">Commit or push</span>
+            <span className="text-[12px] text-[#d6dfe9]">Commit or push</span>
           </button>
 
           {branchError && (
-            <p role="alert" className="px-2.5 py-1.5 text-[11px] text-[#E07070] leading-relaxed">
+            <p role="alert" className="px-2.5 py-1.5 text-[11px] text-[#e07070] leading-relaxed">
               {branchError}
             </p>
           )}
@@ -1024,11 +1024,11 @@ function AgentInspectorCards({
       </div>
 
       {/* ─── Card 2: Plan — goal and progress merged ─── */}
-      <div className="rounded-xl border border-[rgba(214,228,243,0.06)] bg-[#0e151c] overflow-hidden p-3 shadow-sm">
-        <div className="flex items-center justify-between pb-2 border-b border-[rgba(214,228,243,0.04)] mb-2">
-          <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#627181]">Plan</span>
+      <div className="border-b border-[rgba(214,228,243,0.07)] pb-3">
+        <div className="flex items-center justify-between px-1 pb-1.5">
+          <h2 className="text-[12px] font-medium text-[#8d9cac]">Plan</h2>
           {totalStepsCount > 0 && (
-            <span className={`text-[10px] font-mono tabular-nums ${isGoalCompleted ? 'text-[#5fd3b3]' : 'text-[#7a8a9c]'}`}>
+            <span className={`text-[10px] font-mono tabular-nums ${isGoalCompleted ? 'text-[#5fd3b3]' : 'text-[#8d9cac]'}`}>
               {completedCount}/{totalStepsCount}
             </span>
           )}
@@ -1097,14 +1097,14 @@ function AgentInspectorCards({
             <button
               type="button"
               onClick={() => onViewChange({ type: 'tasks' })}
-              className="text-[11px] text-[#7a8a9c] hover:text-[#eef3f8] transition-colors pt-0.5"
+              className="text-[11px] text-[#8d9cac] hover:text-[#eef3f8] transition-colors pt-0.5"
             >
               Open tasks
             </button>
           </div>
         ) : (
           <div className="py-1.5">
-            <div className="text-[12px] text-[#7a8a9c] mb-0.5">No active plan</div>
+            <div className="text-[12px] text-[#8d9cac] mb-0.5">No active plan</div>
             <p className="text-[11px] text-[#627181] leading-relaxed">
               When the agent sets a goal or works through a checklist, it shows up here.
             </p>
@@ -1115,9 +1115,9 @@ function AgentInspectorCards({
       {/* ─── Capability groups — zcode-settings rail style ─── */}
       <div className="space-y-4 pt-1">
         <div>
-          <div className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#627181] px-1 mb-1">
+          <h2 className="text-[12px] font-medium text-[#8d9cac] px-1 mb-1">
             Agent capabilities
-          </div>
+          </h2>
           <div className="space-y-0.5">
             <InspectorRow
               icon={<SourcesIcon className="w-4 h-4" />}
@@ -1162,9 +1162,9 @@ function AgentInspectorCards({
         </div>
 
         <div>
-          <div className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#627181] px-1 mb-1">
-            Data &amp; statistics
-          </div>
+          <h2 className="text-[12px] font-medium text-[#8d9cac] px-1 mb-1">
+            Data and usage
+          </h2>
           <div className="space-y-0.5">
             <InspectorRow
               icon={<MetricsIcon className="w-4 h-4" />}
@@ -1205,8 +1205,8 @@ function InspectorRow({
       className="w-full flex items-center justify-between gap-2 px-2 py-[7px] rounded-lg text-left hover:bg-[rgba(214,228,243,0.04)] transition-colors group"
     >
       <div className="flex items-center gap-2 min-w-0">
-        <span className="w-4 h-4 flex items-center justify-center text-[#7a8a9c] group-hover:text-[#eef3f8] transition-colors">{icon}</span>
-        <span className="text-[12px] text-[#cbd5e0] truncate">{label}</span>
+        <span className="w-4 h-4 flex items-center justify-center text-[#8d9cac] group-hover:text-[#eef3f8] transition-colors">{icon}</span>
+        <span className="text-[12px] text-[#d6dfe9] truncate">{label}</span>
       </div>
       <div className="flex items-center gap-1.5 shrink-0">
         {stat}
@@ -1282,7 +1282,7 @@ function SourcesPanel({
               <button
                 type="button"
                 onClick={() => onRemoveContextFile?.(path)}
-                className="shrink-0 p-1 rounded-md text-[#627181] hover:text-[#E07070] hover:bg-[rgba(224,112,112,0.08)] transition-colors"
+                className="shrink-0 p-1 rounded-md text-[#627181] hover:text-[#e07070] hover:bg-[rgba(224,112,112,0.08)] transition-colors"
                 title={`Remove ${path}`}
               >
                 <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
@@ -1321,8 +1321,8 @@ function ReviewPanel({
       <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-[rgba(214,228,243,0.05)] min-w-0">
         <span className="text-[11px] text-[#8d9cac]">Changes</span>
         <span className="text-[11px] font-mono tabular-nums">
-          <span className="text-[#5fd3b3]">+{totalAdded.toLocaleString()}</span>{' '}
-          <span className="text-[#E07070]">-{totalRemoved.toLocaleString()}</span>
+          <span className="text-[#7fc8a9]">+{totalAdded.toLocaleString()}</span>{' '}
+          <span className="text-[#e07070]">-{totalRemoved.toLocaleString()}</span>
         </span>
       </div>
 
@@ -1377,10 +1377,10 @@ function ReviewPanel({
                   newText: edit.proposed ?? '',
                 });
               }}
-              className="w-full min-w-0 flex items-center justify-between gap-2 px-3 py-2 text-left rounded-lg border border-[rgba(214,228,243,0.06)] bg-[rgba(214,228,243,0.02)] hover:bg-[rgba(214,228,243,0.04)] transition-colors"
+              className="w-full min-w-0 flex items-center justify-between gap-2 px-3 py-2 text-left rounded-[10px] border border-[rgba(214,228,243,0.07)] bg-[rgba(214,228,243,0.02)] hover:bg-[rgba(214,228,243,0.04)] transition-colors"
             >
               <div className="flex items-center gap-2 min-w-0 overflow-hidden">
-                <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-medium bg-[rgba(214,228,243,0.05)] text-[#627181] uppercase shrink-0">
+                <span className="px-1.5 py-0.5 rounded-[6px] text-[10px] font-mono font-medium bg-[rgba(214,228,243,0.05)] text-[#627181] shrink-0">
                   {ext || 'file'}
                 </span>
                 <span className="text-[12px] text-[#d6dfe9] truncate font-mono" title={edit.path}>
@@ -1388,8 +1388,8 @@ function ReviewPanel({
                 </span>
               </div>
               <span className="text-[10px] font-mono tabular-nums shrink-0">
-                <span className="text-[#5fd3b3]">+{edit.addedLines}</span>{' '}
-                <span className="text-[#E07070]">-{edit.removedLines}</span>
+                <span className="text-[#7fc8a9]">+{edit.addedLines}</span>{' '}
+                <span className="text-[#e07070]">-{edit.removedLines}</span>
               </span>
             </button>
           );
@@ -1432,7 +1432,7 @@ function CommandHistoryPanel({
   }
 
   return (
-    <div className="w-full h-full flex bg-[#090e14]">
+    <div className="w-full h-full flex bg-[#101820]">
       <div className="w-1/3 min-w-0 h-full overflow-y-auto border-r border-[rgba(214,228,243,0.05)]">
         <div className="p-2 space-y-1">
           {commandHistory.map((item, index) => {
@@ -1464,7 +1464,7 @@ function CommandHistoryPanel({
         {selectedItem ? (
           <>
             <div className="shrink-0 p-3 border-b border-[rgba(214,228,243,0.05)]">
-              <span className="text-[10px] text-[#627181] uppercase tracking-[0.08em] font-semibold">
+              <span className="text-[12px] text-[#8d9cac] font-medium">
                 Command
               </span>
               <pre className="mt-1 text-[12px] font-mono whitespace-pre-wrap break-all text-[#d6dfe9]">

@@ -16,15 +16,14 @@ const CATEGORY_LABEL: Record<string, string> = {
   other: 'Other',
 };
 
-// Category dots stay inside the warm-dark palette: the coral accent plus the
-// muted violet/blue already used by the inspector, rather than a rainbow.
+// Category dots stay on the slate-and-amber palette rather than a rainbow.
 const CATEGORY_DOT: Record<string, string> = {
-  'developer-tools': 'bg-[#8C7BC9]',
-  data: 'bg-[#f7a41d]',
-  productivity: 'bg-[#6C8FB8]',
+  'developer-tools': 'bg-[#f7a41d]',
+  data: 'bg-[#ffc15e]',
+  productivity: 'bg-[#8d9cac]',
   search: 'bg-[#8d9cac]',
-  browser: 'bg-[#8C7BC9]',
-  ai: 'bg-[#A88BC9]',
+  browser: 'bg-[#d6dfe9]',
+  ai: 'bg-[#e0920f]',
   other: 'bg-[#627181]',
 };
 
@@ -34,7 +33,7 @@ function entryInitial(name: string): string {
 
 export function McpServerCard({ entry, installed, onInstall }: McpServerCardProps) {
   const requiredEnvCount = (entry.envSchema ?? []).filter((v) => v.required).length;
-  const dotClass = CATEGORY_DOT[entry.category] ?? 'bg-[#777]';
+  const dotClass = CATEGORY_DOT[entry.category] ?? 'bg-[#627181]';
 
   return (
     <div className="flex flex-col gap-2 p-3.5 bg-[rgba(214,228,243,0.02)] hover:bg-[rgba(214,228,243,0.045)] border border-[rgba(214,228,243,0.07)] hover:border-[rgba(214,228,243,0.14)] rounded-lg transition-colors">
@@ -49,12 +48,12 @@ export function McpServerCard({ entry, installed, onInstall }: McpServerCardProp
           <div className="flex items-center gap-1.5 flex-wrap">
             <span className="text-[13px] font-medium text-[#eef3f8] truncate">{entry.name}</span>
             {entry.official && (
-              <span className="px-1.5 py-0 text-[9px] uppercase tracking-wider rounded bg-[#1c2733] text-[#f7a41d] border border-[rgba(247,164,29,0.3)]">
+              <span className="px-1.5 py-0 text-[11px] rounded bg-[#1c2733] text-[#f7a41d] border border-[rgba(247,164,29,0.3)]">
                 Official
               </span>
             )}
             {!entry.official && (
-              <span className="px-1.5 py-0 text-[9px] uppercase tracking-wider rounded bg-[#1c2733] text-[#8d9cac] border border-[rgba(214,228,243,0.08)]">
+              <span className="px-1.5 py-0 text-[11px] rounded bg-[#1c2733] text-[#8d9cac] border border-[rgba(214,228,243,0.08)]">
                 Community
               </span>
             )}
@@ -79,7 +78,7 @@ export function McpServerCard({ entry, installed, onInstall }: McpServerCardProp
             : `${requiredEnvCount} env var${requiredEnvCount === 1 ? '' : 's'} required`}
         </div>
         {installed ? (
-          <span className="px-2.5 py-1 text-[10px] rounded bg-[#1f3a2a] text-[#b4ffcd] font-medium">
+          <span className="px-2.5 py-1 text-[10px] rounded bg-[rgba(95,211,179,0.10)] text-[#a8e0cf] font-medium">
             Installed
           </span>
         ) : (

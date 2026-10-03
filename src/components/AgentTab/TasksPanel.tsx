@@ -17,12 +17,12 @@ export function TasksPanel({ plan }: TasksPanelProps) {
     return (
       <div className="flex flex-col items-center justify-center h-full px-6 text-center">
         <div className="w-12 h-12 rounded-xl bg-[rgba(214,228,243,0.03)] flex items-center justify-center mb-3">
-          <svg className="w-5 h-5 text-[#3e4a59]" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+          <svg className="w-5 h-5 text-[#627181]" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
             <path strokeLinecap="round" strokeLinejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
           </svg>
         </div>
         <p className="text-[13px] text-[#627181] mb-1.5">No tasks for this chat</p>
-        <p className="text-[11px] text-[#3e4a59] max-w-[220px]">
+        <p className="text-[11px] text-[#627181] max-w-[220px]">
           When the agent uses <span className="font-mono text-[#627181]">todowrite</span>, its checklist for this conversation appears here.
         </p>
       </div>
@@ -34,11 +34,11 @@ export function TasksPanel({ plan }: TasksPanelProps) {
     plan.status === 'completed' || (steps.length > 0 && doneCount === steps.length);
 
   return (
-    <div className="h-full overflow-y-auto p-3 space-y-3 bg-[#090e14]">
+    <div className="h-full overflow-y-auto p-3 space-y-3 bg-[#101820]">
       {plan.goal && (
         <div className="text-[13px] font-semibold text-[#d6dfe9] mt-2 mb-1">{plan.goal}</div>
       )}
-      <div className="flex items-center gap-2 text-[10px] text-[#3e4a59]">
+      <div className="flex items-center gap-2 text-[10px] text-[#627181]">
         <span>
           {doneCount} of {steps.length} completed
         </span>
@@ -50,7 +50,7 @@ export function TasksPanel({ plan }: TasksPanelProps) {
       </div>
 
       <div className="space-y-2 mt-2">
-        <div className="text-[11px] font-semibold text-[#8d9cac] uppercase tracking-wider mb-2">
+        <div className="text-[11px] font-medium text-[#8d9cac] mb-2">
           This chat
         </div>
         <div className="space-y-2" role="list" aria-label="Tasks for this chat">

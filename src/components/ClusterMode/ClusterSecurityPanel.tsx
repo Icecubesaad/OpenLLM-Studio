@@ -1,27 +1,13 @@
 import { useEffect, useState, useCallback } from 'react';
 import type { ClusterTlsState, ClusterAuditEvent, ClusterAuditEventLevel } from '../../lib/types';
-import {
-  getClusterTlsState,
-  rotateClusterTls,
-  getClusterAuditLog,
-} from '../../lib/tauri';
+import { getClusterTlsState, rotateClusterTls, getClusterAuditLog } from '../../lib/tauri';
+import { Button, ConfirmDialog, Notice, Section, SettingsGroup, SettingsRow, StatusPill, TableShell, errorMessage, tdClass, thClass } from '../settings/SettingsKit';
 
-function levelBadgeClasses(level: ClusterAuditEventLevel): string {
-  switch (level) {
-    case 'error':
-      return 'bg-[#3b2a2a] text-[#c15f5c] border-[#c15f5c]/30';
-    case 'warn':
-      return 'bg-[#3b3028] text-[#d9a66c] border-[#d9a66c]/30';
-    case 'info':
-    default:
-      return 'bg-[#2d3b2d] text-[#5fd3b3] border-[#5fd3b3]/30';
-  }
-}
+const LEVEL_TONE: Record<ClusterAuditEventLevel, 'danger' | 'warn' | 'neutral'> = { error: 'danger', warn: 'warn', info: 'neutral' };
 
 function formatTimestamp(iso: string): string {
   const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString();
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
 }
 
 function fingerprintPreview(fingerprint: string): string {
@@ -35,6 +21,7 @@ export function ClusterSecurityPanel() {
   const [tlsLoading, setTlsLoading] = useState(false);
   const [tlsError, setTlsError] = useState<string | null>(null);
   const [rotating, setRotating] = useState(false);
+  const [confirmRotate, setConfirmRotate] = useState(false);
   const [auditEvents, setAuditEvents] = useState<ClusterAuditEvent[]>([]);
   const [auditLoading, setAuditLoading] = useState(false);
   const [auditError, setAuditError] = useState<string | null>(null);
@@ -43,12 +30,9 @@ export function ClusterSecurityPanel() {
     setTlsLoading(true);
     setTlsError(null);
     try {
-      const state = await getClusterTlsState();
-      setTlsState(state);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      setTlsError(message);
-      console.error('Failed to load cluster TLS state:', error);
+      setTlsState(await getClusterTlsState());
+    } catch (e) {
+      setTlsError(`Couldn’t read the TLS state: ${errorMessage(e)}`);
     } finally {
       setTlsLoading(false);
     }
@@ -58,164 +42,142 @@ export function ClusterSecurityPanel() {
     setAuditLoading(true);
     setAuditError(null);
     try {
-      const events = (await getClusterAuditLog(50)) ?? [];
-      setAuditEvents(events);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      setAuditError(message);
-      console.error('Failed to load cluster audit log:', error);
+      setAuditEvents((await getClusterAuditLog(50)) ?? []);
+    } catch (e) {
+      setAuditError(`Couldn’t load the audit log: ${errorMessage(e)}`);
     } finally {
       setAuditLoading(false);
     }
   }, []);
 
-  const loadAll = useCallback(() => {
+  useEffect(() => {
     void loadTlsState();
     void loadAuditLog();
   }, [loadTlsState, loadAuditLog]);
 
-  useEffect(() => {
-    loadAll();
-  }, [loadAll]);
-
   const handleRotate = useCallback(async () => {
     if (rotating) return;
     setRotating(true);
+    setTlsError(null);
     try {
-      const next = await rotateClusterTls();
-      setTlsState(next);
+      setTlsState(await rotateClusterTls());
       void loadAuditLog();
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      setTlsError(message);
-      console.error('Failed to rotate cluster TLS:', error);
+    } catch (e) {
+      setTlsError(`Couldn’t ${tlsState?.enabled ? 'rotate the certificate' : 'turn on TLS'}: ${errorMessage(e)}`);
     } finally {
       setRotating(false);
+      setConfirmRotate(false);
     }
-  }, [rotating, loadAuditLog]);
+  }, [rotating, loadAuditLog, tlsState?.enabled]);
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h3 className="text-base font-medium text-[#eef3f8]">Cluster Security</h3>
-          <p className="text-xs text-[#8d9cac]">
-            Inter-node TLS and cluster audit log.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={handleRotate}
-          disabled={rotating || tlsLoading}
-          className="rounded-lg bg-[#f7a41d] px-3 py-1.5 text-xs font-medium text-[#1b1203] transition-colors hover:bg-[#e0920f] disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          {rotating ? 'Rotating…' : tlsState?.enabled ? 'Rotate Certificate' : 'Enable TLS'}
-        </button>
+    <div>
+      <div className="mb-6">
+        <h3 className="text-[16px] font-semibold text-[#eef3f8]">Cluster Security</h3>
+        <p className="mt-1 text-[12px] leading-relaxed text-[#8d9cac]">Encryption between nodes, and a record of who joined or left.</p>
       </div>
 
       {tlsError && (
-        <div className="rounded-xl border border-[#c15f5c]/30 bg-[#3b2a2a] px-4 py-3 text-xs text-[#c15f5c]">
-          {tlsError}
+        <div className="mb-4">
+          <Notice
+            tone="danger"
+            action={
+              <Button size="sm" onClick={() => void loadTlsState()}>
+                Try again
+              </Button>
+            }
+          >
+            {tlsError}
+          </Notice>
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
-        <div className="rounded-xl border border-[rgba(214,228,243,0.07)] bg-[#101820] p-4">
-          <p className="text-xs text-[#627181]">TLS Status</p>
-          <div className="mt-2 flex items-center gap-2">
-            <span
-              className={`inline-block h-2 w-2 rounded-full ${tlsState?.enabled ? 'bg-[#5fd3b3]' : 'bg-[#c15f5c]'}`}
-            />
-            <p className="text-sm font-medium text-[#d6dfe9]">
-              {tlsLoading ? 'Loading…' : tlsState?.enabled ? 'Enabled' : 'Disabled'}
-            </p>
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-[rgba(214,228,243,0.07)] bg-[#101820] p-4">
-          <p className="text-xs text-[#627181]">Certificate Fingerprint</p>
-          <p
-            className="mt-2 text-sm font-medium text-[#d6dfe9]"
-            title={tlsState?.certFingerprint ?? ''}
+      <SettingsGroup>
+        <SettingsRow
+          title="TLS between nodes"
+          description={tlsState?.enabled ? 'Traffic between this host and its workers is encrypted.' : 'Traffic between nodes is not encrypted. Turn TLS on if your network isn’t fully trusted.'}
+        >
+          {tlsLoading && !tlsState ? (
+            <span className="text-[12px] text-[#8d9cac]">Loading…</span>
+          ) : (
+            <StatusPill tone={tlsState?.enabled ? 'ok' : 'warn'}>{tlsState?.enabled ? 'Enabled' : 'Disabled'}</StatusPill>
+          )}
+          <Button
+            variant={tlsState?.enabled ? 'secondary' : 'primary'}
+            onClick={() => (tlsState?.enabled ? setConfirmRotate(true) : void handleRotate())}
+            loading={rotating}
+            disabled={tlsLoading}
           >
-            {tlsLoading ? 'Loading…' : fingerprintPreview(tlsState?.certFingerprint ?? '')}
-          </p>
-        </div>
+            {rotating ? 'Working…' : tlsState?.enabled ? 'Rotate Certificate' : 'Enable TLS'}
+          </Button>
+        </SettingsRow>
+        <SettingsRow title="Certificate fingerprint" description="Compare this with what a worker reports to confirm you’re talking to the right host.">
+          <span className="font-mono text-[12px] text-[#d6dfe9]" title={tlsState?.certFingerprint ?? ''}>
+            {tlsLoading && !tlsState ? 'Loading…' : fingerprintPreview(tlsState?.certFingerprint ?? '')}
+          </span>
+        </SettingsRow>
+        <SettingsRow title="Certificate expires">
+          <span className="text-[13px] tabular-nums text-[#d6dfe9]">{tlsState?.certExpiresAt ? formatTimestamp(tlsState.certExpiresAt) : 'No expiry available'}</span>
+        </SettingsRow>
+      </SettingsGroup>
 
-        <div className="rounded-xl border border-[rgba(214,228,243,0.07)] bg-[#101820] p-4">
-          <p className="text-xs text-[#627181]">Certificate Expiry</p>
-          <p className="mt-2 text-sm font-medium text-[#d6dfe9]">
-            {tlsState?.certExpiresAt
-              ? formatTimestamp(tlsState.certExpiresAt)
-              : 'No expiry available'}
-          </p>
-        </div>
-      </div>
-
-      <div className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h4 className="text-sm font-medium text-[#d6dfe9]">Cluster Audit Log</h4>
-          <button
-            type="button"
-            onClick={() => void loadAuditLog()}
-            disabled={auditLoading}
-            className="rounded-lg border border-[rgba(214,228,243,0.1)] px-2.5 py-1 text-xs font-medium text-[#8d9cac] transition-colors hover:bg-[rgba(214,228,243,0.05)] hover:text-[#eef3f8] disabled:cursor-not-allowed disabled:opacity-40"
-          >
+      <Section
+        id="cluster-audit"
+        title="Cluster Audit Log"
+        description="Joins, departures and certificate changes."
+        action={
+          <Button onClick={() => void loadAuditLog()} loading={auditLoading}>
             Refresh
-          </button>
-        </div>
-
+          </Button>
+        }
+      >
         {auditError && (
-          <div className="rounded-xl border border-[#c15f5c]/30 bg-[#3b2a2a] px-4 py-3 text-xs text-[#c15f5c]">
-            {auditError}
+          <div className="mb-3">
+            <Notice tone="danger">{auditError}</Notice>
           </div>
         )}
-
-        <div className="overflow-hidden rounded-xl border border-[rgba(214,228,243,0.07)] bg-[#101820]">
-          {auditLoading && (auditEvents ?? []).length === 0 ? (
-            <div className="flex items-center justify-center gap-2 py-10">
-              <div className="h-4 w-4 animate-spin rounded-full border-2 border-[#f7a41d] border-t-transparent" />
-              <span className="text-xs text-[#8d9cac]">Loading audit log…</span>
-            </div>
-          ) : (auditEvents ?? []).length === 0 ? (
-            <div className="py-10 text-center">
-              <p className="text-sm text-[#d6dfe9]">No cluster events yet</p>
-              <p className="mt-1 text-xs text-[#627181]">
-                Audit events will appear here when workers join or leave the cluster.
-              </p>
-            </div>
-          ) : (
-            <table className="w-full text-left text-xs">
-              <thead className="bg-[rgba(214,228,243,0.03)]">
-                <tr>
-                  <th className="px-4 py-2.5 font-medium text-[#8d9cac]">Time</th>
-                  <th className="px-4 py-2.5 font-medium text-[#8d9cac]">Level</th>
-                  <th className="px-4 py-2.5 font-medium text-[#8d9cac]">Message</th>
-                  <th className="px-4 py-2.5 font-medium text-[#8d9cac]">Actor</th>
+        {auditLoading && auditEvents.length === 0 ? (
+          <p className="border-y border-[rgba(214,228,243,0.07)] py-6 text-[13px] text-[#8d9cac]" role="status">
+            Loading audit log…
+          </p>
+        ) : auditEvents.length === 0 ? (
+          <p className="border-y border-[rgba(214,228,243,0.07)] py-6 text-[13px] text-[#8d9cac]">No cluster events yet. They appear when workers join or leave.</p>
+        ) : (
+          <TableShell caption="Cluster audit events">
+            <thead>
+              <tr className="border-b border-[rgba(214,228,243,0.07)]">
+                <th className={thClass}>Time</th>
+                <th className={thClass}>Level</th>
+                <th className={thClass}>Message</th>
+                <th className={thClass}>Actor</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[rgba(214,228,243,0.06)]">
+              {auditEvents.map((event) => (
+                <tr key={event.id}>
+                  <td className={`${tdClass} whitespace-nowrap tabular-nums text-[12px] text-[#8d9cac]`}>{formatTimestamp(event.timestamp)}</td>
+                  <td className={tdClass}>
+                    <StatusPill tone={LEVEL_TONE[event.level] ?? 'neutral'}>{event.level}</StatusPill>
+                  </td>
+                  <td className={tdClass}>{event.message}</td>
+                  <td className={`${tdClass} text-[12px] text-[#8d9cac]`}>{event.actor ?? '—'}</td>
                 </tr>
-              </thead>
-              <tbody className="divide-y divide-[rgba(214,228,243,0.07)]">
-                {auditEvents.map((event) => (
-                  <tr key={event.id} className="hover:bg-[rgba(214,228,243,0.02)]">
-                    <td className="px-4 py-3 whitespace-nowrap text-[#8d9cac]">
-                      {formatTimestamp(event.timestamp)}
-                    </td>
-                    <td className="px-4 py-3">
-                      <span
-                        className={`rounded-full border px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide ${levelBadgeClasses(event.level)}`}
-                      >
-                        {event.level}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-[#d6dfe9]">{event.message}</td>
-                    <td className="px-4 py-3 text-[#627181]">{event.actor ?? '—'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </div>
-      </div>
+              ))}
+            </tbody>
+          </TableShell>
+        )}
+      </Section>
+
+      <ConfirmDialog
+        open={confirmRotate}
+        tone="primary"
+        title="Rotate the certificate?"
+        description="Workers must trust the new certificate. Connected workers may drop and reconnect while it changes."
+        confirmLabel="Rotate certificate"
+        busy={rotating}
+        onConfirm={() => void handleRotate()}
+        onCancel={() => !rotating && setConfirmRotate(false)}
+      />
     </div>
   );
 }

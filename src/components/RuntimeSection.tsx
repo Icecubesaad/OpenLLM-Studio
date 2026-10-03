@@ -1,7 +1,7 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { SettingsGroup, SettingsRow, GroupHeader } from './settings/SettingsKit';
+import { Button, Notice, Section, SettingsGroup, SettingsRow, StatusPill, errorMessage } from './settings/SettingsKit';
 
 interface BinaryStatus {
   variant: string;
@@ -18,12 +18,12 @@ interface DownloadProgress {
 }
 
 const VARIANT_LABELS: Record<string, { name: string; description: string; size: string }> = {
-  Cpu: { name: 'CPU Only', description: 'Runs on CPU, no GPU required', size: '~120 MB' },
-  Cuda12_4: { name: 'NVIDIA GPU (CUDA 12.4)', description: 'Optimized for NVIDIA GPUs with CUDA 12.4', size: '~200 MB' },
-  Cuda13_1: { name: 'NVIDIA GPU (CUDA 13.1)', description: 'Optimized for NVIDIA GPUs with CUDA 13.1', size: '~200 MB' },
-  Vulkan: { name: 'Vulkan (AMD)', description: 'Cross-platform GPU acceleration for AMD GPUs', size: '~180 MB' },
-  Sycl: { name: 'Intel GPU (SYCL)', description: 'Optimized for Intel Arc and Xe graphics', size: '~220 MB' },
-  Metal: { name: 'Apple Metal', description: 'Optimized for Apple Silicon', size: '~150 MB' },
+  Cpu: { name: 'CPU only', description: 'Runs on any machine, no GPU needed. Slowest option.', size: '~120 MB' },
+  Cuda12_4: { name: 'NVIDIA GPU (CUDA 12.4)', description: 'For NVIDIA cards with recent drivers.', size: '~200 MB' },
+  Cuda13_1: { name: 'NVIDIA GPU (CUDA 13.1)', description: 'For the newest NVIDIA cards and drivers.', size: '~200 MB' },
+  Vulkan: { name: 'Vulkan (AMD and others)', description: 'Cross-platform GPU acceleration, including AMD cards.', size: '~180 MB' },
+  Sycl: { name: 'Intel GPU (SYCL)', description: 'For Intel Arc and Xe graphics.', size: '~220 MB' },
+  Metal: { name: 'Apple Metal', description: 'For Apple Silicon Macs.', size: '~150 MB' },
 };
 
 function extractVariantKey(variant: unknown): string {
@@ -34,32 +34,41 @@ function extractVariantKey(variant: unknown): string {
 
 export function RuntimeSection() {
   const [statuses, setStatuses] = useState<BinaryStatus[] | null>(null);
-  const [recommended, setRecommended] = useState<string>('');
+  const [recommended, setRecommended] = useState('');
   const [downloading, setDownloading] = useState<string | null>(null);
   const [progress, setProgress] = useState<DownloadProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [expanded, setExpanded] = useState(true);
 
-  useEffect(() => {
-    loadData();
-    const ul = listen<DownloadProgress>('binary-download-progress', (e) => setProgress(e.payload));
-    return () => { ul.then(fn => fn()); };
-  }, []);
-
-  async function loadData() {
+  const loadData = useCallback(async () => {
     try {
       const [rec, stats] = await Promise.all([
         invoke<unknown>('get_recommended_binary'),
         invoke<BinaryStatus[]>('get_binary_statuses'),
       ]);
-      const recKey = extractVariantKey(rec);
-      const normalized = stats.map(s => ({ ...s, variant: extractVariantKey(s.variant) }));
-      setRecommended(recKey);
-      setStatuses(normalized as unknown as BinaryStatus[]);
+      setRecommended(extractVariantKey(rec));
+      setStatuses(stats.map((s) => ({ ...s, variant: extractVariantKey(s.variant) })));
+      setError(null);
     } catch (e) {
-      setError(`Failed to load binary information: ${e}`);
+      setError(`Couldn’t read which runtimes are installed: ${errorMessage(e)}`);
+      setStatuses((prev) => prev ?? []);
     }
-  }
+  }, []);
+
+  useEffect(() => {
+    void loadData();
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+    listen<DownloadProgress>('binary-download-progress', (e) => setProgress(e.payload))
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => undefined);
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [loadData]);
 
   async function handleDownload(variantKey: string) {
     setDownloading(variantKey);
@@ -68,104 +77,97 @@ export function RuntimeSection() {
       await invoke('download_binary', { variant: variantKey });
       await loadData();
     } catch (e) {
-      setError(`Download failed: ${e}`);
+      setError(`Download failed: ${errorMessage(e)}. Check your connection and try again.`);
     } finally {
       setDownloading(null);
       setProgress(null);
     }
   }
 
-  const installedCount = statuses?.filter(s => s.installed).length ?? 0;
+  const installedCount = statuses?.filter((s) => s.installed).length ?? 0;
 
   return (
-    <div>
-      <GroupHeader
-        title="Runtime Engine"
-        hint={`${installedCount} backend${installedCount !== 1 ? 's' : ''} installed`}
-        action={
-          <button
-            onClick={() => setExpanded(!expanded)}
-            className="h-9 px-4 bg-[#1c2733] hover:bg-[#263242] border border-[rgba(214,228,243,0.07)] text-[#d6dfe9] rounded-lg text-xs font-medium transition-colors"
+    <Section
+      id="runtime-engine"
+      title="Runtime engines"
+      description={`The llama.cpp builds Studio uses to run models. Install the one that matches your GPU. ${statuses ? `${installedCount} installed.` : ''}`}
+    >
+      {error && (
+        <div className="mb-3">
+          <Notice
+            tone="danger"
+            action={
+              !downloading && (
+                <Button size="sm" onClick={() => void loadData()}>
+                  Try again
+                </Button>
+              )
+            }
           >
-            {expanded ? 'Collapse' : 'Manage backends'}
-          </button>
-        }
-      />
-
-      {statuses === null && (
-        <div className="mt-4 space-y-2" data-testid="runtime-loading">
-          {[0, 1, 2, 3, 4].map((i) => (
-            <div key={i} className="p-3 rounded-lg border border-[rgba(214,228,243,0.05)] bg-[#101820] animate-pulse">
-              <div className="flex items-center gap-3">
-                <div className="w-7 h-7 rounded-md bg-[#1c2733]" />
-                <div className="flex-1 space-y-1.5">
-                  <div className="h-2.5 w-40 rounded bg-[#1c2733]" />
-                  <div className="h-2 w-56 rounded bg-[#202020]" />
-                </div>
-              </div>
-            </div>
-          ))}
-          <p className="text-center font-mono text-[11px] text-[#627181]">loading runtime engines…</p>
+            {error}
+          </Notice>
         </div>
       )}
 
-      {error && (
-        <div className="mt-3 p-3 bg-[#1c2733] border border-[rgba(214,228,243,0.08)] rounded-xl">
-          <p className="text-xs text-red-400">{error}</p>
+      {statuses === null && (
+        <div className="space-y-2" data-testid="runtime-loading" role="status" aria-label="Loading runtime engines">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="h-12 animate-pulse rounded-md bg-[rgba(214,228,243,0.05)] motion-reduce:animate-none" />
+          ))}
         </div>
       )}
 
       {downloading && progress && (
-        <div className="mt-4 p-4 bg-[#1c2733] rounded-xl border border-[rgba(214,228,243,0.07)]">
-          <div className="flex justify-between text-xs mb-2">
-            <span className="text-[#d6dfe9] font-medium">{VARIANT_LABELS[downloading]?.name || downloading}</span>
-            <span className="text-[#627181] font-mono">{progress.percentage.toFixed(0)}%</span>
+        <div className="mb-3 rounded-[10px] border border-[rgba(214,228,243,0.09)] bg-[#151e27] p-4">
+          <div className="mb-2 flex justify-between text-[12px]">
+            <span className="font-medium text-[#d6dfe9]">{VARIANT_LABELS[downloading]?.name || downloading}</span>
+            <span className="font-mono tabular-nums text-[#8d9cac]">{progress.percentage.toFixed(0)}%</span>
           </div>
-          <div className="h-1.5 bg-[#101820] rounded-full overflow-hidden">
-            <div className="h-full bg-[#f7a41d] transition-all duration-300" style={{ width: `${progress.percentage}%` }} />
+          <div
+            role="progressbar"
+            aria-label={`Downloading ${VARIANT_LABELS[downloading]?.name || downloading}`}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(progress.percentage)}
+            className="h-1.5 overflow-hidden rounded-full bg-[#070b10]"
+          >
+            <div className="h-full rounded-full bg-[#f7a41d] transition-[width] duration-300 motion-reduce:transition-none" style={{ width: `${progress.percentage}%` }} />
           </div>
         </div>
       )}
 
-      {statuses !== null && expanded && (
+      {statuses !== null && statuses.length > 0 && (
         <SettingsGroup>
           {statuses.map((status) => {
             const variantKey = extractVariantKey(status.variant);
             const info = VARIANT_LABELS[variantKey] || { name: variantKey, description: '', size: '' };
             const isRecommended = variantKey === recommended;
             const isDownloading = downloading === variantKey;
-
             return (
               <SettingsRow
                 key={variantKey}
-                title={
-                  <span className="flex items-center gap-2">
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full ${status.installed ? 'bg-[#3fb596]' : 'bg-[#3e4a59]'}`}
-                    />
-                    {info.name}
-                    {isRecommended && <span className="px-1.5 py-0.5 text-[10px] font-medium bg-[rgba(214,228,243,0.04)] text-[#8d9cac] rounded-full">Recommended</span>}
-                  </span>
-                }
+                title={info.name}
+                badge={isRecommended ? <StatusPill tone="accent">Recommended for you</StatusPill> : undefined}
                 description={info.description}
               >
                 {status.installed ? (
-                  <span className="text-[11px] font-mono text-[#3fb596]">installed</span>
+                  <StatusPill tone="ok">Installed</StatusPill>
                 ) : (
-                  <button
-                    onClick={() => handleDownload(variantKey)}
-                    disabled={downloading !== null}
-                    className={`h-8 px-3 text-[11px] font-medium rounded-lg transition-colors disabled:opacity-50 ${isDownloading ? 'bg-[#f7a41d]/50 text-[#1b1203] cursor-wait' : 'bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203]'}`}
+                  <Button
+                    size="sm"
+                    variant={isRecommended ? 'primary' : 'secondary'}
+                    onClick={() => void handleDownload(variantKey)}
+                    disabled={downloading !== null && !isDownloading}
+                    loading={isDownloading}
                   >
-                    {isDownloading ? 'Downloading…' : `Download ${info.size}`}
-                  </button>
+                    {isDownloading ? 'Downloading…' : `Download${info.size ? ` ${info.size}` : ''}`}
+                  </Button>
                 )}
               </SettingsRow>
             );
           })}
-          <p className="text-[11px] text-[#627181] px-5 py-3">Binaries are stored in your app data folder and used for local inference.</p>
         </SettingsGroup>
       )}
-    </div>
+    </Section>
   );
 }

@@ -1,107 +1,186 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { fromWire } from '../../lib/enterpriseIpc';
+import { useAppStore } from '../../store/appStore';
+import {
+  Button,
+  ConfirmDialog,
+  Field,
+  Notice,
+  PageHeader,
+  Panel,
+  TableShell,
+  TextInput,
+  errorMessage,
+  tdClass,
+  thClass,
+} from '../settings/SettingsKit';
+import { DataState, shortDate, useAdminData } from './teamKit';
 
 interface PublishedModel {
   id: string;
   name: string;
   path: string;
-  published_at: string;
+  publishedAt: string;
 }
 
 export function TeamModels() {
-  const [models, setModels] = useState<PublishedModel[]>([]);
-  const [loading, setLoading] = useState(true);
+  const addToast = useAppStore((s) => s.addToast);
+  const { data, loading, error, reload } = useAdminData<PublishedModel[]>(async () =>
+    fromWire<PublishedModel[]>(await invoke<unknown[]>('list_published_models')),
+  );
+  const models = data ?? [];
   const [showPublish, setShowPublish] = useState(false);
-  const [newName, setNewName] = useState('');
-  const [newPath, setNewPath] = useState('');
+  const [name, setName] = useState('');
+  const [path, setPath] = useState('');
+  const [publishing, setPublishing] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [pendingRemove, setPendingRemove] = useState<PublishedModel | null>(null);
+  const [removing, setRemoving] = useState(false);
 
-  const load = async () => {
-    setLoading(true);
-    try { setModels(await invoke<PublishedModel[]>('list_published_models')); }
-    catch { /* empty */ } finally { setLoading(false); }
+  const reset = () => {
+    setShowPublish(false);
+    setName('');
+    setPath('');
   };
-
-  useEffect(() => { load(); }, []);
 
   const handlePublish = async () => {
-    if (!newName.trim() || !newPath.trim()) return;
+    if (!name.trim() || !path.trim()) return;
+    setPublishing(true);
+    setActionError(null);
     try {
-      await invoke('publish_model_to_registry', { name: newName.trim(), path: newPath.trim() });
-      setNewName(''); setNewPath(''); setShowPublish(false);
-      await load();
-    } catch (e) { console.error(e); }
+      await invoke('publish_model_to_registry', { name: name.trim(), path: path.trim() });
+      addToast(`Published ${name.trim()}`, 'success');
+      reset();
+      await reload();
+    } catch (e) {
+      setActionError(`Couldn’t publish the model: ${errorMessage(e)}. Check that the file exists on this computer.`);
+    } finally {
+      setPublishing(false);
+    }
   };
 
-  const handleUnpublish = async (id: string) => {
-    try { await invoke('unpublish_model', { modelId: id }); await load(); }
-    catch (e) { console.error(e); }
+  const handleUnpublish = async () => {
+    if (!pendingRemove) return;
+    setRemoving(true);
+    setActionError(null);
+    try {
+      await invoke('unpublish_model', { modelId: pendingRemove.id });
+      addToast(`Unpublished ${pendingRemove.name}`, 'success');
+      setPendingRemove(null);
+      await reload();
+    } catch (e) {
+      setActionError(`Couldn’t unpublish the model: ${errorMessage(e)}`);
+      setPendingRemove(null);
+    } finally {
+      setRemoving(false);
+    }
   };
 
   return (
-    <>
-      <div className="flex items-center justify-between">
-        <div>
-          <h2 className="font-display text-2xl tracking-display text-[#d6dfe9]">Shared Model Registry</h2>
-          <p className="text-sm text-[#8d9cac] mt-1">Publish models from this machine so the team can use them over LAN.</p>
-        </div>
-        <button onClick={() => setShowPublish(true)} className="px-4 py-2.5 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-xs font-medium transition-colors flex items-center gap-2">
-          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" /></svg>
-          Publish Model
-        </button>
-      </div>
+    <div>
+      <PageHeader
+        title="Model registry"
+        description="Models you publish from this computer are available to your team over the network while the team host is running."
+        action={
+          <Button variant="primary" onClick={() => setShowPublish(true)}>
+            Publish a model
+          </Button>
+        }
+      />
 
-      {showPublish && (
-        <div className="bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)] p-6 space-y-4">
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="text-xs font-medium text-[#8d9cac] block mb-2">Model Name</label>
-              <input type="text" value={newName} onChange={e => setNewName(e.target.value)} placeholder="e.g. Llama 3.1 8B Q4"
-                className="w-full px-4 py-3 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-xl text-sm text-[#d6dfe9] placeholder-[#627181] focus:outline-none focus:border-[#f7a41d] transition-colors" />
-            </div>
-            <div>
-              <label className="text-xs font-medium text-[#8d9cac] block mb-2">Model File Path</label>
-              <input type="text" value={newPath} onChange={e => setNewPath(e.target.value)} placeholder="models/llama-8b-q4.gguf"
-                className="w-full px-4 py-3 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-xl text-sm text-[#d6dfe9] placeholder-[#627181] focus:outline-none focus:border-[#f7a41d] transition-colors" />
-            </div>
-          </div>
-          <div className="flex gap-2">
-            <button onClick={handlePublish} disabled={!newName.trim() || !newPath.trim()}
-              className="px-4 py-2.5 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-xs font-medium transition-colors disabled:opacity-50">Publish</button>
-            <button onClick={() => setShowPublish(false)} className="px-4 py-2.5 bg-[#1c2733] hover:bg-[#263242] border border-[rgba(214,228,243,0.07)] text-[#d6dfe9] rounded-lg text-xs font-medium transition-colors">Cancel</button>
-          </div>
+      {actionError && (
+        <div className="mb-4">
+          <Notice tone="danger">{actionError}</Notice>
         </div>
       )}
 
-      <div className="bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)] overflow-hidden">
-        {loading ? (
-          <div className="p-8 text-center"><p className="text-sm text-[#627181]">Loading...</p></div>
-        ) : models.length === 0 ? (
-          <div className="p-8 text-center"><p className="text-sm text-[#627181]">No models published yet.</p></div>
-        ) : (
-          <table className="w-full">
+      {showPublish && (
+        <div className="mb-5">
+          <Panel>
+            <div className="grid gap-4 md:grid-cols-2">
+              <Field label="Display name" htmlFor="publish-name" hint="What members see in their model list.">
+                <TextInput id="publish-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Llama 3.1 8B Q4" autoFocus />
+              </Field>
+              <Field label="Model file" htmlFor="publish-path" hint="Full path to the .gguf file on this computer.">
+                <TextInput
+                  id="publish-path"
+                  value={path}
+                  onChange={(e) => setPath(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && void handlePublish()}
+                  placeholder="/models/llama-3.1-8b-q4.gguf"
+                  spellCheck={false}
+                  className="font-mono text-[12px]"
+                />
+              </Field>
+            </div>
+            <div className="mt-4 flex gap-2">
+              <Button variant="primary" onClick={() => void handlePublish()} disabled={!name.trim() || !path.trim()} loading={publishing}>
+                Publish
+              </Button>
+              <Button variant="ghost" onClick={reset} disabled={publishing}>
+                Cancel
+              </Button>
+            </div>
+          </Panel>
+        </div>
+      )}
+
+      <DataState
+        loading={loading}
+        error={error}
+        onRetry={() => void reload()}
+        hasData={data !== null}
+        empty={data !== null && models.length === 0 && !showPublish}
+        emptyTitle="Nothing published yet"
+        emptyDescription="Publish a model and your team can use it without downloading their own copy."
+        emptyAction={
+          <Button variant="primary" onClick={() => setShowPublish(true)}>
+            Publish a model
+          </Button>
+        }
+      >
+        {models.length > 0 && (
+          <TableShell caption="Published models">
             <thead>
-              <tr className="border-b border-[rgba(214,228,243,0.05)]">
-                <th className="text-left px-5 py-3 text-[11px] font-medium text-[#627181] uppercase tracking-wider">Model</th>
-                <th className="text-left px-5 py-3 text-[11px] font-medium text-[#627181] uppercase tracking-wider">File Path</th>
-                <th className="text-left px-5 py-3 text-[11px] font-medium text-[#627181] uppercase tracking-wider">Published</th>
-                <th className="text-right px-5 py-3 text-[11px] font-medium text-[#627181] uppercase tracking-wider">Actions</th>
+              <tr className="border-b border-[rgba(214,228,243,0.07)]">
+                <th className={thClass}>Model</th>
+                <th className={thClass}>File</th>
+                <th className={thClass}>Published</th>
+                <th className={`${thClass} text-right`}>
+                  <span className="sr-only">Actions</span>
+                </th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[rgba(214,228,243,0.05)]">
-              {models.map(m => (
-                <tr key={m.id} className="hover:bg-[rgba(214,228,243,0.03)] transition-colors">
-                  <td className="px-5 py-3"><p className="text-sm text-[#d6dfe9]">{m.name}</p></td>
-                  <td className="px-5 py-3"><code className="text-[11px] text-[#8d9cac] font-mono">{m.path}</code></td>
-                  <td className="px-5 py-3"><span className="text-xs text-[#627181]">{m.published_at.slice(0, 10)}</span></td>
-                  <td className="px-5 py-3 text-right">
-                    <button onClick={() => handleUnpublish(m.id)} className="text-[11px] text-red-400/60 hover:text-red-400 transition-colors">Unpublish</button>
+            <tbody className="divide-y divide-[rgba(214,228,243,0.06)]">
+              {models.map((m) => (
+                <tr key={m.id}>
+                  <td className={`${tdClass} font-medium text-[#eef3f8]`}>{m.name}</td>
+                  <td className={tdClass}>
+                    <code className="break-all font-mono text-[12px] text-[#8d9cac]">{m.path}</code>
+                  </td>
+                  <td className={`${tdClass} tabular-nums text-[#8d9cac]`}>{shortDate(m.publishedAt)}</td>
+                  <td className={`${tdClass} text-right`}>
+                    <Button variant="ghost" size="sm" onClick={() => setPendingRemove(m)} aria-label={`Unpublish ${m.name}`}>
+                      Unpublish
+                    </Button>
                   </td>
                 </tr>
               ))}
             </tbody>
-          </table>
+          </TableShell>
         )}
-      </div>
-    </>
+      </DataState>
+
+      <ConfirmDialog
+        open={pendingRemove !== null}
+        title={`Unpublish ${pendingRemove?.name ?? 'this model'}?`}
+        description="Members can no longer use it from your host. The file stays on this computer."
+        confirmLabel="Unpublish"
+        busy={removing}
+        onConfirm={() => void handleUnpublish()}
+        onCancel={() => !removing && setPendingRemove(null)}
+      />
+    </div>
   );
 }

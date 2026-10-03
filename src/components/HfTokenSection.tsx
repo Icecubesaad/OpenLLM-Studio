@@ -1,5 +1,14 @@
-import { useState } from 'react';
-import { SettingsGroup, SettingsRow, GroupHeader, rowInputClass } from './settings/SettingsKit';
+import { useEffect, useState } from 'react';
+import {
+  Button,
+  Notice,
+  Section,
+  SettingsGroup,
+  SettingsRow,
+  SecretInput,
+  StatusPill,
+  errorMessage,
+} from './settings/SettingsKit';
 
 interface HfTokenSectionProps {
   token: string | null;
@@ -13,61 +22,69 @@ export function HfTokenSection({ token, username, onValidate, onClear, isValidat
   const [tokenInput, setTokenInput] = useState(token || '');
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    setTokenInput(token || '');
+  }, [token]);
+
   const handleValidate = async () => {
-    if (!tokenInput.trim()) { setError('Please enter a token'); return; }
+    if (!tokenInput.trim()) {
+      setError('Paste a token first. Create one at huggingface.co/settings/tokens.');
+      return;
+    }
     setError(null);
-    try { await onValidate(tokenInput); } catch (err) { setError(err instanceof Error ? err.message : 'Failed to validate token'); }
+    try {
+      await onValidate(tokenInput.trim());
+    } catch (err) {
+      setError(`${errorMessage(err)}. Check that the token is correct and has read access.`);
+    }
   };
 
-  const handleClear = () => { setTokenInput(''); setError(null); onClear(); };
+  const handleClear = () => {
+    setTokenInput('');
+    setError(null);
+    onClear();
+  };
 
   return (
-    <div>
-      <GroupHeader
-        title="HuggingFace"
-        hint="Connect to download models straight from the Hub"
-        action={username ? (
-          <span className="flex items-center gap-1.5 text-[11px] text-[#5fd3b3]">
-            <span className="h-1.5 w-1.5 rounded-full bg-[#3fb596]" />
-            Connected as {username}
-          </span>
-        ) : (
-          <span className="flex items-center gap-1.5 text-[11px] text-[#627181]">
-            <span className="h-1.5 w-1.5 rounded-full bg-[#627181]" />
-            Not connected
-          </span>
-        )}
-      />
-
+    <Section
+      id="huggingface"
+      title="Hugging Face"
+      description="Needed for gated models like Llama and for faster, higher-limit downloads from the Hub."
+      action={username ? <StatusPill tone="ok">Connected as {username}</StatusPill> : <StatusPill>Not connected</StatusPill>}
+    >
       <SettingsGroup>
-        <SettingsRow title="API token" description="Create one at huggingface.co/settings/tokens" stack>
-          <div className="flex items-center gap-2">
-            <input
-              type="password"
+        <SettingsRow title="Access token" labelFor="hf-token" description="Create a read token at huggingface.co/settings/tokens. Stored on this computer only." stack>
+          <div className="flex flex-wrap items-center gap-2">
+            <SecretInput
+              id="hf-token"
               value={tokenInput}
               onChange={(e) => setTokenInput(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter' && tokenInput.trim() && !isValidating) handleValidate(); }}
-              placeholder="hf_..."
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && tokenInput.trim() && !isValidating) void handleValidate();
+              }}
+              placeholder="hf_…"
               disabled={isValidating}
-              className={`${rowInputClass} flex-1`}
+              aria-invalid={error ? true : undefined}
+              className="min-w-[240px] flex-1"
             />
-            <button
-              onClick={handleClear}
-              className="h-9 px-4 text-xs font-medium text-[#8d9cac] hover:text-[#d6dfe9] rounded-lg transition-colors"
-            >
-              Clear
-            </button>
-            <button
-              onClick={handleValidate}
-              disabled={isValidating || !tokenInput.trim()}
-              className="h-9 px-4 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
-            >
-              {isValidating ? 'Validating…' : 'Validate'}
-            </button>
+            <Button variant="primary" onClick={() => void handleValidate()} loading={isValidating} disabled={!tokenInput.trim()}>
+              {isValidating ? 'Verifying…' : username ? 'Verify again' : 'Connect'}
+            </Button>
+            {(token || tokenInput) && (
+              <Button variant="ghost" onClick={handleClear} disabled={isValidating}>
+                Remove
+              </Button>
+            )}
           </div>
-          {error && <p className="text-[11px] text-[#E07070] mt-2">{error}</p>}
+          {error && (
+            <div className="mt-3">
+              <Notice tone="danger" title="Couldn’t connect to Hugging Face">
+                {error}
+              </Notice>
+            </div>
+          )}
         </SettingsRow>
       </SettingsGroup>
-    </div>
+    </Section>
   );
 }

@@ -54,6 +54,7 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
   const [error, setError] = useState<string | null>(null);
   const [heatMode, setHeatMode] = useState<'daily' | 'weekly' | 'cumulative'>('daily');
   const [rangeDays, setRangeDays] = useState<7 | 30>(7);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -78,12 +79,23 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
     return () => {
       cancelled = true;
     };
-  }, [dbPath]);
+  }, [dbPath, attempt]);
 
   if (error) {
     return (
-      <div className="p-4 text-[12px] text-[#E07070]">
-        Failed to load usage metrics: {error}
+      <div className="p-4 text-[12px]" role="alert">
+        <p className="text-[#e07070]">Couldn&apos;t load usage metrics.</p>
+        <p className="mt-1 break-words text-[#627181]">{error}</p>
+        <button
+          type="button"
+          onClick={() => {
+            setError(null);
+            setAttempt((n) => n + 1);
+          }}
+          className="mt-3 rounded-[10px] border border-[rgba(214,228,243,0.12)] px-3 py-1.5 text-[12px] font-medium text-[#d6dfe9] transition-colors hover:bg-[rgba(214,228,243,0.06)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
+        >
+          Try again
+        </button>
       </div>
     );
   }
@@ -96,8 +108,8 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
   if (!statsValid) {
     if (stats) {
       return (
-        <div className="p-4 text-[12px] text-[#E07070]">
-          Failed to load usage metrics: unexpected data shape from backend.
+        <div className="p-4 text-[12px] text-[#e07070]">
+          Couldn&apos;t read usage metrics: the backend returned data in an unexpected format.
         </div>
       );
     }
@@ -202,7 +214,7 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
     const modelTotals = new Map<string, number>();
     for (const day of days) day.perModel.forEach((v, m) => modelTotals.set(m, (modelTotals.get(m) ?? 0) + v));
     const topModels = [...modelTotals.entries()].sort((a, b) => b[1] - a[1]).slice(0, 2).map(([m]) => m);
-    const SERIES_COLORS = ['#4A9EDE', '#3fb596'];
+    const SERIES_COLORS = ['#f7a41d', '#8d9cac'];
     const chartMax = Math.max(...days.map((d) => d.total), 1);
     const W = 600; const H = 150;
     const x = (i: number) => (days.length <= 1 ? W / 2 : (i / (days.length - 1)) * (W - 20) + 10);
@@ -365,19 +377,19 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
     <div className="h-full overflow-y-auto p-3 space-y-3" data-testid="model-metrics-panel">
 
       <div className="grid grid-cols-2 gap-2">
-        <div className="rounded-lg border border-[rgba(214,228,243,0.06)] bg-[#0e151c] p-3">
+        <div className="rounded-lg border border-[rgba(214,228,243,0.06)] bg-[#101820] p-3">
           <div className="text-[11px] text-[#627181]">Generation speed</div>
           <div className="text-[18px] font-mono text-[#eef3f8]">{fmtNum(tps)} <span className="text-[11px] text-[#627181]">tok/s</span></div>
         </div>
-        <div className="rounded-lg border border-[rgba(214,228,243,0.06)] bg-[#0e151c] p-3">
+        <div className="rounded-lg border border-[rgba(214,228,243,0.06)] bg-[#101820] p-3">
           <div className="text-[11px] text-[#627181]">Avg turn latency</div>
           <div className="text-[18px] font-mono text-[#eef3f8]">{avgLatencyMs > 0 ? `${fmtNum(avgLatencyMs / 1000, 2)}s` : '—'}</div>
         </div>
-        <div className="rounded-lg border border-[rgba(214,228,243,0.06)] bg-[#0e151c] p-3">
+        <div className="rounded-lg border border-[rgba(214,228,243,0.06)] bg-[#101820] p-3">
           <div className="text-[11px] text-[#627181]">Tokens generated</div>
           <div className="text-[18px] font-mono text-[#eef3f8]">{fmtInt(stats.total_completion_tokens)}</div>
         </div>
-        <div className="rounded-lg border border-[rgba(214,228,243,0.06)] bg-[#0e151c] p-3">
+        <div className="rounded-lg border border-[rgba(214,228,243,0.06)] bg-[#101820] p-3">
           <div className="text-[11px] text-[#627181]">Prompt tokens processed</div>
           <div className="text-[18px] font-mono text-[#eef3f8]">{fmtInt(stats.total_prompt_tokens)}</div>
         </div>
@@ -388,14 +400,14 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
       </div>
 
       {recent.some((r) => r.duration_ms && r.duration_ms > 0) && (
-        <div className="rounded-lg border border-[rgba(214,228,243,0.06)] bg-[#0e151c] p-3">
+        <div className="rounded-lg border border-[rgba(214,228,243,0.06)] bg-[#101820] p-3">
           <div className="text-[11px] text-[#627181] mb-2">Generation speed — last {recent.length} turns (tok/s)</div>
           <ThroughputChart records={recent} />
         </div>
       )}
 
       {byModel.length > 0 && (
-        <div className="rounded-lg border border-[rgba(214,228,243,0.06)] bg-[#0e151c] overflow-hidden">
+        <div className="rounded-lg border border-[rgba(214,228,243,0.06)] bg-[#101820] overflow-hidden">
           <table className="w-full text-[12px]">
             <thead>
               <tr className="text-[#627181] text-left">

@@ -1,197 +1,224 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
+import { listPrompts, createPrompt, deletePrompt, updatePrompt, getPromptVersions, rollbackPrompt, type PromptEntry, type PromptVersionEntry } from '../../lib/tauri';
+import { fromWire } from '../../lib/enterpriseIpc';
+import { useAppStore } from '../../store/appStore';
 import {
-  listPrompts,
-  createPrompt,
-  deletePrompt,
-  updatePrompt,
-  getPromptVersions,
-  rollbackPrompt,
-  type PromptEntry,
-  type PromptVersionEntry,
-} from '../../lib/tauri';
+  Button,
+  ConfirmDialog,
+  Field,
+  Notice,
+  PageHeader,
+  Panel,
+  Section,
+  SettingsGroup,
+  SettingsRow,
+  StatusPill,
+  TextArea,
+  TextInput,
+  errorMessage,
+} from '../settings/SettingsKit';
+import { DataState, shortDate, useAdminData } from './teamKit';
+
+/** Rust sends snake_case (`updated_at`); the TS wrapper declares camelCase. Read both. */
+const normalize = (rows: unknown): PromptEntry[] => fromWire<PromptEntry[]>(rows ?? []);
+const normalizeVersions = (rows: unknown): PromptVersionEntry[] => fromWire<PromptVersionEntry[]>(rows ?? []);
 
 export function TeamPrompts() {
-  const [prompts, setPrompts] = useState<PromptEntry[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [showCreate, setShowCreate] = useState(false);
-  const [newName, setNewName] = useState('');
-  const [newContent, setNewContent] = useState('');
-  const [newCategory, setNewCategory] = useState('');
-  const [editing, setEditing] = useState<PromptEntry | null>(null);
-  const [editName, setEditName] = useState('');
-  const [editContent, setEditContent] = useState('');
-  const [editCategory, setEditCategory] = useState('');
-  const [historyPrompt, setHistoryPrompt] = useState<PromptEntry | null>(null);
-  const [versions, setVersions] = useState<PromptVersionEntry[]>([]);
+  const addToast = useAppStore((s) => s.addToast);
+  const { data, loading, error, reload } = useAdminData<PromptEntry[]>(async () => normalize(await listPrompts()));
+  const prompts = data ?? [];
+  const [form, setForm] = useState<{ mode: 'create' | 'edit'; id?: number; name: string; category: string; content: string } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<PromptEntry | null>(null);
+  const [history, setHistory] = useState<{ prompt: PromptEntry; versions: PromptVersionEntry[] } | null>(null);
+  const [historyBusy, setHistoryBusy] = useState(false);
 
-  const load = async () => {
-    setLoading(true);
-    try { setPrompts(await listPrompts()); }
-    catch { /* empty */ } finally { setLoading(false); }
-  };
-
-  useEffect(() => { load(); }, []);
-
-  const handleCreate = async () => {
-    if (!newName.trim() || !newContent.trim()) return;
+  const handleSave = async () => {
+    if (!form || !form.name.trim() || !form.content.trim()) return;
+    setSaving(true);
+    setActionError(null);
     try {
-      await createPrompt(newName.trim(), newContent.trim(), newCategory.trim() || null);
-      setNewName(''); setNewContent(''); setNewCategory(''); setShowCreate(false);
-      await load();
-    } catch (e) { console.error(e); }
+      if (form.mode === 'create') {
+        await createPrompt(form.name.trim(), form.content.trim(), form.category.trim() || null);
+        addToast(`Created “${form.name.trim()}”`, 'success');
+      } else if (form.id !== undefined) {
+        await updatePrompt(form.id, form.name.trim(), form.content.trim(), form.category.trim() || undefined);
+        addToast(`Saved “${form.name.trim()}”`, 'success');
+      }
+      setForm(null);
+      await reload();
+    } catch (e) {
+      setActionError(`Couldn’t save the prompt: ${errorMessage(e)}`);
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const handleDelete = async (id: number) => {
-    if (!confirm('Delete this prompt?')) return;
-    try { await deletePrompt(id); await load(); }
-    catch (e) { console.error(e); }
-  };
-
-  const startEdit = (p: PromptEntry) => {
-    setEditing(p);
-    setEditName(p.name);
-    setEditContent(p.content);
-    setEditCategory(p.category);
-  };
-
-  const handleUpdate = async () => {
-    if (!editing) return;
+  const handleDelete = async () => {
+    if (!pendingDelete) return;
+    const target = pendingDelete;
+    setPendingDelete(null);
     try {
-      await updatePrompt(
-        editing.id,
-        editName.trim() || undefined,
-        editContent.trim() || undefined,
-        editCategory.trim() || undefined
-      );
-      setEditing(null);
-      await load();
-    } catch (e) { console.error(e); }
+      await deletePrompt(target.id);
+      addToast(`Deleted “${target.name}”`, 'success');
+      await reload();
+    } catch (e) {
+      setActionError(`Couldn’t delete the prompt: ${errorMessage(e)}`);
+    }
   };
 
-  const loadHistory = async (p: PromptEntry) => {
-    setHistoryPrompt(p);
+  const openHistory = async (prompt: PromptEntry) => {
+    setHistoryBusy(true);
+    setActionError(null);
     try {
-      setVersions(await getPromptVersions(p.id));
-    } catch (e) { console.error(e); setVersions([]); }
+      setHistory({ prompt, versions: normalizeVersions(await getPromptVersions(prompt.id)) });
+    } catch (e) {
+      setActionError(`Couldn’t load the version history: ${errorMessage(e)}`);
+    } finally {
+      setHistoryBusy(false);
+    }
   };
 
   const handleRollback = async (version: number) => {
-    if (!historyPrompt) return;
+    if (!history) return;
     try {
-      await rollbackPrompt(historyPrompt.id, version);
-      setHistoryPrompt(null);
-      setVersions([]);
-      await load();
-    } catch (e) { console.error(e); }
+      await rollbackPrompt(history.prompt.id, version);
+      addToast(`Rolled “${history.prompt.name}” back to version ${version}`, 'success');
+      setHistory(null);
+      await reload();
+    } catch (e) {
+      setActionError(`Couldn’t roll back: ${errorMessage(e)}`);
+    }
   };
 
   return (
-    <>
-      <div className="flex items-center justify-between">
-        <div>
-          <h2 className="font-display text-2xl tracking-display text-[#d6dfe9]">Shared Prompt Library</h2>
-          <p className="text-sm text-[#8d9cac] mt-1">System prompts and agent configs shared across the team.</p>
-        </div>
-        <button onClick={() => setShowCreate(true)} className="px-4 py-2.5 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-xs font-medium transition-colors flex items-center gap-2">
-          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" /></svg>
-          New Prompt
-        </button>
-      </div>
+    <div>
+      <PageHeader
+        title="Prompt library"
+        description="System prompts and agent instructions your team can reuse. Every edit is versioned, so you can roll back."
+        action={
+          <Button variant="primary" onClick={() => setForm({ mode: 'create', name: '', category: '', content: '' })}>
+            New prompt
+          </Button>
+        }
+      />
 
-      {showCreate && (
-        <div className="bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)] p-6 space-y-4">
-          <input type="text" value={newName} onChange={e => setNewName(e.target.value)} placeholder="Prompt name"
-            className="w-full px-4 py-3 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-xl text-sm text-[#d6dfe9] placeholder-[#627181] focus:outline-none focus:border-[#f7a41d] transition-colors" />
-          <input type="text" value={newCategory} onChange={e => setNewCategory(e.target.value)} placeholder="Category (default: system_prompt)"
-            className="w-full px-4 py-3 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-xl text-sm text-[#d6dfe9] placeholder-[#627181] focus:outline-none focus:border-[#f7a41d] transition-colors" />
-          <textarea value={newContent} onChange={e => setNewContent(e.target.value)} placeholder="Paste or write the system prompt content..." rows={5}
-            className="w-full px-4 py-3 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-xl text-sm text-[#d6dfe9] placeholder-[#627181] focus:outline-none focus:border-[#f7a41d] transition-colors resize-none font-mono" />
-          <div className="flex gap-2">
-            <button onClick={handleCreate} disabled={!newName.trim() || !newContent.trim()}
-              className="px-4 py-2.5 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-xs font-medium transition-colors disabled:opacity-50">Create</button>
-            <button onClick={() => { setShowCreate(false); setNewName(''); setNewContent(''); setNewCategory(''); }}
-              className="px-4 py-2.5 bg-[#1c2733] hover:bg-[#263242] border border-[rgba(214,228,243,0.07)] text-[#d6dfe9] rounded-lg text-xs font-medium transition-colors">Cancel</button>
-          </div>
+      {actionError && (
+        <div className="mb-4">
+          <Notice tone="danger">{actionError}</Notice>
         </div>
       )}
 
-      {editing && (
-        <div className="bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)] p-6 space-y-4">
-          <h3 className="text-base font-medium text-[#eef3f8]">Edit Prompt</h3>
-          <input type="text" value={editName} onChange={e => setEditName(e.target.value)} placeholder="Prompt name"
-            className="w-full px-4 py-3 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-xl text-sm text-[#d6dfe9] placeholder-[#627181] focus:outline-none focus:border-[#f7a41d] transition-colors" />
-          <input type="text" value={editCategory} onChange={e => setEditCategory(e.target.value)} placeholder="Category"
-            className="w-full px-4 py-3 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-xl text-sm text-[#d6dfe9] placeholder-[#627181] focus:outline-none focus:border-[#f7a41d] transition-colors" />
-          <textarea value={editContent} onChange={e => setEditContent(e.target.value)} placeholder="Prompt content..." rows={5}
-            className="w-full px-4 py-3 bg-[#101820] border border-[rgba(214,228,243,0.07)] rounded-xl text-sm text-[#d6dfe9] placeholder-[#627181] focus:outline-none focus:border-[#f7a41d] transition-colors resize-none font-mono" />
-          <div className="flex gap-2">
-            <button onClick={handleUpdate} disabled={!editName.trim() || !editContent.trim()}
-              className="px-4 py-2.5 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-xs font-medium transition-colors disabled:opacity-50">Save</button>
-            <button onClick={() => setEditing(null)}
-              className="px-4 py-2.5 bg-[#1c2733] hover:bg-[#263242] border border-[rgba(214,228,243,0.07)] text-[#d6dfe9] rounded-lg text-xs font-medium transition-colors">Cancel</button>
-          </div>
+      {form && (
+        <div className="mb-5">
+          <Panel>
+            <h2 className="mb-4 text-[14px] font-semibold text-[#eef3f8]">{form.mode === 'create' ? 'New prompt' : 'Edit prompt'}</h2>
+            <div className="grid gap-4 md:grid-cols-2">
+              <Field label="Name" htmlFor="prompt-name">
+                <TextInput id="prompt-name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Code reviewer" autoFocus />
+              </Field>
+              <Field label="Category" htmlFor="prompt-category" hint="Defaults to system_prompt.">
+                <TextInput id="prompt-category" value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} placeholder="system_prompt" />
+              </Field>
+              <Field label="Prompt" htmlFor="prompt-content" className="md:col-span-2">
+                <TextArea id="prompt-content" value={form.content} onChange={(e) => setForm({ ...form, content: e.target.value })} rows={6} placeholder="You are a careful reviewer…" className="font-mono text-[12px]" />
+              </Field>
+            </div>
+            <div className="mt-4 flex gap-2">
+              <Button variant="primary" onClick={() => void handleSave()} disabled={!form.name.trim() || !form.content.trim()} loading={saving}>
+                {form.mode === 'create' ? 'Create prompt' : 'Save changes'}
+              </Button>
+              <Button variant="ghost" onClick={() => setForm(null)} disabled={saving}>
+                Cancel
+              </Button>
+            </div>
+          </Panel>
         </div>
       )}
 
-      {historyPrompt && (
-        <div className="bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)] p-6 space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="text-base font-medium text-[#eef3f8]">Version History — {historyPrompt.name}</h3>
-            <button onClick={() => setHistoryPrompt(null)} className="text-[11px] text-[#627181] hover:text-[#8d9cac]">Close</button>
-          </div>
-          {versions.length === 0 ? (
-            <p className="text-sm text-[#627181]">No previous versions.</p>
-          ) : (
-            <div className="space-y-2 max-h-64 overflow-y-auto">
-              {versions.map(v => (
-                <div key={v.id} className="flex items-center justify-between gap-3 bg-[#1c2733] rounded-lg border border-[rgba(214,228,243,0.07)] p-3">
-                  <div>
-                    <p className="text-xs text-[#d6dfe9]">v{v.version} · {v.name}</p>
-                    <p className="text-[10px] text-[#627181]">{v.savedAt.slice(0, 10)}</p>
+      {history && (
+        <div className="mb-5">
+          <Panel>
+            <div className="mb-3 flex items-center justify-between gap-3">
+              <h2 className="text-[14px] font-semibold text-[#eef3f8]">Versions of “{history.prompt.name}”</h2>
+              <Button variant="ghost" size="sm" onClick={() => setHistory(null)}>
+                Close
+              </Button>
+            </div>
+            {history.versions.length === 0 ? (
+              <p className="text-[13px] text-[#8d9cac]">No earlier versions. Edit the prompt to start a history.</p>
+            ) : (
+              <SettingsGroup>
+                {history.versions.map((v) => (
+                  <SettingsRow key={v.id} title={`Version ${v.version}`} description={`${v.name} · saved ${shortDate(v.savedAt)}`}>
+                    <Button size="sm" onClick={() => void handleRollback(v.version)}>
+                      Roll back to this
+                    </Button>
+                  </SettingsRow>
+                ))}
+              </SettingsGroup>
+            )}
+          </Panel>
+        </div>
+      )}
+
+      <DataState
+        loading={loading}
+        error={error}
+        onRetry={() => void reload()}
+        hasData={data !== null}
+        empty={data !== null && prompts.length === 0 && !form}
+        emptyTitle="No prompts yet"
+        emptyDescription="Save the instructions that work well so everyone on the team starts from them."
+        emptyAction={
+          <Button variant="primary" onClick={() => setForm({ mode: 'create', name: '', category: '', content: '' })}>
+            Write the first prompt
+          </Button>
+        }
+      >
+        {prompts.length > 0 && (
+          <Section id="prompts" title={`${prompts.length} ${prompts.length === 1 ? 'prompt' : 'prompts'}`}>
+            <SettingsGroup>
+              {prompts.map((p) => (
+                <div key={p.id} className="border-t border-[rgba(214,228,243,0.07)] py-4 first:border-t-0">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1 basis-[260px]">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-[13px] font-medium text-[#eef3f8]">{p.name}</h3>
+                        <StatusPill dot={false}>{p.category}</StatusPill>
+                        <span className="font-mono text-[11px] tabular-nums text-[#627181]">v{p.version}</span>
+                      </div>
+                      <p className="mt-2 line-clamp-3 whitespace-pre-wrap font-mono text-[12px] leading-relaxed text-[#8d9cac]">{p.content}</p>
+                      <p className="mt-2 text-[12px] text-[#627181]">Updated {shortDate(p.updatedAt)}</p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <Button variant="ghost" size="sm" onClick={() => setForm({ mode: 'edit', id: p.id, name: p.name, category: p.category, content: p.content })} aria-label={`Edit ${p.name}`}>
+                        Edit
+                      </Button>
+                      <Button variant="ghost" size="sm" onClick={() => void openHistory(p)} loading={historyBusy && history?.prompt.id === p.id} aria-label={`Version history for ${p.name}`}>
+                        History
+                      </Button>
+                      <Button variant="ghost" size="sm" onClick={() => setPendingDelete(p)} aria-label={`Delete ${p.name}`}>
+                        Delete
+                      </Button>
+                    </div>
                   </div>
-                  <button onClick={() => handleRollback(v.version)}
-                    className="px-3 py-1.5 text-[11px] font-medium text-amber-400/80 hover:text-amber-400 bg-amber-900/10 border border-amber-800/30 rounded-lg transition-colors">Rollback</button>
                 </div>
               ))}
-            </div>
-          )}
-        </div>
-      )}
+            </SettingsGroup>
+          </Section>
+        )}
+      </DataState>
 
-      {loading ? (
-        <div className="bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)] p-8 text-center">
-          <p className="text-sm text-[#627181]">Loading...</p>
-        </div>
-      ) : prompts.length === 0 && !showCreate ? (
-        <div className="bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)] p-8 text-center">
-          <p className="text-sm text-[#627181]">No prompts yet. Create one to share with the team.</p>
-        </div>
-      ) : (
-        <div className="space-y-3">
-          {prompts.map(p => (
-            <div key={p.id} className="bg-[#151e27] rounded-xl border border-[rgba(214,228,243,0.07)] overflow-hidden">
-              <div className="p-5">
-                <div className="flex items-start justify-between gap-4">
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2 mb-1">
-                      <h3 className="text-sm font-medium text-[#d6dfe9]">{p.name}</h3>
-                      <span className="text-[10px] text-[#627181] font-mono">v{p.version}</span>
-                      <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-gray-800/30 text-gray-400 border border-gray-700/30">{p.category}</span>
-                    </div>
-                    <pre className="text-[11px] text-[#8d9cac] font-mono whitespace-pre-wrap line-clamp-3 mt-2">{p.content}</pre>
-                    <p className="text-[10px] text-[#627181] mt-2">Updated {p.updatedAt.slice(0, 10)}</p>
-                  </div>
-                  <div className="flex items-center gap-2 flex-shrink-0">
-                    <button onClick={() => startEdit(p)} className="text-[11px] text-amber-400/60 hover:text-amber-400 transition-colors">Edit</button>
-                    <button onClick={() => loadHistory(p)} className="text-[11px] text-blue-400/60 hover:text-blue-400 transition-colors">History</button>
-                    <button onClick={() => handleDelete(p.id)} className="text-[11px] text-red-400/60 hover:text-red-400 transition-colors">Delete</button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-    </>
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        title={`Delete “${pendingDelete?.name ?? ''}”?`}
+        description="The prompt and its version history are removed for everyone on the team."
+        confirmLabel="Delete prompt"
+        onConfirm={() => void handleDelete()}
+        onCancel={() => setPendingDelete(null)}
+      />
+    </div>
   );
 }

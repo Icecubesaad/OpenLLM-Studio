@@ -200,7 +200,7 @@ Guidelines:
             onChange={(e) => { setNewRuleInput(e.target.value); setGenerateError(null); }}
             disabled={isGenerating}
             placeholder="Add a rule — e.g. &quot;Always use TypeScript interfaces&quot;"
-            className="w-full bg-[rgba(214,228,243,0.04)] border border-[rgba(214,228,243,0.08)] rounded-lg pl-3 pr-3 py-2 text-[12px] text-[#d6dfe9] placeholder:text-[#3e4a59] focus:outline-none focus:border-[rgba(214,228,243,0.2)] focus:bg-[rgba(214,228,243,0.06)] disabled:opacity-50 transition-all"
+            className="w-full bg-[rgba(214,228,243,0.04)] border border-[rgba(214,228,243,0.08)] rounded-lg pl-3 pr-3 py-2 text-[12px] text-[#d6dfe9] placeholder:text-[#627181] focus:outline-none focus:border-[rgba(214,228,243,0.2)] focus:bg-[rgba(214,228,243,0.06)] disabled:opacity-50 transition-all"
           />
         </div>
         <button
@@ -228,7 +228,7 @@ Guidelines:
         </button>
       </form>
       {generateError && (
-        <p className="text-[10px] text-[#E07070] mt-1.5 px-0.5">{generateError}</p>
+        <p className="text-[10px] text-[#e07070] mt-1.5 px-0.5">{generateError}</p>
       )}
     </div>
   );
@@ -236,7 +236,7 @@ Guidelines:
   if (loading) {
     return (
       <div className="flex flex-col h-full">
-        <div className="flex-1 flex items-center justify-center text-[12px] text-[#3e4a59]">
+        <div className="flex-1 flex items-center justify-center text-[12px] text-[#627181]">
           <div className="flex items-center gap-2">
             <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
               <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
@@ -255,7 +255,7 @@ Guidelines:
       <div className="flex flex-col h-full">
         <div className="flex-1 flex flex-col items-center justify-center px-6 text-center">
           <div className="w-12 h-12 rounded-xl bg-[rgba(224,112,112,0.06)] flex items-center justify-center mb-3">
-            <RulesIcon className="w-5 h-5 text-[#E07070]" />
+            <RulesIcon className="w-5 h-5 text-[#e07070]" />
           </div>
           <p className="text-[13px] text-[#8d9cac] mb-1.5">Failed to load rules</p>
           <p className="text-[11px] text-[#627181] max-w-[220px] break-words">{error}</p>
@@ -277,10 +277,10 @@ Guidelines:
       <div className="flex flex-col h-full">
         <div className="flex-1 flex flex-col items-center justify-center px-6 text-center">
           <div className="w-12 h-12 rounded-xl bg-[rgba(214,228,243,0.03)] flex items-center justify-center mb-3">
-            <RulesIcon className="w-5 h-5 text-[#3e4a59]" />
+            <RulesIcon className="w-5 h-5 text-[#627181]" />
           </div>
           <p className="text-[13px] text-[#627181] mb-1.5">No rules found</p>
-          <p className="text-[11px] text-[#3e4a59] max-w-[260px] mb-4 leading-relaxed">
+          <p className="text-[11px] text-[#627181] max-w-[260px] mb-4 leading-relaxed">
             Type a rule below and the AI will create{' '}
             <span className="font-mono text-[#627181]">AGENTS.md</span> for you automatically.
           </p>
@@ -307,7 +307,7 @@ Guidelines:
   const selectedRule = rules.find((rule) => rule.id === activeSelectedId) ?? rules[0];
 
   return (
-    <div className="w-full h-full flex flex-col bg-[#090e14]">
+    <div className="w-full h-full flex flex-col bg-[#101820]">
       {/* Main content area */}
       <div className="flex-1 min-h-0 flex">
         {/* Rule list */}
@@ -330,7 +330,7 @@ Guidelines:
                   <div className={`text-[12px] truncate ${isSelected ? 'text-[#d6dfe9]' : 'text-[#8d9cac]'}`}>
                     {rule.name}
                   </div>
-                  <div className="text-[9px] text-[#3e4a59] mt-0.5 truncate">{rule.source}</div>
+                  <div className="text-[9px] text-[#627181] mt-0.5 truncate">{rule.source}</div>
                 </button>
               );
             })}
@@ -344,7 +344,7 @@ Guidelines:
               <RulesIcon className="w-4 h-4 text-[#627181]" />
               <span className="text-[12px] font-medium text-[#d6dfe9] truncate">{selectedRule.name}</span>
             </div>
-            <div className="text-[10px] text-[#3e4a59] truncate mt-0.5">{selectedRule.path}</div>
+            <div className="text-[10px] text-[#627181] truncate mt-0.5">{selectedRule.path}</div>
           </div>
           <div className="flex-1 min-h-0 overflow-auto">
             <pre className="p-3 text-[12px] font-mono whitespace-pre-wrap break-all text-[#8d9cac]">

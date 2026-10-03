@@ -159,7 +159,7 @@ export function DocumentViewer({
   }, [activeContent]);
 
   return (
-    <div className="w-full h-full flex flex-col bg-[#090e14] text-[#d6dfe9] select-text overflow-hidden">
+    <div className="w-full h-full flex flex-col bg-[#101820] text-[#d6dfe9] select-text overflow-hidden">
       {/* ─── Top Tabs Strip (Image 2 style) ─── */}
       <div className="flex items-center h-9 px-1.5 bg-[#070b10] border-b border-[rgba(214,228,243,0.06)] overflow-x-auto no-scrollbar gap-1 flex-shrink-0">
         <div
@@ -174,8 +174,8 @@ export function DocumentViewer({
                 key={tab.path}
                 className={`group flex items-center gap-1 px-1 py-0.5 rounded-md text-[12px] transition-all duration-150 border max-w-[150px] shrink-0 ${
                   isActive
-                    ? 'bg-[#101820] text-[#f0ede6] border-[rgba(214,228,243,0.08)] shadow-sm font-medium'
-                    : 'text-[#7a8a9c] hover:text-[#b3c0cd] hover:bg-[rgba(214,228,243,0.03)] border-transparent'
+                    ? 'bg-[#101820] text-[#eef3f8] border-[rgba(214,228,243,0.08)] shadow-sm font-medium'
+                    : 'text-[#8d9cac] hover:text-[#b3c0cd] hover:bg-[rgba(214,228,243,0.03)] border-transparent'
                 }`}
               >
                 <button
@@ -194,7 +194,7 @@ export function DocumentViewer({
                 <button
                   type="button"
                   onClick={() => onCloseTab(tab.path)}
-                  className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:text-[#E07070] rounded p-0.5 transition-opacity focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
+                  className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:text-[#e07070] rounded p-0.5 transition-opacity focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
                   title={`Close ${tab.title || tab.path}`}
                   aria-label={`Close ${tab.title || tab.path}`}
                 >
@@ -225,7 +225,7 @@ export function DocumentViewer({
                 className="absolute left-0 top-7 z-50 min-w-[200px] max-h-60 overflow-y-auto bg-[#181816] border border-[rgba(214,228,243,0.10)] rounded-lg shadow-xl py-1"
                 onClick={(e) => e.stopPropagation()}
               >
-                <div className="px-2.5 py-1 text-[10px] font-semibold text-[#627181] uppercase tracking-wider border-b border-[rgba(214,228,243,0.06)]">
+                <div className="px-2.5 py-1 text-[11px] font-medium text-[#627181] border-b border-[rgba(214,228,243,0.06)]">
                   Available Documents
                 </div>
                 {availableDocs.length === 0 ? (
@@ -268,7 +268,7 @@ export function DocumentViewer({
 
       {/* ─── Breadcrumb line below tabs (Image 2 style) ─── */}
       {activeTabPath && (
-        <div className="flex items-center justify-between px-3 h-7 bg-[#090e14] border-b border-[rgba(214,228,243,0.04)] text-[11px] text-[#627181] flex-shrink-0">
+        <div className="flex items-center justify-between px-3 h-7 bg-[#101820] border-b border-[rgba(214,228,243,0.04)] text-[11px] text-[#627181] flex-shrink-0">
           <div className="flex items-center gap-1.5 min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
             {breadcrumbSegments.map((seg, idx) => (
               <React.Fragment key={idx}>
@@ -336,7 +336,7 @@ export function DocumentViewer({
             </p>
             {availableDocs.length > 0 && (
               <div className="w-full max-w-[280px] space-y-1 text-left">
-                <div className="text-[10px] font-semibold text-[#627181] uppercase tracking-wider mb-1.5 px-1">
+                <div className="text-[11px] font-medium text-[#627181] mb-1.5 px-1">
                   Project Documents
                 </div>
                 {availableDocs.slice(0, 4).map((doc) => (
@@ -357,7 +357,7 @@ export function DocumentViewer({
         {!loading && !error && activeTabPath && activeContent !== null && (
           <div>
             {isMarkdown ? (
-              <div className="markdown-body prose prose-invert max-w-none text-[13px] leading-relaxed text-[#cbd5e0]">
+              <div className="markdown-body prose prose-invert max-w-none text-[13px] leading-relaxed text-[#d6dfe9]">
                 <Streamdown>
                   {activeContent}
                 </Streamdown>

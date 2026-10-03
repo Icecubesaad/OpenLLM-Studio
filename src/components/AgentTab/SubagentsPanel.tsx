@@ -32,7 +32,7 @@ function statusMeta(status: SubagentActivity['status']) {
     case 'completed':
       return { label: 'Completed', dot: 'bg-[#5fd3b3]', text: 'text-[#5fd3b3]', tint: 'border-[rgba(214,228,243,0.07)] bg-[rgba(214,228,243,0.015)]' };
     default:
-      return { label: 'Failed', dot: 'bg-[#E07070]', text: 'text-[#E07070]', tint: 'border-[rgba(224,112,112,0.25)] bg-[rgba(224,112,112,0.03)]' };
+      return { label: 'Failed', dot: 'bg-[#e07070]', text: 'text-[#e07070]', tint: 'border-[rgba(224,112,112,0.25)] bg-[rgba(224,112,112,0.03)]' };
   }
 }
 
@@ -49,11 +49,11 @@ function ToolCallRow({ call }: { call: SubagentToolCall }) {
       {running ? (
         <Spinner className="w-3 h-3 text-[#8d9cac] flex-shrink-0" />
       ) : failed ? (
-        <svg className="w-3 h-3 text-[#E07070] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2} aria-hidden="true"><path strokeLinecap="round" d="m6 6 12 12M18 6 6 18" /></svg>
+        <svg className="w-3 h-3 text-[#e07070] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2} aria-hidden="true"><path strokeLinecap="round" d="m6 6 12 12M18 6 6 18" /></svg>
       ) : (
         <svg className="w-3 h-3 text-[#5fd3b3] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2} aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" d="m5 13 4 4L19 7" /></svg>
       )}
-      <span className={cn('flex-shrink-0', failed ? 'text-[#E07070]' : running ? 'text-[#8d9cac]' : 'text-ink-muted')}>{call.name}</span>
+      <span className={cn('flex-shrink-0', failed ? 'text-[#e07070]' : running ? 'text-[#8d9cac]' : 'text-ink-muted')}>{call.name}</span>
       {call.summary && <span className="text-ink-faint truncate min-w-0" title={call.summary}>{call.summary}</span>}
     </div>
   );
@@ -64,7 +64,7 @@ function reviewMeta(review: SubagentWorktreeReview) {
     case 'pending':
       return { label: 'Pending review', text: 'text-[#8d9cac]', border: 'border-[rgba(214,228,243,0.12)]', background: 'bg-[rgba(214,228,243,0.04)]' };
     case 'blocked':
-      return { label: 'Blocked', text: 'text-[#E07070]', border: 'border-[rgba(224,112,112,0.25)]', background: 'bg-[rgba(224,112,112,0.04)]' };
+      return { label: 'Blocked', text: 'text-[#e07070]', border: 'border-[rgba(224,112,112,0.25)]', background: 'bg-[rgba(224,112,112,0.04)]' };
     case 'merged':
       return { label: 'Merged', text: 'text-[#5fd3b3]', border: 'border-[rgba(122,192,144,0.2)]', background: 'bg-[rgba(122,192,144,0.04)]' };
     case 'discarded':
@@ -131,14 +131,14 @@ function SubagentCard({ activity, onOpenFile }: { activity: SubagentActivity; on
         <div className="px-2.5 pb-2.5 space-y-2 min-w-0 border-t border-[rgba(214,228,243,0.06)] pt-2">
           {activity.toolCalls.length > 0 && (
             <section aria-label="Tool calls" className="space-y-1">
-              <p className="text-[10px] text-ink-faint uppercase tracking-wide">Tool calls</p>
+              <p className="text-[11px] text-ink-faint">Tool calls</p>
               <div className="space-y-1 pl-1">{activity.toolCalls.map((call, index) => <ToolCallRow key={`${call.name}-${index}`} call={call} />)}</div>
             </section>
           )}
           {live && activity.currentTool && <div className="flex items-center gap-1.5 text-[11px] text-[#8d9cac]"><Spinner className="w-3 h-3" /><span className="font-mono truncate">{activity.currentTool}</span></div>}
           {activity.filesRead.length > 0 && (
             <section aria-label="Files read" className="space-y-1">
-              <p className="text-[10px] text-ink-faint uppercase tracking-wide">Files read</p>
+              <p className="text-[11px] text-ink-faint">Files read</p>
               {activity.filesRead.slice(0, 8).map((path) => {
                 const name = path.split(/[\\/]+/).filter(Boolean).pop() || path;
                 // Codex-like drill-in: clicking a file opens it in the inspector.
@@ -162,8 +162,8 @@ function SubagentCard({ activity, onOpenFile }: { activity: SubagentActivity; on
           <div className="flex items-center gap-1.5 text-[11px] text-ink-faint"><ClockIcon /><span>{formatElapsed(activity.startedAt, activity.endedAt)}</span></div>
           {activity.resultPreview && (
             <div className={cn('rounded-cta p-2 border', activity.status === 'failed' ? 'border-[rgba(224,112,112,0.2)] bg-[rgba(224,112,112,0.04)]' : 'border-[rgba(214,228,243,0.06)] bg-[rgba(214,228,243,0.02)]')}>
-              <p className={cn('text-[10px] uppercase tracking-wide mb-1', activity.status === 'failed' ? 'text-[#E07070]' : 'text-ink-faint')}>{activity.status === 'failed' ? 'Error' : 'Result'}</p>
-              <p className={cn('text-[12px] whitespace-pre-wrap break-words line-clamp-6', activity.status === 'failed' ? 'text-[#E07070]' : 'text-ink-soft')}>{activity.resultPreview}</p>
+              <p className={cn('text-[11px] mb-1', activity.status === 'failed' ? 'text-[#e07070]' : 'text-ink-faint')}>{activity.status === 'failed' ? 'Error' : 'Result'}</p>
+              <p className={cn('text-[12px] whitespace-pre-wrap break-words line-clamp-6', activity.status === 'failed' ? 'text-[#e07070]' : 'text-ink-soft')}>{activity.resultPreview}</p>
             </div>
           )}
           {review && reviewStyle && (
@@ -172,7 +172,7 @@ function SubagentCard({ activity, onOpenFile }: { activity: SubagentActivity; on
               className={cn('rounded-cta border p-2 space-y-2', reviewStyle.border, reviewStyle.background)}
             >
               <div className="flex items-center justify-between gap-2">
-                <p className="text-[10px] text-ink-faint uppercase tracking-wide">Isolated worktree</p>
+                <p className="text-[11px] text-ink-faint">Isolated worktree</p>
                 <span className={cn('text-[10px] font-medium', reviewStyle.text)}>{reviewStyle.label}</span>
               </div>
               {review.filesChanged.length > 0 ? (
@@ -199,7 +199,7 @@ function SubagentCard({ activity, onOpenFile }: { activity: SubagentActivity; on
                 <p className="text-[11px] text-ink-muted">No safe file list is available; changes remain isolated.</p>
               )}
               {review.reason && review.status !== 'pending' && (
-                <p className={cn('text-[11px] break-words', review.status === 'blocked' ? 'text-[#E07070]' : 'text-ink-faint')}>
+                <p className={cn('text-[11px] break-words', review.status === 'blocked' ? 'text-[#e07070]' : 'text-ink-faint')}>
                   {review.reason}
                 </p>
               )}
@@ -219,13 +219,13 @@ function SubagentCard({ activity, onOpenFile }: { activity: SubagentActivity; on
                     onClick={() => void runReviewAction('discard')}
                     disabled={reviewAction !== null}
                     aria-busy={reviewAction === 'discard'}
-                    className="rounded-cta border border-[rgba(224,112,112,0.3)] px-2 py-1 text-[11px] text-[#E07070] hover:bg-[rgba(224,112,112,0.08)] disabled:opacity-50"
+                    className="rounded-cta border border-[rgba(224,112,112,0.3)] px-2 py-1 text-[11px] text-[#e07070] hover:bg-[rgba(224,112,112,0.08)] disabled:opacity-50"
                   >
                     {reviewAction === 'discard' ? 'Discarding…' : 'Discard'}
                   </button>
                 </div>
               )}
-              {reviewError && <p className="text-[11px] text-[#E07070] break-words">{reviewError}</p>}
+              {reviewError && <p className="text-[11px] text-[#e07070] break-words">{reviewError}</p>}
             </section>
           )}
         </div>
@@ -286,16 +286,16 @@ export function SubagentsPanel({ sessionId, onOpenFile }: SubagentsPanelProps) {
   const failed = activities.filter((activity) => activity.status === 'failed').length;
 
   return (
-    <div className="h-full flex flex-col overflow-hidden min-w-0 bg-[#090e14]">
-      <header className="flex-shrink-0 flex items-center gap-2 px-3 h-10 border-b border-[rgba(214,228,243,0.06)] min-w-0">
-        <SubagentIcon className="w-4 h-4 text-[#8d9cac] flex-shrink-0" />
-        <h2 className="text-[12px] font-medium text-[#d6dfe9] flex-shrink-0">Subagents</h2>
-        <div className="flex items-center gap-2 min-w-0 text-[10px]" aria-live="polite">
-          {running > 0 && <span className="text-[#8d9cac] flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-[#8d9cac] animate-pulse" />{running} running</span>}
-          {completed > 0 && <span className="text-[#5fd3b3]">{completed} done</span>}
-          {failed > 0 && <span className="text-[#E07070]">{failed} failed</span>}
-        </div>
-      </header>
+    <div className="h-full flex flex-col overflow-hidden min-w-0 bg-[#101820]">
+      {running + completed + failed > 0 && (
+        <header className="flex-shrink-0 flex items-center gap-3 px-3 h-9 border-b border-[rgba(214,228,243,0.07)] min-w-0">
+          <div className="flex items-center gap-3 min-w-0 text-[12px]" aria-live="polite">
+            {running > 0 && <span className="text-[#d6dfe9] flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-[#f7a41d] motion-safe:animate-pulse" />{running} running</span>}
+            {completed > 0 && <span className="text-[#8d9cac]">{completed} done</span>}
+            {failed > 0 && <span className="text-[#e07070]">{failed} failed</span>}
+          </div>
+        </header>
+      )}
       <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-2" aria-live="polite">
         {activities.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full text-center px-4">
@@ -305,7 +305,7 @@ export function SubagentsPanel({ sessionId, onOpenFile }: SubagentsPanelProps) {
           </div>
         ) : grouped.map((group, index) => (
           <section key={group.batchId ?? `solo-${index}`} className="space-y-1.5">
-            {group.batchId && group.activities.length > 1 && <p className="text-[10px] text-ink-faint uppercase tracking-wide px-1">Parallel batch · {group.activities.length} agents</p>}
+            {group.batchId && group.activities.length > 1 && <p className="text-[11px] text-ink-faint px-1">Parallel batch of {group.activities.length} agents</p>}
             {group.activities.map((activity) => <SubagentCard key={activity.id} activity={activity} onOpenFile={onOpenFile} />)}
           </section>
         ))}

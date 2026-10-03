@@ -194,6 +194,10 @@ describe('AddWorkerModal', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: /add worker/i }));
 
+    await waitFor(() => {
+      expect(screen.getByText(/waiting for worker to connect/i)).toBeInTheDocument();
+    });
+
     act(() => {
       vi.advanceTimersByTime(1500);
     });
@@ -219,6 +223,10 @@ describe('AddWorkerModal', () => {
       target: { value: '10.0.0.5' },
     });
     fireEvent.click(screen.getByRole('button', { name: /add worker/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/waiting for worker to connect/i)).toBeInTheDocument();
+    });
 
     act(() => {
       vi.advanceTimersByTime(1500);
@@ -267,8 +275,9 @@ describe('AddWorkerModal', () => {
     fireEvent.click(screen.getByRole('button', { name: /add worker/i }));
 
     await waitFor(() => {
-      expect(screen.getByText(/installer command/i)).toBeInTheDocument();
+      expect(screen.getByText(/waiting for worker to connect/i)).toBeInTheDocument();
     });
+    expect(screen.getByText(/^installer command$/i)).toBeInTheDocument();
 
     act(() => {
       vi.advanceTimersByTime(1500);

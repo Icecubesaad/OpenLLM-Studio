@@ -115,7 +115,7 @@ export function PlanPanel({ workspaceRoot, planRefreshKey, plan }: PlanPanelProp
     return (
       <div className="flex flex-col items-center justify-center h-full px-6 text-center">
         <div className="w-12 h-12 rounded-xl bg-[rgba(224,112,112,0.06)] flex items-center justify-center mb-3">
-          <PlanIcon className="w-5 h-5 text-[#E07070]" />
+          <PlanIcon className="w-5 h-5 text-[#e07070]" />
         </div>
         <p className="text-[13px] text-[#8d9cac] mb-1.5">Failed to load plans</p>
         <p className="text-[11px] text-[#627181] max-w-[240px] break-words">{error}</p>
@@ -146,10 +146,10 @@ export function PlanPanel({ workspaceRoot, planRefreshKey, plan }: PlanPanelProp
     return (
       <div className="flex flex-col items-center justify-center h-full px-6 text-center">
         <div className="w-12 h-12 rounded-xl bg-[rgba(214,228,243,0.03)] flex items-center justify-center mb-3">
-          <PlanIcon className="w-5 h-5 text-[#3e4a59]" />
+          <PlanIcon className="w-5 h-5 text-[#627181]" />
         </div>
         <p className="text-[13px] text-[#627181] mb-1.5">No plans yet</p>
-        <p className="text-[11px] text-[#3e4a59] max-w-[240px]">
+        <p className="text-[11px] text-[#627181] max-w-[240px]">
           Plans written in Plan mode appear here from{' '}
           <span className="font-mono text-[#627181]">{OPENLLM_PLANS_DIR}/</span>.
         </p>
@@ -158,14 +158,14 @@ export function PlanPanel({ workspaceRoot, planRefreshKey, plan }: PlanPanelProp
   }
 
   return (
-    <div className="h-full flex flex-col bg-[#090e14] min-h-0">
+    <div className="h-full flex flex-col bg-[#101820] min-h-0">
       {/* Plan list — every file under .openllm/plans */}
       <div className="shrink-0 border-b border-[rgba(214,228,243,0.06)] max-h-[40%] overflow-y-auto">
         <div className="px-3 py-2 flex items-center gap-2">
-          <span className="text-[10px] font-semibold text-[#627181] tracking-[0.12em] uppercase">
+          <span className="text-[11px] font-medium text-[#627181] ">
             Plans
           </span>
-          <span className="text-[10px] text-[#3e4a59] font-mono">
+          <span className="text-[10px] text-[#627181] font-mono">
             ({diskPlans.length + (liveContent && !diskPlans.some((p) => p.content === liveContent) ? 1 : 0)})
           </span>
         </div>

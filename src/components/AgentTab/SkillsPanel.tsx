@@ -89,7 +89,7 @@ export function SkillsPanel({
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-full text-[12px] text-[#3e4a59]">
+      <div className="flex items-center justify-center h-full text-[12px] text-[#627181]">
         <div className="flex items-center gap-2">
           <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
             <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
@@ -105,7 +105,7 @@ export function SkillsPanel({
     return (
       <div className="flex flex-col items-center justify-center h-full px-6 text-center">
         <div className="w-12 h-12 rounded-xl bg-[rgba(224,112,112,0.06)] flex items-center justify-center mb-3">
-          <SkillsIcon className="w-5 h-5 text-[#E07070]" />
+          <SkillsIcon className="w-5 h-5 text-[#e07070]" />
         </div>
         <p className="text-[13px] text-[#8d9cac] mb-1.5">Failed to load skills</p>
         <p className="text-[11px] text-[#627181] max-w-[220px] break-words">{error}</p>
@@ -124,10 +124,10 @@ export function SkillsPanel({
     return (
       <div className="flex flex-col items-center justify-center h-full px-6 text-center">
         <div className="w-12 h-12 rounded-xl bg-[rgba(214,228,243,0.03)] flex items-center justify-center mb-3">
-          <SkillsIcon className="w-5 h-5 text-[#3e4a59]" />
+          <SkillsIcon className="w-5 h-5 text-[#627181]" />
         </div>
         <p className="text-[13px] text-[#627181] mb-1.5">No skills in this project.</p>
-        <p className="text-[11px] text-[#3e4a59] max-w-[220px] mb-3">
+        <p className="text-[11px] text-[#627181] max-w-[220px] mb-3">
           Create or import global skills, then add them to the project. Prompt with{' '}
           <span className="font-mono text-[#627181]">use the skill-id skill to…</span>
         </p>
@@ -136,18 +136,18 @@ export function SkillsPanel({
             <button
               type="button"
               onClick={onBrowseGlobalSkills}
-              className="px-3 py-1.5 rounded-lg text-[11px] font-medium bg-[#f7a41d]/15 text-[#f7a41d] border border-[#f7a41d]/20 hover:bg-[#f7a41d]/25"
+              className="px-3 py-1.5 rounded-[10px] text-[12px] font-medium bg-[#f7a41d] text-[#1b1203] hover:bg-[#e0920f] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
             >
-              Browse / import skills
+              Browse skills
             </button>
           )}
           {onNewSkill && (
             <button
               type="button"
               onClick={onNewSkill}
-              className="px-3 py-1.5 rounded-lg text-[11px] font-medium bg-[rgba(214,228,243,0.06)] text-[#8d9cac] border border-[rgba(214,228,243,0.08)] hover:bg-[rgba(214,228,243,0.10)]"
+              className="px-3 py-1.5 rounded-[10px] text-[12px] font-medium text-[#d6dfe9] border border-[rgba(214,228,243,0.12)] hover:bg-[rgba(214,228,243,0.06)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
             >
-              + New skill
+              New skill
             </button>
           )}
         </div>
@@ -208,16 +208,16 @@ export function SkillsPanel({
                   <div
                     className={`w-4 h-4 rounded flex items-center justify-center border ${
                       isSelected
-                        ? 'bg-[#E07070] border-[#E07070]'
+                        ? 'bg-[#e07070] border-[#e07070]'
                         : 'bg-[#5fd3b3] border-[#5fd3b3]'
                     }`}
                   >
                     {isSelected ? (
-                      <svg className="w-3 h-3 text-[#090e14]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={3}>
+                      <svg className="w-3 h-3 text-[#101820]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={3}>
                         <path strokeLinecap="round" strokeLinejoin="round" d="M6 6l12 12M18 6L6 18" />
                       </svg>
                     ) : (
-                      <svg className="w-3 h-3 text-[#090e14]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={3}>
+                      <svg className="w-3 h-3 text-[#101820]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={3}>
                         <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
                       </svg>
                     )}
@@ -226,12 +226,12 @@ export function SkillsPanel({
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
                     <span className={`text-[12px] font-medium truncate ${
-                      isSelected ? 'text-[#d6dfe9] line-through decoration-[#E07070]' : 'text-[#d6dfe9]'
+                      isSelected ? 'text-[#d6dfe9] line-through decoration-[#e07070]' : 'text-[#d6dfe9]'
                     }`}>
                       {skill.name}
                     </span>
                     <span
-                      className={`text-[9px] px-1.5 py-0.5 rounded-full font-medium uppercase ${
+                      className={`text-[11px] px-1.5 py-0.5 rounded-full font-medium ${
                         skill.source === 'vendor'
                           ? 'bg-[rgba(122,192,144,0.10)] text-[#5fd3b3]'
                           : 'bg-[rgba(224,168,95,0.10)] text-[#E0A85F]'
@@ -239,8 +239,8 @@ export function SkillsPanel({
                     >
                       {skill.source}
                     </span>
-                    <span className={`text-[9px] px-1.5 py-0.5 rounded-full font-medium uppercase ${
-                      isSelected ? 'bg-[rgba(224,112,112,0.12)] text-[#E07070]' : 'bg-[rgba(122,192,144,0.10)] text-[#5fd3b3]'
+                    <span className={`text-[11px] px-1.5 py-0.5 rounded-full font-medium ${
+                      isSelected ? 'bg-[rgba(224,112,112,0.12)] text-[#e07070]' : 'bg-[rgba(122,192,144,0.10)] text-[#5fd3b3]'
                     }`}>
                       {isSelected ? 'Off' : 'On'}
                     </span>

@@ -5,12 +5,12 @@
 <h1 align="center">OpenLLM Studio</h1>
 
 <p align="center">
-  <strong>Run local LLMs without the hassle</strong>
+  <strong>A local workshop for open-source models: run them, chat with them, and hand them real coding work.</strong>
 </p>
 
 <p align="center">
   <a href="https://github.com/Icecubesaad/OpenLLM-Studio/stargazers">
-    <img src="https://img.shields.io/github/stars/Icecubesaad/OpenLLM-Studio?color=yellow&style=flat" alt="Stars">
+    <img src="https://img.shields.io/github/stars/Icecubesaad/OpenLLM-Studio?color=f7a41d&style=flat" alt="Stars">
   </a>
   <a href="https://github.com/Icecubesaad/OpenLLM-Studio/commits/main">
     <img src="https://img.shields.io/github/last-commit/Icecubesaad/OpenLLM-Studio/main" alt="Last Commit">
@@ -28,47 +28,34 @@
   <a href="#installation">Install</a> •
   <a href="#building-from-source">Build</a> •
   <a href="#runtime-binaries">Binaries</a> •
+  <a href="#the-agent">The agent</a> •
+  <a href="#website">Website</a> •
   <a href="#contributing">Contribute</a>
 </p>
 
 ---
 
-A beautiful, modern desktop application for managing and interacting with local AI models. Features an **autonomous coding agent** that can write, edit, and manage code across your entire project. Run AI entirely on your machine — no data leaves your computer.
+OpenLLM Studio is a desktop app for people who run open-source models on their own hardware. It detects your GPU, installs the right llama.cpp runtime, manages your GGUF library, and includes an **agent tab** that plans, edits files, runs commands and verifies its own work — with every change reviewable and every risky action approved by you. Nothing leaves your machine unless you connect a cloud provider.
 
-```
-┌─────────────────────────────────────┐
-│  INSTALLER SIZE         ████████ 5MB│
-│  GPU ACCELERATION       ████████ YES │
-│  PRIVACY                ████████ 100%│
-│  OFFLINE                ████████ YES │
-│  AUTONOMOUS AGENT       ████████ YES │
-└─────────────────────────────────────┘
-```
-
-- **Tiny installer** — 5MB download, binaries fetched on-demand
-- **GPU acceleration** — Auto-detect and download CUDA/Vulkan/Metal binaries
-- **100% private** — Everything runs locally, no data leaves your machine
-- **Autonomous coding agent** — Completes entire tasks, not just suggestions
-- **HuggingFace integration** — Search and download GGUF models directly
-- **AI-powered recommendations** — Get model suggestions based on your hardware
-- **Project selector** — Startup screen with recent projects and quick folder open
-- **Custom code editor** — Warm orange/amber Monaco theme, italic font, configurable
-- **MCP Marketplace** — 20+ one-click MCP server integrations
-- **Document parsing** — Attach PDF, DOCX, or text files to agent conversations
+- **Small installer** — about 5 MB; runtime binaries download on demand for your GPU (CUDA, Vulkan, SYCL, Metal or CPU)
+- **Private by default** — models, projects and chat history stay local; provider keys are stored in an encrypted vault
+- **Agent tab** — plan, tool calls, approvals, diffs and test runs in one conversation; sessions, checkpoints and rewind
+- **Model library** — search and download GGUF models from Hugging Face, with hardware-fit guidance
+- **MCP and skills** — one-click MCP servers and reusable agent skills
+- **Documents** — attach PDF, DOCX or text files as context; parsed locally
+- **Teams** — licence activation, seats, audit log and compliance export for organisations
 
 ## Features
 
-### 🚀 Startup Screen
-- App opens immediately to a project selection screen with the coding-window aesthetic
-- Recent projects list with one-click reopen
-- Open Folder button for new projects
-- Quick links to Chat and Model Library
+### 🚀 Start screen
+- Opens to your projects: recent folders with one-click reopen, plus Open folder
+- A readout of your machine (GPU, memory, runtime) with the next step to take
+- Quick links to Chat and the Model library
 
-### 🎨 Modern UI
-- Clean, dark-themed interface with warm orange accent (`#C15F3C`)
-- Custom Monaco editor theme (orange/amber palette, no blue/white, italic code)
-- Smooth animations and transitions
-- Slate-gray (`#1a1a18`) backgrounds matching the coding window
+### 🎨 Interface
+- Dark slate interface with a single sodium-amber accent
+- Bundled fonts (Bricolage Grotesque, IBM Plex Sans and Mono) — no font CDN calls
+- Keyboard-first, visible focus, reduced-motion aware
 
 ### 📚 Model Management
 - **My Library**: View and manage your downloaded models
@@ -83,24 +70,14 @@ A beautiful, modern desktop application for managing and interacting with local 
 - Conversation history
 - **Attach documents**: Upload PDF, DOCX, or text files as context (via paperclip button)
 
-### 💻 Coding Screen
-- **Autonomous AI Agent**: Completes entire coding tasks, not just suggestions
-- **Integrated IDE**: File explorer, multi-tab editor, and terminal
-- **Visual Diff Viewer**: Review changes before accepting
-- **Multi-File Operations**: Agent works across your entire project
-- **Command Execution**: Run npm, git, and other commands with approval
-- **Session Management**: Multiple chat sessions for different tasks
-- **Keyboard Shortcuts**: Efficient workflow with hotkeys
-- **Cross-Platform**: Works on Windows, macOS, and Linux
-- **Config Panel**: Editor preferences (font size/family, word wrap, minimap) + TypeScript compiler flags (write to tsconfig.json)
-- **Drag-and-Drop**: Move files and folders between directories in the file explorer
-- **Create Under Selected Directory**: New files/folders are placed in the currently selected directory
-
-### ⚙️ Config Panel
-- Access via the **sliders icon** in the coding window activity bar
-- **Editor preferences**: font size, font family, tab size, word wrap, minimap, line numbers
-- **TypeScript compiler flags**: JSX mode (`react-jsx`, `preserve`, `react`), strict mode toggle, target, module, moduleResolution
-- Changes write directly to `tsconfig.json`
+### 🤖 Agent tab
+- **Autonomous agent**: completes whole tasks — reads, edits, searches and runs commands across your project
+- **Plan and act**: review the plan before it touches files
+- **Approvals**: file writes and shell commands ask first; choose once, per command prefix, or per session
+- **Diffs**: every change is shown as a reviewable diff
+- **Sessions**: multiple tasks per project, checkpoints and rewind
+- **Subagents, skills and MCP**: delegate sub-tasks, add reusable skills, connect MCP servers
+- **Works with local and cloud models**: llama.cpp locally, or OpenRouter, OpenAI and Claude with your own key
 
 ### 📄 Document Parsing
 - Attach files to agent conversations via the **paperclip button** in chat input
@@ -143,12 +120,13 @@ A beautiful, modern desktop application for managing and interacting with local 
 
 Download the latest release for your platform:
 
-| Platform | Download | Size |
-|----------|----------|------|
-| Windows | `OpenLLM-Studio_x64-setup.exe` | ~5 MB |
-| macOS (Apple Silicon) | Coming Soon | - |
-| macOS (Intel) | Coming Soon | - |
-| Linux | Coming Soon | - |
+| Platform | Installer |
+|----------|-----------|
+| Windows (x64) | `.msi` / `.exe` setup |
+| macOS (Apple Silicon, Intel) | `.dmg` |
+| Linux (x64) | `.deb` / `.AppImage` |
+
+Installers are published on the [Releases](https://github.com/Icecubesaad/OpenLLM-Studio/releases) page. Each ships with a `.sig` signature that the in-app updater verifies.
 
 ### First Run Experience
 
@@ -241,40 +219,35 @@ If you prefer to manually download binaries, get them from the official [llama.c
 
 ---
 
-## Coding Screen
+## The agent
 
-The Coding Screen is an integrated development environment with an autonomous AI agent that can complete entire coding tasks.
+The agent tab hands a task to a model and keeps you in control of what it does.
 
-### Key Features
+### How it works
 
-- **Autonomous Agent**: Describe what you want to build, and the agent will create it
-- **File Operations**: Read, write, edit, delete, and rename files
-- **Code Search**: Find patterns across your codebase
-- **Terminal Integration**: Execute commands with approval
-- **Diff Viewer**: Review all changes before accepting
-- **Session Persistence**: Multiple chat sessions for different tasks
-- **Config Panel**: Adjust editor settings (font, tab size, word wrap) and TypeScript compiler flags
-- **Drag-and-Drop**: Move files and folders between directories
-- **Smart Create**: New files/folders are created under the currently selected directory
-- **Keyboard Shortcuts**: `Ctrl+S` to save, `Ctrl+\`` for terminal, `Ctrl+/` for help
+1. **Open a project**: choose a folder to work in
+2. **Describe the task**: "Add input validation to the signup form and write tests"
+3. **Review the plan**: the agent lists what it intends to do
+4. **Approve actions**: file edits and commands are shown before they run
+5. **Check the result**: diffs, test output and a summary of what changed
 
-### How It Works
-
-1. **Open a Project**: Select a folder to work in
-2. **Describe Your Task**: "Create a React component for a user profile card"
-3. **Review Changes**: See proposed changes in a visual diff viewer
-4. **Accept or Reject**: Apply changes you like, reject ones you don't
-5. **Iterate**: Continue refining until the task is complete
-
-### Example Tasks
+### Example tasks
 
 - "Create a REST API with Express and add error handling"
 - "Refactor this function to use async/await"
-- "Add TypeScript types to all components"
 - "Fix the bug in the authentication logic"
 - "Write tests for the user service"
 
-See [CODING_SCREEN_GUIDE.md](CODING_SCREEN_GUIDE.md) for detailed documentation.
+---
+
+## Website
+
+The marketing site lives in `site/` (Vite + React, static output).
+
+```bash
+npm run site:dev     # http://localhost:1430
+npm run site:build   # outputs site/dist, deployable to any static host
+```
 
 ---
 
@@ -308,7 +281,7 @@ OpenLLM-Studio/
 ├── src/                    # React frontend
 │   ├── components/         # UI components
 │   ├── hooks/              # Custom React hooks
-│   ├── pages/              # Page components (LandingPage, CodingPage, etc.)
+│   ├── pages/              # Page components (LandingPage, CodingPage, SettingsPage, etc.)
 │   ├── lib/                # Utilities, types, and Tauri bindings
 │   ├── store/              # Zustand state management
 │   └── test/               # Test suite
@@ -386,7 +359,7 @@ Contributions are welcome! Please feel free to submit a Pull Request.
 
 ## License
 
-MIT License - see [LICENSE](LICENSE) for details.
+Business Source License 1.1 with an additional use grant: personal, non-commercial and evaluation use is free; commercial use needs a commercial licence. See [LICENSE](LICENSE) for the full terms.
 
 ---
 

@@ -19,9 +19,9 @@ interface ClusterMetricsDashboardProps {
 }
 
 const strokeTokens = '#f7a41d';
-const strokeVramTotal = '#8B5CF6';
-const strokeVramFree = '#10B981';
-const strokeQueue = '#F59E0B';
+const strokeVramTotal = '#8d9cac';
+const strokeVramFree = '#5fd3b3';
+const strokeQueue = '#e6d25a';
 
 function formatTime(iso: string): string {
   const date = new Date(iso);
@@ -71,7 +71,7 @@ export function ClusterMetricsDashboard({ data: externalData }: ClusterMetricsDa
       {externalData === undefined && (
         <button
           onClick={loadMetrics}
-          className="mt-3 px-3 py-1.5 rounded-lg bg-[#f7a41d] text-[#1b1203] text-xs font-medium hover:bg-[#a64e30] transition-colors"
+          className="mt-3 px-3 py-1.5 rounded-lg bg-[#1c2733] border border-[rgba(214,228,243,0.12)] text-[#d6dfe9] text-xs font-medium hover:bg-[#263242] transition-colors"
         >
           Refresh
         </button>
@@ -89,14 +89,14 @@ export function ClusterMetricsDashboard({ data: externalData }: ClusterMetricsDa
         <button
           onClick={loadMetrics}
           disabled={isLoading || externalData !== undefined}
-          className="px-3 py-1.5 rounded-lg bg-[#f7a41d] text-[#1b1203] text-xs font-medium hover:bg-[#a64e30] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          className="px-3 py-1.5 rounded-lg bg-[#1c2733] border border-[rgba(214,228,243,0.12)] text-[#d6dfe9] text-xs font-medium hover:bg-[#263242] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
         >
           {isLoading ? 'Loading…' : 'Refresh'}
         </button>
       </div>
 
       {error && (
-        <div className="rounded-lg border border-red-900/30 bg-red-900/10 px-3 py-2 text-xs text-red-200">
+        <div className="rounded-[10px] border border-[rgba(224,112,112,0.3)] bg-[rgba(224,112,112,0.06)] px-3 py-2 text-xs text-[#e07070]">
           {error}
         </div>
       )}
@@ -105,7 +105,7 @@ export function ClusterMetricsDashboard({ data: externalData }: ClusterMetricsDa
         emptyState
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="rounded-xl border border-[rgba(214,228,243,0.07)] bg-[#101820] p-4">
+          <div className="rounded-[10px] border border-[rgba(214,228,243,0.09)] bg-[#101820] p-4">
             <h5 className="text-xs font-medium text-[#8d9cac] mb-3">Tokens / sec</h5>
             <div className="h-48">
               {isLoading && sortedData.length === 0 ? (
@@ -153,7 +153,7 @@ export function ClusterMetricsDashboard({ data: externalData }: ClusterMetricsDa
             </div>
           </div>
 
-          <div className="rounded-xl border border-[rgba(214,228,243,0.07)] bg-[#101820] p-4">
+          <div className="rounded-[10px] border border-[rgba(214,228,243,0.09)] bg-[#101820] p-4">
             <h5 className="text-xs font-medium text-[#8d9cac] mb-3">VRAM Usage (GB)</h5>
             <div className="h-48">
               {isLoading && sortedData.length === 0 ? (
@@ -221,7 +221,7 @@ export function ClusterMetricsDashboard({ data: externalData }: ClusterMetricsDa
             </div>
           </div>
 
-          <div className="rounded-xl border border-[rgba(214,228,243,0.07)] bg-[#101820] p-4">
+          <div className="rounded-[10px] border border-[rgba(214,228,243,0.09)] bg-[#101820] p-4">
             <h5 className="text-xs font-medium text-[#8d9cac] mb-3">Queue Depth</h5>
             <div className="h-48">
               {isLoading && sortedData.length === 0 ? (
@@ -270,13 +270,13 @@ export function ClusterMetricsDashboard({ data: externalData }: ClusterMetricsDa
             </div>
           </div>
 
-          <div className="rounded-xl border border-[rgba(214,228,243,0.07)] bg-[#101820] p-4 flex flex-col justify-between">
+          <div className="rounded-[10px] border border-[rgba(214,228,243,0.09)] bg-[#101820] p-4 flex flex-col justify-between">
             <div>
               <h5 className="text-xs font-medium text-[#8d9cac]">Prefix-Cache Hit Rate</h5>
-              <p className="text-[10px] text-[#627181] mt-0.5">Latest reported hit rate across cluster</p>
+              <p className="text-[12px] text-[#8d9cac] mt-0.5">Latest reported hit rate across cluster</p>
             </div>
             <div className="flex items-baseline gap-1 mt-4">
-              <span className="text-4xl font-display tracking-display text-[#d6dfe9]">
+              <span className="text-[40px] leading-none tabular-nums font-display tracking-display text-[#d6dfe9]">
                 {hitRate.toFixed(1)}
               </span>
               <span className="text-sm text-[#8d9cac]">%</span>

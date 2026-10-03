@@ -155,7 +155,7 @@ export function ClusterModelPicker({
                   </span>
                   <span
                     className={`text-sm font-semibold ${
-                      hasEnoughVram ? 'text-[#5fd3b3]' : 'text-[#c15f5c]'
+                      hasEnoughVram ? 'text-[#5fd3b3]' : 'text-[#e07070]'
                     }`}
                   >
                     {formatVramGb(totalFreeVramGb)}
@@ -164,7 +164,7 @@ export function ClusterModelPicker({
                 <div className="mt-2 h-1.5 w-full rounded-full bg-[#101820] overflow-hidden">
                   <div
                     className={`h-full rounded-full transition-all ${
-                      hasEnoughVram ? 'bg-[#5fd3b3]' : 'bg-[#c15f5c]'
+                      hasEnoughVram ? 'bg-[#5fd3b3]' : 'bg-[#e07070]'
                     }`}
                     style={{
                       width: `${Math.min(
@@ -182,7 +182,7 @@ export function ClusterModelPicker({
 
               {onlineWorkers.length > 0 ? (
                 <div className="space-y-2">
-                  <h3 className="text-xs font-medium uppercase tracking-wider text-[#627181]">
+                  <h3 className="text-xs font-medium text-[#8d9cac]">
                     Online workers
                   </h3>
                   <div className="max-h-48 space-y-2 overflow-y-auto pr-1">

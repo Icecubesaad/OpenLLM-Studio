@@ -2,6 +2,26 @@
 
 All notable changes to OpenLLM Studio will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- **Redesign (Slate & Sodium)** — new slate palette with a single sodium-amber accent across the whole app; Bricolage Grotesque, IBM Plex Sans and IBM Plex Mono are bundled (the old build loaded Google Fonts, which the app's CSP blocked and which broke offline use). New open-ring brand mark replaces the old logo and loading GIF.
+- **Agent tab** — new header, ~800px conversation column, quiet inspector panel, live "engine strip" (model, quantization, tokens/s, context fill), clearer approvals with keyboard shortcuts (Ctrl/Cmd+Enter allow once, Esc deny), and first-run empty states. Border beam on the composer and a thinking orb while the agent runs.
+- **Settings** — one consistent settings kit, plain-language copy, hardware-aware Performance tab, clear save feedback.
+- **Team & licensing** — accurate plan/seat/expiry display, explicit states for activation, invalid or expired keys and gated features, working audit/compliance exports where the backend supports them.
+- **Start screen, onboarding, chat, model library** — machine readout with a single next action, validated provider-key setup, copyable code blocks, fit-for-your-hardware hints, pause/resume/cancel downloads.
+- **Website** — new static marketing site in `site/` (`npm run site:build`).
+
+### Fixed
+
+- Secret redaction now catches real Anthropic (`sk-ant-api03-…`), OpenAI project, OpenRouter, Hugging Face, Google and fine-grained GitHub keys, and no longer redacts `label:identifier` text such as exception names; URL credentials are redacted in place.
+- AGENTS.md trust boundaries written with `*`, `+` or numbered bullets were silently ignored.
+- Chat: the page remounted on navigation, a sent message could vanish while the reply was pending, and streaming replies leaked into other conversations.
+- Claude model listing failed in the webview without the browser-access header.
+- Browser dev mode (`npm run dev`) crashed on modules that call Tauri directly; an IPC shim now routes them to the mocks.
+- `SECURITY.md` pointed at a placeholder address; package metadata declared MIT while `LICENSE` is the Business Source License.
+
 ## [2.0.0] - 2026-06-07
 
 ### Added

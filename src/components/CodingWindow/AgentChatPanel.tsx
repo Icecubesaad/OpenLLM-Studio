@@ -1,6 +1,9 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo, forwardRef, useImperativeHandle } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { Streamdown } from 'streamdown';
+import { BrandMark } from '../brand/BrandMark';
+import { ThinkingOrb } from 'thinking-orbs';
+import { usePrefersReducedMotion, useDelayedFlag } from '../brand/motion';
 import { readAttachmentFile, readImageAttachment, isImageFile, buildImageAttachmentContent, extractImageAttachment, stripImageAttachment, ATTACHMENT_ACCEPT, type ChatAttachment } from '../../lib/attachments';
 import {
   resolveAttachmentName,
@@ -360,7 +363,7 @@ function ContextStatusBar({
   const pct = Math.min(100, Math.round((tokens / budget) * 100));
   const danger = pct >= 85;
   const warn = pct >= 70 && !danger;
-  const tokenColor = danger ? 'text-[#E07070]' : warn ? 'text-[#e6d25a]' : 'text-[#627181]';
+  const tokenColor = danger ? 'text-[#e07070]' : warn ? 'text-[#e6d25a]' : 'text-[#627181]';
 
   return (
     <div className="w-full mt-1 mb-2 px-1 flex items-center gap-2">
@@ -369,7 +372,7 @@ function ContextStatusBar({
         title={`~${tokens.toLocaleString()} / ${budget.toLocaleString()} estimated tokens (chars÷4)`}
       >
         <div 
-          className={`h-full ${danger ? 'bg-[#E07070]' : warn ? 'bg-[#e6d25a]' : 'bg-[#f7a41d]'}`} 
+          className={`h-full ${danger ? 'bg-[#e07070]' : warn ? 'bg-[#e6d25a]' : 'bg-[#f7a41d]'}`} 
           style={{ width: `${pct}%` }} 
         />
       </div>
@@ -380,20 +383,22 @@ function ContextStatusBar({
   );
 }
 
-/** Single clean waiting pill — one spinner + one status label. No stacked loaders. */
+/** One status line: a dot for short waits, a thinking orb once the wait passes 2s. */
 function WaitingIndicator({ label = 'Thinking…' }: { label?: string }) {
+  const longWait = useDelayedFlag(true, 2000);
+  const reduced = usePrefersReducedMotion();
   return (
     <div
-      className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-[rgba(214,228,243,0.03)] border border-[rgba(214,228,243,0.06)] w-fit mt-1 mb-1"
+      className="inline-flex items-center gap-2 py-1.5 mt-1 mb-1"
       data-testid="agent-thinking"
+      role="status"
     >
-      <span
-        className="inline-block w-3 h-3 rounded-full border-2 border-[#f7a41d] border-t-transparent animate-spin flex-shrink-0"
-        aria-hidden
-      />
-      <span className="text-[12px] text-[#8d9cac] font-medium tracking-wide">
-        {label}
-      </span>
+      {longWait ? (
+        <ThinkingOrb state={label.startsWith('Thinking') ? 'breathing' : 'working'} size={20} theme="dark" paused={reduced} />
+      ) : (
+        <span className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[#f7a41d] motion-safe:animate-pulse" aria-hidden />
+      )}
+      <span className="text-[13px] text-[#8d9cac]">{label}</span>
     </div>
   );
 }
@@ -436,19 +441,18 @@ function ThinkingBlock({ text, live }: { text: string; live?: boolean }) {
 
   return (
     <div
-      className="mb-2 rounded-xl bg-[#101820] border border-[rgba(214,228,243,0.07)] overflow-hidden"
+      className="mb-2 rounded-[10px] border border-[rgba(214,228,243,0.07)] overflow-hidden"
       data-testid="thinking-block"
     >
       <button
         type="button"
         aria-expanded={open || !!live}
-        className="w-full flex items-center gap-1.5 px-2.5 py-1.5 text-left text-[11px] text-[#8a867e] hover:text-[#a5b3c1] transition-colors focus:outline-none"
+        className="w-full flex items-center gap-1.5 px-2.5 py-1.5 text-left text-[12px] text-[#8d9cac] hover:text-[#d6dfe9] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
         onClick={() => setOpen((o) => !o)}
       >
-        <span aria-hidden>💭</span>
         <span className="font-medium shrink-0">{live ? 'Thinking…' : 'Thinking'}</span>
         {!open && !live && preview && (
-          <span className="truncate text-[#6f6c66]">— {preview}</span>
+          <span className="truncate text-[#627181]">{preview}</span>
         )}
         <svg
           className={`w-3 h-3 ml-auto shrink-0 transition-transform ${open || live ? 'rotate-90' : ''}`}
@@ -656,9 +660,9 @@ function FileEditSummaryCard({
           <div className="min-w-0">
             <span className="text-[13px] font-medium text-[#eef3f8]">{title}</span>
             <span className="text-[12px] font-mono ml-2">
-              <span className="text-[#5fd3b3]">+{totalAdded}</span>
+              <span className="text-[#7fc8a9]">+{totalAdded}</span>
               {' '}
-              <span className="text-[#E07070]">-{totalRemoved}</span>
+              <span className="text-[#e07070]">-{totalRemoved}</span>
             </span>
           </div>
         </div>
@@ -700,12 +704,12 @@ function FileEditSummaryCard({
                 <span className="px-1 py-0.2 rounded text-[9px] font-mono font-bold bg-[#3178c6]/20 text-[#6cb6ff] shrink-0">
                   {ext}
                 </span>
-                <span className="text-[#cbd5e0] font-medium truncate font-mono">{fileName}</span>
+                <span className="text-[#d6dfe9] font-medium truncate font-mono">{fileName}</span>
                 {dirPath && <span className="text-[#627181] font-mono text-[11px] truncate">{dirPath}</span>}
               </div>
               <span className="text-[11px] font-mono flex-shrink-0 tabular-nums">
-                {edit.added > 0 && <span className="text-[#5fd3b3]">+{edit.added}</span>}
-                {edit.removed > 0 && <span className="text-[#E07070] ml-1">-{edit.removed}</span>}
+                {edit.added > 0 && <span className="text-[#7fc8a9]">+{edit.added}</span>}
+                {edit.removed > 0 && <span className="text-[#e07070] ml-1">-{edit.removed}</span>}
               </span>
             </>
           );
@@ -5478,7 +5482,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     <div className="flex-1 flex flex-col min-h-0 h-full bg-[#0b1118] relative overflow-hidden">
       {!sessionsLoaded ? (
         <div className="flex-1 flex items-center justify-center">
-          <img src="/animation-logo.gif" alt="Loading" className="w-16 h-16 object-contain" />
+          <BrandMark size={40} spinning title="Loading sessions" />
         </div>
       ) : (
       <>
@@ -5514,7 +5518,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         <div className="flex items-center gap-2 px-3 py-1.5 border-b border-[rgba(214,228,243,0.06)] bg-[#0b1118]">
           <span
             className={`text-[11px] ${
-              rewindNotice.tone === 'ok' ? 'text-[#5fd3b3]' : 'text-[#E07070]'
+              rewindNotice.tone === 'ok' ? 'text-[#5fd3b3]' : 'text-[#e07070]'
             }`}
           >
             {rewindNotice.text}
@@ -5549,16 +5553,16 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       )}
 
       {/* Messages */}
-      <div ref={messagesContainerRef} data-testid={TEST_IDS.messagesContainer} className="flex-1 overflow-y-auto overflow-x-hidden px-4 pb-4 pt-14 space-y-6 relative bg-[#0b1118] min-w-0" style={{ overflowAnchor: 'auto' }}>
+      <div ref={messagesContainerRef} data-testid={TEST_IDS.messagesContainer} className="flex-1 overflow-y-auto overflow-x-hidden px-4 pb-4 pt-6 space-y-6 relative bg-[#0b1118] min-w-0" style={{ overflowAnchor: 'auto' }}>
         {sessionLoadError ? (
           <div className="flex-1 flex items-center justify-center min-h-[200px]">
             <div className="flex flex-col items-center gap-3 text-center max-w-sm px-4">
-              <div className="w-8 h-8 rounded-full bg-[#3a1f1a] flex items-center justify-center text-[#f7a41d]">
+              <div className="w-8 h-8 rounded-full bg-[rgba(224,112,112,0.12)] flex items-center justify-center text-[#e07070]">
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v4m0 4h.01M10.29 3.86l-8.48 14.7A1 1 0 002.71 20h18.58a1 1 0 00.86-1.44l-8.48-14.7a1 1 0 00-1.74 0z" />
                 </svg>
               </div>
-              <p className="text-sm text-[#d8d3ca]">Couldn&apos;t load this conversation</p>
+              <p className="text-[14px] font-medium text-[#eef3f8]">Couldn&apos;t load this conversation</p>
               <p className="text-[12px] text-[#627181] break-words">{sessionLoadError}</p>
               <button
                 onClick={() => {
@@ -5569,7 +5573,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                   fetchedSessionIdsRef.current.delete(resolveSessionId(activeSessionId));
                   setSessions((prev) => prev.filter((s) => s.id !== resolveSessionId(activeSessionId)));
                 }}
-                className="click-scale mt-1 px-3 py-1.5 rounded-lg bg-[#f7a41d] hover:bg-[#d06b46] text-[#1b1203] text-[13px] transition-all"
+                className="click-scale mt-1 px-3 py-1.5 rounded-[10px] bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] text-[13px] font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
               >
                 Retry
               </button>
@@ -5583,14 +5587,10 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
             </div>
           </div>
         ) : activeMessages.length === 0 && !showLiveRunUi ? (
-          <div className="flex-1 flex flex-col items-center justify-center min-h-[200px] px-6">
-            <h2 className="font-display text-[clamp(36px,5vw,52px)] text-center text-[#d6dfe9] leading-[0.95] tracking-[-0.035em] mb-3 select-none" style={{ fontWeight: 400 }}>
-              OPENLLM
-              <br />
-              <span className="text-[#f7a41d]">STUDIO</span>
-            </h2>
-            <p className="text-center text-[13px] text-[#627181] max-w-[360px] leading-relaxed">
-              Type a task to start. This draft is not saved until you send a message.
+          <div className="flex-1 flex flex-col items-start justify-center min-h-[200px]">
+            <h2 className="font-display text-[24px] font-semibold tracking-[-0.02em] text-[#eef3f8] select-none">New task</h2>
+            <p className="mt-1.5 max-w-[420px] text-[13px] leading-relaxed text-[#8d9cac]">
+              Describe what you want done below. This draft is saved once you send your first message.
             </p>
           </div>
         ) : null}
@@ -5635,7 +5635,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                       }
                       // Always visible — the user asked for the rewind button
                       // attached to EVERY message, not hidden behind hover.
-                      className="p-1 rounded-md text-[#8a867e] hover:text-[#8d9cac] hover:bg-[rgba(214,228,243,0.04)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
+                      className="p-1 rounded-md text-[#627181] opacity-60 hover:opacity-100 hover:text-[#d6dfe9] hover:bg-[rgba(214,228,243,0.06)] transition-colors focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
                       onClick={() => handleRewindToMessage(index)}
                     >
                       <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
@@ -5649,7 +5649,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                       type="button"
                       aria-label="Edit and re-run this message"
                       title="Edit this message — later replies are removed and you can send a corrected version"
-                      className="p-1 rounded-md text-[#8a867e] hover:text-[#8d9cac] hover:bg-[rgba(214,228,243,0.04)] transition-colors opacity-0 group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
+                      className="p-1 rounded-md text-[#8d9cac] hover:text-[#8d9cac] hover:bg-[rgba(214,228,243,0.04)] transition-colors opacity-0 group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
                       onClick={() => handleEditUserMessage(index)}
                     >
                       <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
@@ -5675,7 +5675,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                         }}
                       />
                       <span
-                        className="mb-1.5 px-2 py-0.5 rounded-full bg-[#151e27] border border-[rgba(214,228,243,0.08)] text-[10px] text-[#7a8a9c]"
+                        className="mb-1.5 px-2 py-0.5 rounded-full bg-[#151e27] border border-[rgba(214,228,243,0.08)] text-[10px] text-[#8d9cac]"
                         title="Local GGUF models cannot see images — only vision models receive image content"
                       >
                         🖼 image attached (vision models only)
@@ -5687,7 +5687,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                     </div>
                   )}
                   {userBody ? (
-                    <div className="max-w-full rounded-2xl rounded-br-sm px-3.5 py-2 bg-[#f7a41d] text-[#1b1203] text-[13px] leading-relaxed select-text whitespace-pre-wrap break-words shadow-[0_8px_22px_-8px_rgba(247,164,29,0.55)]">
+                    <div className="max-w-full rounded-[10px] border border-[rgba(214,228,243,0.10)] px-3.5 py-2.5 bg-[#1c2733] text-[#eef3f8] text-[14px] leading-relaxed select-text whitespace-pre-wrap break-words">
                       {userBody}
                     </div>
                   ) : null}
@@ -5709,23 +5709,38 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                     {cleaned && (
                     <MarkdownContent content={stripToolCallsFromText(cleaned)} />
                     )}
-                    {msg.content.startsWith('Error:') && !isStreaming && (
-                      <div className="mt-2 flex flex-wrap items-center gap-2">
-                        <span className="text-[11px] text-[#E07070]/90">
-                          {/401|unauthorized|api key|invalid.*key/i.test(msg.content)
-                            ? 'Auth / API key issue — add a key in Settings'
-                            : /network|fetch failed|ECONN|timeout|timed out|daemon/i.test(msg.content)
-                              ? 'Network / daemon down — check connectivity'
-                              : /no model|model.*not|unknown model|select an available model/i.test(msg.content)
-                                ? 'Model unavailable — pick another model'
-                                : /rate.?limit|429|quota/i.test(msg.content)
-                                  ? 'Rate limited — wait and retry'
-                                  : 'Generation failed'}
-                        </span>
+                    {msg.content.startsWith('Error:') && !isStreaming && (() => {
+                      const authIssue = /401|unauthorized|api key|invalid.*key/i.test(msg.content);
+                      const networkIssue = /network|fetch failed|ECONN|timeout|timed out|daemon/i.test(msg.content);
+                      const modelIssue = /no model|model.*not|unknown model|select an available model/i.test(msg.content);
+                      const rateIssue = /rate.?limit|429|quota/i.test(msg.content);
+                      const hint = authIssue
+                        ? 'The API key was rejected. Check it in Settings.'
+                        : networkIssue
+                          ? 'Could not reach the model. Check your connection, or that the local model server is running.'
+                          : modelIssue
+                            ? 'That model is not available. Pick another model or add one.'
+                            : rateIssue
+                              ? 'The provider is limiting requests. Wait a moment, then retry.'
+                              : 'The model stopped before finishing. Retry, or try a different model.';
+                      const linkBtn = 'click-scale px-2.5 py-1 text-[12px] font-medium rounded-lg border border-[rgba(214,228,243,0.14)] text-[#d6dfe9] hover:bg-[rgba(214,228,243,0.07)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]';
+                      return (
+                      <div className="mt-2 flex flex-wrap items-center gap-2" role="alert">
+                        <span className="text-[12px] text-[#e07070]">{hint}</span>
+                        {authIssue && (
+                          <button type="button" className={linkBtn} onClick={() => window.dispatchEvent(new CustomEvent('navigate-to-settings'))}>
+                            Open settings
+                          </button>
+                        )}
+                        {modelIssue && (
+                          <button type="button" className={linkBtn} onClick={() => window.dispatchEvent(new CustomEvent('navigate-to-library'))}>
+                            Add a model
+                          </button>
+                        )}
                         <button
                           type="button"
                           aria-label="Retry last message"
-                          className="click-scale px-2.5 py-1 text-[11px] font-medium rounded-lg bg-[#f7a41d]/20 hover:bg-[#f7a41d]/30 text-[#8d9cac] transition-all focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
+                          className="click-scale px-2.5 py-1 text-[12px] font-medium rounded-lg bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
                           onClick={() => {
                             // Re-send the previous user message if present.
                             const sess = sessions.find((s) => s.id === resolveSessionId(activeSessionId));
@@ -5746,7 +5761,8 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                           Retry
                         </button>
                       </div>
-                    )}
+                      );
+                    })()}
                   </div>
                   );
                 })()}
@@ -5788,7 +5804,12 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                     <>
                       {widgets.map(renderWidget)}
                       {work.length > 0 && (
-                        <TurnToolGroup count={work.length} live={isLiveTurn && index === activeMessages.length - 1} durationMs={turnDurationMs}>
+                        <TurnToolGroup
+                          count={work.length}
+                          live={isLiveTurn && index === activeMessages.length - 1}
+                          durationMs={turnDurationMs}
+                          failedCount={work.filter((tr) => isCommandOutputFailed(tr.content) || /^\s*Error\b/.test(tr.content || '')).length}
+                        >
                           {work.map((tr) =>
                             tr.toolName === 'run_command' || tr.toolName === 'run_tests' ? (
                               <ToolRow
@@ -6009,12 +6030,6 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                     output={tool.output}
                     elapsedSecs={tool.elapsedSecs}
                     isPendingApproval={!!pendingApproval && !pendingApproval.request.command?.startsWith('__') && tool.status === 'pending' && String(tool.args.command || '') === pendingApproval.request.command}
-                    onRun={() => resolveApproval('allow')}
-                    onSkip={() => resolveApproval('skip')}
-                    onAutoApproveSession={() => {
-                      setSessionAutoApproveCommands(true);
-                      resolveApproval('allow');
-                    }}
                     onSelect={() => handleOpenToolFile(String(tool.args.command || ''), tool.args)}
                   />
                 ) : tool.name === 'todowrite' ? (
@@ -6079,7 +6094,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           Review/Undo live on the end-of-turn file card and Review inspector. */}
 
       {/* Input — hidden in minimal mode so AgentComposer owns input. */}
-      <div className={`px-3 py-3 bg-[#090e14] border-t border-[rgba(214,228,243,0.04)] shrink-0 ${minimal ? 'hidden' : ''}`} hidden={minimal}>
+      <div className={`px-3 py-3 bg-[#0b1118] border-t border-[rgba(214,228,243,0.04)] shrink-0 ${minimal ? 'hidden' : ''}`} hidden={minimal}>
         {/* N6 token counter + session spend badge (spend only for metered cloud models) */}
         <SessionTokenBadge
           session={sessions.find((s) => s.id === resolveSessionId(activeSessionId))}
@@ -6176,7 +6191,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                 <span className="text-[#f7a41d]">@</span>
                 {suggestionLabel(suggestion)}
                 {suggestion.type !== 'file' && (
-                  <span className="ml-2 text-[10px] uppercase tracking-wider text-[#627181]">{suggestion.type}</span>
+                  <span className="ml-2 text-[11px] text-[#627181]">{suggestion.type}</span>
                 )}
               </button>
             ))}
@@ -6195,7 +6210,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                   <span className="text-[9px] text-[#627181] font-mono">#{idx + 1}</span>
                   <button
                     onClick={() => setQueuedMessages((prev) => prev.filter((_, i) => i !== idx))}
-                    className="text-[#627181] hover:text-[#E07070] transition-colors flex-shrink-0"
+                    className="text-[#627181] hover:text-[#e07070] transition-colors flex-shrink-0"
                     title="Remove from queue"
                   >
                     <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -6234,7 +6249,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                   const ext = attachment.name.split('.').pop()?.toLowerCase() ?? '';
                   const label = ext.toUpperCase().slice(0, 4) || 'FILE';
                   return (
-                    <div className="w-9 h-9 rounded-md bg-[#243040] flex flex-col items-center justify-center flex-shrink-0">
+                    <div className="w-9 h-9 rounded-md bg-[#1c2733] flex flex-col items-center justify-center flex-shrink-0">
                       <span className="text-[9px] font-bold text-[#d6dfe9] leading-none">{label}</span>
                     </div>
                   );
@@ -6243,7 +6258,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                   <span className="text-[12px] text-[#d6dfe9] truncate font-medium">
                     {attachment.name}
                   </span>
-                  <span className="text-[10px] text-[#7a8a9c]">Attached document</span>
+                  <span className="text-[10px] text-[#8d9cac]">Attached document</span>
                 </div>
               </div>
               <button
@@ -6257,7 +6272,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
             </div>
           )}
           {attachError && (
-            <div className="mb-2 px-1 text-[11px] text-[#E07070]">
+            <div className="mb-2 px-1 text-[11px] text-[#e07070]">
               {attachError}
             </div>
           )}
@@ -6375,7 +6390,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                   placeholder={allModelIds.length === 0 ? 'No models available' : showLiveRunUi ? 'Queue a message (agent is working)...' : 'Ask the agent... (@ files/folders/symbols, Shift+Enter for new line)'}
                   disabled={!!pendingApproval || allModelIds.length === 0}
                   rows={1}
-                  className="flex-1 bg-transparent text-[13px] text-[#eef3f8] placeholder-[#3e4a59] resize-none outline-none border-none focus:ring-0 min-h-[32px] max-h-[140px] leading-relaxed w-full p-0"
+                  className="flex-1 bg-transparent text-[13px] text-[#eef3f8] placeholder-[#627181] resize-none outline-none border-none focus:ring-0 min-h-[32px] max-h-[140px] leading-relaxed w-full p-0"
                   onInput={(e) => {
                     const target = e.target as HTMLTextAreaElement;
                     target.style.height = 'auto';
@@ -6453,7 +6468,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                           }`}
                         >
                           <div className={`text-[12px] ${agentMode === value ? 'text-[#f7a41d]' : 'text-[#d6dfe9]'}`}>{label}</div>
-                          <div className="text-[10px] text-[#3e4a59] mt-0.5">{desc}</div>
+                          <div className="text-[10px] text-[#627181] mt-0.5">{desc}</div>
                         </button>
                       ))}
                     </div>
@@ -6505,7 +6520,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                     aria-haspopup="listbox"
                   >
                     <span className="truncate max-w-[120px]">{selectedModelDisplayName}</span>
-                    <svg className={`w-3 h-3 text-[#3e4a59] transition-transform duration-150 ${modelDropdownOpen ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
+                    <svg className={`w-3 h-3 text-[#627181] transition-transform duration-150 ${modelDropdownOpen ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
                       <path strokeLinecap="round" strokeLinejoin="round" d="M6 9l6 6 6-6" />
                     </svg>
                   </button>
@@ -6513,7 +6528,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                     <div className="absolute right-0 bottom-full mb-1.5 w-56 max-h-72 overflow-auto bg-[#0b1118] border border-[rgba(214,228,243,0.10)] rounded-xl shadow-[0_8px_32px_-8px_rgba(0,0,0,0.6)] py-1 z-20 animate-rise-in">
                       {categorizedModels.local.length > 0 && (
                         <div className="px-1.5 py-1">
-                          <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#3e4a59]">Local</div>
+                          <div className="px-2 py-1 text-[11px] font-medium text-[#627181]">Local</div>
                           {categorizedModels.local.map((model) => (
                             <button
                               key={model}
@@ -6536,7 +6551,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                       {(['ninerouter', 'openrouter', 'openai', 'claude'] as const).map((provider) =>
                         (categorizedModels[provider]?.length ?? 0) > 0 ? (
                           <div key={provider} className="px-1.5 py-1">
-                            <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#3e4a59]">
+                            <div className="px-2 py-1 text-[11px] font-medium text-[#627181]">
                               {provider === 'openrouter' ? 'OpenRouter' : provider === 'openai' ? 'OpenAI' : provider === 'claude' ? 'Claude' : '9Router'}
                             </div>
                             {(categorizedModels[provider] ?? []).map((model) => (

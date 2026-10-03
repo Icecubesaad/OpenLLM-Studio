@@ -34,12 +34,6 @@ interface TerminalPanelProps {
 
 let terminalCounter = 0;
 
-const SHELL_ICONS: Partial<Record<ShellType, string>> = {
-  PowerShell: '⚡',
-  Cmd: '⚙️',
-  GitBash: '🐙',
-};
-
 export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
   // Use a ref for the tabs so we can write to terminals without triggering React re-renders
   const tabsRef = useRef<TerminalTab[]>([]);
@@ -320,16 +314,28 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
                 ? 'bg-[#0b1118] text-[#d6dfe9] border border-[rgba(214,228,243,0.10)] border-b-0'
                 : 'text-[#8d9cac] hover:text-[#a5b3c1] hover:bg-[#151e27]'
             }`}
+            role="button"
+            aria-pressed={tab.id === activeTabId}
+            aria-label={`Terminal ${tab.title}`}
+            tabIndex={0}
             onClick={() => setActiveTabId(tab.id)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setActiveTabId(tab.id);
+              }
+            }}
           >
-            <span className="flex-shrink-0">{SHELL_ICONS[tab.shellType] || tab.shellType}</span>
             <span>{tab.title}</span>
             <button
+              type="button"
               onClick={(e) => {
                 e.stopPropagation();
                 closeTab(tab.id);
               }}
-              className="click-scale ml-0.5 opacity-0 group-hover:opacity-100 hover:text-[#E07070] transition-all"
+              className="click-scale ml-0.5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-[#e07070] transition-all focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d] rounded"
+              aria-label={`Close ${tab.title} terminal`}
+              title="Close terminal"
             >
               <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -345,8 +351,11 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
               e.stopPropagation();
               setShowShellMenu(!showShellMenu);
             }}
-            className="click-scale p-1 text-[#8d9cac] hover:text-white hover:bg-[#1c2733] rounded transition-all"
-            title="New Terminal"
+            className="click-scale p-1 text-[#8d9cac] hover:text-[#eef3f8] hover:bg-[#1c2733] rounded transition-all focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
+            title="New terminal"
+            aria-label="New terminal"
+            aria-haspopup="menu"
+            aria-expanded={showShellMenu}
           >
             <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
@@ -358,7 +367,7 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
               className="absolute top-full left-0 mt-1 z-50 bg-[#151e27] border border-[rgba(214,228,243,0.10)] rounded-lg shadow-xl py-1 min-w-[160px]"
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="px-2 py-1 text-[10px] text-[#3e4a59] uppercase tracking-wider">New Terminal</div>
+              <div className="px-2 py-1 text-[11px] text-[#627181]">New terminal</div>
               {availableShells.map((shell) => (
                 <button
                   key={shell.id}
@@ -368,7 +377,6 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
                   }}
                   className="click-scale w-full text-left px-3 py-1.5 text-xs text-[#a5b3c1] hover:bg-[#1c2733] hover:text-white transition-colors flex items-center gap-2"
                 >
-                  <span>{SHELL_ICONS[shell.id] || shell.id}</span>
                   <span>{shell.label}</span>
                 </button>
               ))}
@@ -379,7 +387,7 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
         <div className="flex-1" />
 
         {/* Terminal label */}
-        <span className="text-[10px] text-[#3e4a59] uppercase tracking-wider mr-2">Terminal</span>
+        <span className="text-[11px] text-[#627181] mr-2">Terminal</span>
       </div>
 
       {/* Terminal content */}
@@ -389,17 +397,14 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
       {tabState.length === 0 && (
         <div className="flex-1 flex items-center justify-center">
           <div className="flex flex-col items-center gap-3">
-            <svg className="w-8 h-8 text-[#333]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M8 9l3 3-3 3m5 0h3M5 20h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
-            </svg>
+            <p className="text-[12px] text-[#8d9cac]">Pick a shell to start a terminal in this project.</p>
             <div className="flex gap-1.5">
               {availableShells.map((shell) => (
                 <button
                   key={shell.id}
                   onClick={() => createNewTab(shell.id)}
-                  className="click-scale flex items-center gap-1.5 px-3 py-1.5 bg-[#151e27] border border-[rgba(214,228,243,0.10)] rounded-lg text-xs text-[#a5b3c1] hover:text-white hover:border-[#f7a41d] transition-all"
+                  className="click-scale flex items-center gap-1.5 px-3 py-1.5 bg-[#151e27] border border-[rgba(214,228,243,0.10)] rounded-lg text-[12px] text-[#d6dfe9] hover:text-[#eef3f8] hover:border-[#f7a41d] transition-all"
                 >
-                  <span>{SHELL_ICONS[shell.id] || shell.id}</span>
                   <span>{shell.label}</span>
                 </button>
               ))}

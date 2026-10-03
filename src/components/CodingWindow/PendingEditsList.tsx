@@ -30,7 +30,7 @@ export function PendingEditsList({
       <div className="flex items-center justify-between px-3 py-2.5 border-b border-[rgba(214,228,243,0.06)]">
         <div className="flex items-center gap-2">
           <span className="w-1 h-1 rounded-full bg-[#f7a41d]" />
-          <span className="text-[10px] font-semibold text-[#8d9cac] tracking-[0.15em] uppercase">
+          <span className="text-[11px] font-medium text-[#8d9cac] ">
             Pending Edits
           </span>
           <span className="text-[10px] text-[#627181] font-mono">({edits.length})</span>
@@ -38,7 +38,7 @@ export function PendingEditsList({
         <div className="flex items-center gap-1">
           <button
             onClick={onRejectAll}
-            className="click-scale text-[10px] px-2 py-1 rounded text-[#a5b3c1] hover:text-[#E07070] hover:bg-[#2A1F1F] transition-colors"
+            className="click-scale text-[10px] px-2 py-1 rounded text-[#a5b3c1] hover:text-[#e07070] hover:bg-[#2A1F1F] transition-colors"
             title="Reject all pending edits"
           >
             Reject all
@@ -85,7 +85,7 @@ export function PendingEditsList({
               <div className="flex items-center gap-0.5 flex-shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" onClick={(e) => e.stopPropagation()}>
                 <button
                   onClick={() => onReject(edit.id)}
-                  className="p-1 rounded text-[#888888] hover:text-[#E07070] hover:bg-[#2A1F1F] transition-colors"
+                  className="p-1 rounded text-[#888888] hover:text-[#e07070] hover:bg-[#2A1F1F] transition-colors"
                   title="Reject"
                 >
                   <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
