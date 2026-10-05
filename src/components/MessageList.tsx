@@ -33,16 +33,16 @@ function MetricsBar({ metrics }: { metrics: InferenceMetrics }) {
         type="button"
         onClick={() => setShow((v) => !v)}
         aria-expanded={show}
-        className="rounded-md px-2 py-1 font-mono text-[11px] tabular-nums text-[#627181] transition-colors hover:bg-[rgba(214,228,243,0.07)] hover:text-[#d6dfe9] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
+        className="rounded-md px-2 py-1 font-mono text-[11px] tabular-nums text-[#6c6a64] transition-colors hover:bg-[rgba(250,249,245,0.07)] hover:text-[#e8e4dc] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
       >
         {show ? 'Hide stats' : `${metrics.tokens_per_second.toFixed(1)} tok/s`}
       </button>
       {show && (
-        <dl className="mt-1.5 max-w-[280px] rounded-[10px] border border-[rgba(214,228,243,0.07)] bg-[#101820] px-3 py-2 font-mono text-[11px] tabular-nums">
+        <dl className="mt-1.5 max-w-[280px] rounded-[10px] border border-[rgba(250,249,245,0.07)] bg-[#1a1a18] px-3 py-2 font-mono text-[11px] tabular-nums">
           {rows.map(([label, value]) => (
             <div key={label} className="flex justify-between gap-6 py-0.5">
-              <dt className="text-[#627181]">{label}</dt>
-              <dd className="text-[#d6dfe9]">{value}</dd>
+              <dt className="text-[#6c6a64]">{label}</dt>
+              <dd className="text-[#e8e4dc]">{value}</dd>
             </div>
           ))}
         </dl>
@@ -62,7 +62,7 @@ function ThinkingIndicator({ statusLabel }: { statusLabel?: string | null }) {
       <span className="inline-flex h-5 w-5 items-center justify-center" aria-hidden="true">
         {showOrb && <ThinkingOrb state="breathing" size={20} theme="dark" aria-hidden="true" />}
       </span>
-      <span className="text-[13px] text-[#8d9cac]">{statusLabel || 'Thinking…'}</span>
+      <span className="text-[13px] text-[#a09d96]">{statusLabel || 'Thinking…'}</span>
     </div>
   );
 }
@@ -111,8 +111,8 @@ export function MessageList({
     return (
       <div data-testid="message-list" className="flex flex-1 items-center justify-center bg-transparent">
         <div className="max-w-md px-6">
-          <h2 className="font-display text-[20px] text-[#eef3f8]">No messages yet</h2>
-          <p className="mt-1.5 text-[13px] text-[#8d9cac]">Send a message to start the conversation.</p>
+          <h2 className="font-display text-[20px] text-[#faf9f5]">No messages yet</h2>
+          <p className="mt-1.5 text-[13px] text-[#a09d96]">Send a message to start the conversation.</p>
         </div>
       </div>
     );

@@ -32,7 +32,7 @@ export function ModelLibraryTabs({ active = true }: { active?: boolean }) {
 
   return (
     <div className="flex h-full flex-col">
-      <div role="tablist" aria-label="Model sources" onKeyDown={onKeyDown} className="flex gap-1 border-b border-[rgba(214,228,243,0.07)] bg-[#101820] px-5">
+      <div role="tablist" aria-label="Model sources" onKeyDown={onKeyDown} className="flex gap-1 border-b border-[rgba(250,249,245,0.07)] bg-[#1a1a18] px-5">
         {tabs.map((tab) => {
           const selected = activeTab === tab.id;
           return (
@@ -46,15 +46,15 @@ export function ModelLibraryTabs({ active = true }: { active?: boolean }) {
               aria-controls={`library-panel-${tab.id}`}
               tabIndex={selected ? 0 : -1}
               onClick={() => setActiveTab(tab.id)}
-              className={`relative px-3 py-3 text-[13px] font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d] ${
-                selected ? 'text-[#eef3f8]' : 'text-[#8d9cac] hover:text-[#d6dfe9]'
+              className={`relative px-3 py-3 text-[13px] font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] ${
+                selected ? 'text-[#faf9f5]' : 'text-[#a09d96] hover:text-[#e8e4dc]'
               }`}
             >
               {tab.label}
               {tab.count !== undefined && tab.count > 0 && (
-                <span className="ml-2 font-mono text-[11px] tabular-nums text-[#627181]">{tab.count}</span>
+                <span className="ml-2 font-mono text-[11px] tabular-nums text-[#6c6a64]">{tab.count}</span>
               )}
-              {selected && <span aria-hidden="true" className="absolute inset-x-3 bottom-0 h-0.5 rounded-t-full bg-[#f7a41d]" />}
+              {selected && <span aria-hidden="true" className="absolute inset-x-3 bottom-0 h-0.5 rounded-t-full bg-[#C15F3C]" />}
             </button>
           );
         })}

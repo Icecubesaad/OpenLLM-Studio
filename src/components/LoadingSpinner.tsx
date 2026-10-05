@@ -12,9 +12,9 @@ export function LoadingSpinner({ size = 'md', color = 'coral' }: LoadingSpinnerP
 
   // `coral` is the accent spinner; the name is kept for existing callers.
   const colorClasses = {
-    coral: 'border-[rgba(214,228,243,0.12)] border-t-[#f7a41d]',
-    dark: 'border-[rgba(214,228,243,0.12)] border-t-[#d6dfe9]',
-    gray: 'border-[rgba(214,228,243,0.12)] border-t-[#627181]',
+    coral: 'border-[rgba(250,249,245,0.12)] border-t-[#C15F3C]',
+    dark: 'border-[rgba(250,249,245,0.12)] border-t-[#e8e4dc]',
+    gray: 'border-[rgba(250,249,245,0.12)] border-t-[#6c6a64]',
   };
 
   return (

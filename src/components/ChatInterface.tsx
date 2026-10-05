@@ -389,24 +389,24 @@ export function ChatInterface({
 
   if (availableModels.length === 0 && !(modelOptions && modelOptions.length > 0)) {
     return (
-      <div className="flex h-full items-center justify-center bg-[#0b1118]">
+      <div className="flex h-full items-center justify-center bg-[#141413]">
         <div className="max-w-md px-6">
-          <h2 className="font-display text-[28px] leading-tight text-[#eef3f8]">Chat needs a model</h2>
-          <p className="mt-3 text-[14px] leading-relaxed text-[#8d9cac]">
+          <h2 className="font-display text-[28px] leading-tight text-[#faf9f5]">Chat needs a model</h2>
+          <p className="mt-3 text-[14px] leading-relaxed text-[#a09d96]">
             Download an open model to run on this computer, or connect a provider key in Settings. If you just added one, give it a moment to appear.
           </p>
           <div className="mt-6 flex items-center gap-3">
             <button
               type="button"
               onClick={() => window.dispatchEvent(new CustomEvent('navigate-to-library'))}
-              className="rounded-[10px] bg-[#f7a41d] px-4 py-2.5 text-[13px] font-medium text-[#1b1203] transition-colors hover:bg-[#e0920f] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ffc15e]"
+              className="rounded-[10px] bg-[#C15F3C] px-4 py-2.5 text-[13px] font-medium text-[#ffffff] transition-colors hover:bg-[#A84E2F] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D47A5A]"
             >
               Add a model
             </button>
             <button
               type="button"
               onClick={() => window.dispatchEvent(new CustomEvent('navigate-to-settings'))}
-              className="rounded-[10px] px-3 py-2.5 text-[13px] text-[#8d9cac] transition-colors hover:text-[#eef3f8] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
+              className="rounded-[10px] px-3 py-2.5 text-[13px] text-[#a09d96] transition-colors hover:text-[#faf9f5] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
             >
               Open settings
             </button>
@@ -425,7 +425,7 @@ export function ChatInterface({
         ? 'Runs on this computer. Your messages are not sent anywhere.'
         : 'Messages are sent to the provider you picked. Choose a local model to keep them on this computer.';
     return (
-      <div className="flex h-full flex-col bg-[#0b1118]">
+      <div className="flex h-full flex-col bg-[#141413]">
         {error && (
           <div className="mx-auto w-full max-w-3xl p-4">
             <ErrorBanner message={error} onRetry={undefined} onDismiss={() => setError(null)} />
@@ -434,8 +434,8 @@ export function ChatInterface({
         <div className="flex flex-1 flex-col justify-center px-6 pb-[8vh]">
           <div className="mx-auto w-full max-w-3xl">
             <div className="px-1">
-              <h1 className="font-display text-[28px] leading-tight text-[#eef3f8]">New chat</h1>
-              <p className="mt-1.5 text-[14px] text-[#8d9cac]">{privacyLine}</p>
+              <h1 className="font-display text-[28px] leading-tight text-[#faf9f5]">New chat</h1>
+              <p className="mt-1.5 text-[14px] text-[#a09d96]">{privacyLine}</p>
             </div>
             <div className="mt-5">
               <ChatInput
@@ -464,7 +464,7 @@ export function ChatInterface({
   }
 
   return (
-    <div className="flex h-full flex-col bg-[#0b1118]">
+    <div className="flex h-full flex-col bg-[#141413]">
       {error && (
         <div className="mx-auto w-full max-w-3xl p-4">
           <ErrorBanner

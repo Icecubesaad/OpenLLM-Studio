@@ -9,7 +9,7 @@ interface DownloadQueueProps {
 }
 
 const ICON_BTN =
-  'flex h-8 w-8 items-center justify-center rounded-md text-[#8d9cac] transition-colors hover:bg-[rgba(214,228,243,0.07)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]';
+  'flex h-8 w-8 items-center justify-center rounded-md text-[#a09d96] transition-colors hover:bg-[rgba(250,249,245,0.07)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]';
 
 export function DownloadQueue({ downloads, onPause, onResume, onCancel }: DownloadQueueProps) {
   const downloadArray = Array.from(downloads.values());
@@ -19,10 +19,10 @@ export function DownloadQueue({ downloads, onPause, onResume, onCancel }: Downlo
   }
 
   return (
-    <section aria-label="Downloads" className="rounded-[10px] border border-[rgba(214,228,243,0.07)] bg-[#101820]">
+    <section aria-label="Downloads" className="rounded-[10px] border border-[rgba(250,249,245,0.07)] bg-[#1a1a18]">
       <div className="flex items-baseline justify-between px-4 pb-1 pt-3">
-        <h3 className="text-[13px] font-medium text-[#eef3f8]">Downloading</h3>
-        <span className="font-mono text-[11px] tabular-nums text-[#627181]">
+        <h3 className="text-[13px] font-medium text-[#faf9f5]">Downloading</h3>
+        <span className="font-mono text-[11px] tabular-nums text-[#6c6a64]">
           {downloadArray.length} {downloadArray.length === 1 ? 'file' : 'files'}
         </span>
       </div>
@@ -57,27 +57,27 @@ function DownloadQueueItem({ download, onPause, onResume, onCancel }: DownloadQu
   const pct = Math.max(0, Math.min(100, download.percentage));
 
   return (
-    <li className="border-t border-[rgba(214,228,243,0.07)] px-4 py-3 first:border-t-0">
+    <li className="border-t border-[rgba(250,249,245,0.07)] px-4 py-3 first:border-t-0">
       <div className="flex items-center gap-2">
         <div className="min-w-0 flex-1">
-          <p className="truncate font-mono text-[13px] text-[#eef3f8]" title={download.model_name}>
+          <p className="truncate font-mono text-[13px] text-[#faf9f5]" title={download.model_name}>
             {download.model_name}
           </p>
-          <p className="truncate font-mono text-[11px] text-[#627181]" title={download.filename}>
+          <p className="truncate font-mono text-[11px] text-[#6c6a64]" title={download.filename}>
             {download.filename}
           </p>
         </div>
-        <span className="font-mono text-[12px] tabular-nums text-[#d6dfe9]">
+        <span className="font-mono text-[12px] tabular-nums text-[#e8e4dc]">
           {isFinishing ? status : isPaused ? 'Paused' : `${pct.toFixed(0)}%`}
         </span>
         {!isComplete && !isFinishing && (
           <>
             {isPaused ? (
-              <button type="button" onClick={onResume} className={`${ICON_BTN} hover:text-[#5fd3b3]`} aria-label={`Resume download of ${download.model_name}`} title="Resume">
+              <button type="button" onClick={onResume} className={`${ICON_BTN} hover:text-[#7ac090]`} aria-label={`Resume download of ${download.model_name}`} title="Resume">
                 <svg className="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l11-6.5-11-6.5Z" /></svg>
               </button>
             ) : (
-              <button type="button" onClick={onPause} className={`${ICON_BTN} hover:text-[#e6d25a]`} aria-label={`Pause download of ${download.model_name}`} title="Pause">
+              <button type="button" onClick={onPause} className={`${ICON_BTN} hover:text-[#d4a843]`} aria-label={`Pause download of ${download.model_name}`} title="Pause">
                 <svg className="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" /></svg>
               </button>
             )}
@@ -91,16 +91,16 @@ function DownloadQueueItem({ download, onPause, onResume, onCancel }: DownloadQu
       {!isFinishing && (
         <>
           <div
-            className="mt-2 h-1 overflow-hidden rounded-full bg-[#243040]"
+            className="mt-2 h-1 overflow-hidden rounded-full bg-[#302d29]"
             role="progressbar"
             aria-valuenow={Math.round(pct)}
             aria-valuemin={0}
             aria-valuemax={100}
             aria-label={`Download progress for ${download.model_name}`}
           >
-            <div className={`h-full rounded-full transition-[width] duration-300 ${isPaused ? 'bg-[#627181]' : 'bg-[#f7a41d]'}`} style={{ width: `${pct}%` }} />
+            <div className={`h-full rounded-full transition-[width] duration-300 ${isPaused ? 'bg-[#6c6a64]' : 'bg-[#C15F3C]'}`} style={{ width: `${pct}%` }} />
           </div>
-          <p className="mt-1.5 font-mono text-[11px] tabular-nums text-[#627181]">
+          <p className="mt-1.5 font-mono text-[11px] tabular-nums text-[#6c6a64]">
             {download.total_bytes > 0 ? `${formatBytes(download.bytes_downloaded)} of ${formatBytes(download.total_bytes)}` : 'Starting…'}
             {!isPaused && download.speed_mbps > 0 ? `, ${formatSpeed(download.speed_mbps)}` : ''}
             {!isPaused && download.eta_seconds ? `, ${formatETA(download.eta_seconds)} left` : ''}

@@ -9,7 +9,7 @@ interface AgentIdentityProps {
 }
 
 /**
- * The agent's face. State follows the real run flag; the library has no error
+ * The agent's face, tinted to the brand coral (the library default is blue). State follows the real run flag; the library has no error
  * pose, so a failed turn shows the idle bot and the caller adds its own cue.
  */
 export function AgentIdentity({ status, size = 32 }: AgentIdentityProps) {
@@ -21,7 +21,15 @@ export function AgentIdentity({ status, size = 32 }: AgentIdentityProps) {
       data-testid="agent-identity"
       data-status={status}
     >
-      <BotAvatar type="mech" size={size} state={status === 'working' ? 'working' : 'default'} paused={reduced} />
+      <BotAvatar
+        type="mech"
+        size={size}
+        color="#C15F3C"
+        brightness={1.15}
+        saturation={1.1}
+        state={status === 'working' ? 'working' : 'default'}
+        paused={reduced}
+      />
     </span>
   );
 }

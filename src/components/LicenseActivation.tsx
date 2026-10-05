@@ -18,7 +18,10 @@ import {
 } from '../lib/licenseState';
 import {
   Button,
+  CheckIcon,
   Field,
+  IconTile,
+  Meter,
   Notice,
   Panel,
   StatusPill,
@@ -48,14 +51,24 @@ function planSummary(tier: PlanTier): string {
   return PLAN_INCLUDES[tier].slice(0, 3).join(', ');
 }
 
-function DetailRow({ label, children, hint }: { label: string; children: React.ReactNode; hint?: string }) {
+const DAY = 86400;
+
+function daysUntil(at: number, nowSec: number): number {
+  return Math.max(0, Math.ceil((at - nowSec) / DAY));
+}
+
+function daysLeftText(days: number): string {
+  return days === 0 ? 'ends today' : `${days} ${days === 1 ? 'day' : 'days'} left`;
+}
+
+/** One friendly fact about the plan: label, value, optional meter and footnote. */
+function PlanFact({ label, children, meter, hint }: { label: string; children: React.ReactNode; meter?: React.ReactNode; hint?: string }) {
   return (
-    <div className="grid grid-cols-[132px_minmax(0,1fr)] gap-x-4 gap-y-0.5 py-2">
-      <dt className="text-[12px] text-[#8d9cac]">{label}</dt>
-      <dd className="min-w-0 text-[13px] text-[#d6dfe9]">
-        {children}
-        {hint && <p className="mt-0.5 text-[12px] text-[#627181]">{hint}</p>}
-      </dd>
+    <div className="min-w-0 rounded-xl border border-[rgba(250,249,245,0.06)] bg-[rgba(14,14,13,0.4)] px-4 py-3.5">
+      <dt className="text-[13px] text-[#a09d96]">{label}</dt>
+      <dd className="mt-1 text-[15px] font-medium text-[#faf9f5]">{children}</dd>
+      {meter && <div className="mt-3">{meter}</div>}
+      {hint && <p className="mt-2.5 text-[12.5px] leading-relaxed text-[#8a877f]">{hint}</p>}
     </div>
   );
 }
@@ -138,6 +151,7 @@ export function LicenseActivation() {
     }
   };
 
+  const nowSec = Math.floor(Date.now() / 1000);
   const upgradeOptions = (['pro', 'team', 'enterprise'] as PlanTier[]).filter((p) => !tierAtLeast(tier, p));
 
   const statusPill =
@@ -165,25 +179,34 @@ export function LicenseActivation() {
         </Notice>
       )}
 
-      <Panel>
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-3">
-            {isPaid && <MetalBadge>{PLAN_LABEL[tier]}</MetalBadge>}
+      <Panel tone="accent" className="!p-5 sm:!p-6">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
+          <div className="flex min-w-0 items-center gap-4">
+            {isPaid ? <MetalBadge>{PLAN_LABEL[tier]}</MetalBadge> : <IconTile name="star" size="lg" />}
             <div className="min-w-0">
-              <p className="text-[16px] font-semibold text-[#eef3f8]">{isPaid ? 'Your plan' : 'Free plan'}</p>
-              <p className="text-[12px] text-[#8d9cac]">{planSummary(tier)}</p>
+              <p className="font-display text-[28px] leading-none tracking-display text-[#faf9f5]">{isPaid ? 'Your plan' : 'Free plan'}</p>
+              <p className="mt-2 max-w-[56ch] text-[13.5px] leading-relaxed text-[#a09d96]">{planSummary(tier)}</p>
             </div>
           </div>
-          {loading && !snapshot ? <span className="text-[12px] text-[#8d9cac]">Checking…</span> : statusPill}
+          {loading && !snapshot ? <span className="text-[13px] text-[#a09d96]">Checking…</span> : statusPill}
         </div>
 
         {(isPaid || status.kind === 'lapsed') && snapshot && (
-          <dl className="mt-4 divide-y divide-[rgba(214,228,243,0.07)] border-t border-[rgba(214,228,243,0.07)]">
-            {snapshot.email && <DetailRow label="Licensed to">{snapshot.email}</DetailRow>}
+          <dl className="mt-5 grid gap-3 sm:grid-cols-2">
             {isPaid && (
-              <DetailRow
+              <PlanFact
                 label="Seats"
                 hint={tier === 'team' || tier === 'enterprise' ? 'Active members and pending invites count toward your seats.' : undefined}
+                meter={
+                  seatsUsed !== null && snapshot.seatLimit < UNLIMITED_SEATS ? (
+                    <Meter
+                      value={seatsUsed}
+                      max={snapshot.seatLimit}
+                      label="Seats in use"
+                      tone={seatsUsed >= snapshot.seatLimit ? 'danger' : seatsUsed / snapshot.seatLimit >= 0.8 ? 'warn' : 'accent'}
+                    />
+                  ) : undefined
+                }
               >
                 {seatsUsed !== null && snapshot.seatLimit < UNLIMITED_SEATS ? (
                   <span className="tabular-nums">
@@ -194,21 +217,38 @@ export function LicenseActivation() {
                 ) : (
                   formatSeats(snapshot.seatLimit)
                 )}
-              </DetailRow>
+              </PlanFact>
             )}
             {snapshot.expiresAt !== null && (
-              <DetailRow label={status.kind === 'lapsed' && status.reason === 'expired' ? 'Subscription ended' : 'Subscription ends'}>
+              <PlanFact
+                label={status.kind === 'lapsed' && status.reason === 'expired' ? 'Subscription ended' : 'Subscription ends'}
+                meter={
+                  status.kind !== 'lapsed' ? (
+                    <Meter
+                      value={snapshot.expiresAt - nowSec}
+                      max={Math.max(DAY, snapshot.expiresAt - (snapshot.activatedAt ?? snapshot.expiresAt - 365 * DAY))}
+                      label="Subscription time left"
+                      tone={status.kind === 'renewal-due' ? 'warn' : 'ok'}
+                    />
+                  ) : undefined
+                }
+              >
                 <span className="tabular-nums">{formatLicenseDate(snapshot.expiresAt)}</span>
-              </DetailRow>
+                {status.kind !== 'lapsed' && <span className="ml-2 text-[13px] font-normal text-[#a09d96]">{daysLeftText(daysUntil(snapshot.expiresAt, nowSec))}</span>}
+              </PlanFact>
             )}
             {snapshot.offlineUntil !== null && (
-              <DetailRow
+              <PlanFact
                 label={status.kind === 'lapsed' && status.reason === 'offline' ? 'Lapsed on' : 'Valid until'}
                 hint="Studio keeps your plan for up to 14 days without reaching the license server. Re-enter your key to renew before this date."
               >
                 <span className="tabular-nums">{formatLicenseDate(snapshot.offlineUntil)}</span>
-              </DetailRow>
+                {!(status.kind === 'lapsed' && status.reason === 'offline') && (
+                  <span className="ml-2 text-[13px] font-normal text-[#a09d96]">{daysLeftText(daysUntil(snapshot.offlineUntil, nowSec))}</span>
+                )}
+              </PlanFact>
             )}
+            {snapshot.email && <PlanFact label="Licensed to"><span className="break-all">{snapshot.email}</span></PlanFact>}
           </dl>
         )}
       </Panel>
@@ -241,7 +281,7 @@ export function LicenseActivation() {
       )}
 
       {formOpen ? (
-        <div>
+        <Panel>
           <Field
             label="License key"
             htmlFor="license-key"
@@ -258,7 +298,7 @@ export function LicenseActivation() {
                 autoComplete="off"
                 spellCheck={false}
                 aria-invalid={activationError ? true : undefined}
-                className="max-w-[420px] flex-1 font-mono text-[12px]"
+                className="max-w-[420px] flex-1 font-mono text-[12.5px]"
               />
               <Button variant="primary" onClick={() => void handleActivate()} disabled={!key.trim() || activating}>
                 {activating ? 'Checking key…' : isPaid ? 'Renew license' : 'Activate'}
@@ -271,12 +311,12 @@ export function LicenseActivation() {
             </div>
           </Field>
           {activating && showOrb && (
-            <div className="mt-3 flex items-center gap-2 text-[12px] text-[#8d9cac]" role="status">
+            <div className="mt-3 flex items-center gap-2 text-[13px] text-[#a09d96]" role="status">
               <ThinkingOrb state="connecting" size={20} />
               Checking your key with the license server. This can take up to 10 seconds.
             </div>
           )}
-        </div>
+        </Panel>
       ) : (
         isPaid && (
           <div className="flex flex-wrap items-center gap-2">
@@ -290,25 +330,32 @@ export function LicenseActivation() {
 
       {upgradeOptions.length > 0 && (
         <div>
-          <p className="mb-1 text-[13px] font-semibold text-[#eef3f8]">{isPaid ? 'Move up a plan' : 'Compare plans'}</p>
-          <div className="border-y border-[rgba(214,228,243,0.07)]">
+          <p className="mb-3 text-[15px] font-semibold text-[#faf9f5]">{isPaid ? 'Move up a plan' : 'Compare plans'}</p>
+          <div className="space-y-3">
             {upgradeOptions.map((plan) => (
               <div
                 key={plan}
-                className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-t border-[rgba(214,228,243,0.07)] py-3.5 first:border-t-0"
+                className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 rounded-2xl border border-[rgba(250,249,245,0.07)] bg-[rgba(250,249,245,0.03)] p-4 sm:p-5"
               >
-                <div className="min-w-0 flex-1 basis-[260px]">
-                  <p className="text-[13px] font-medium text-[#d6dfe9]">{PLAN_LABEL[plan]}</p>
-                  <p className="mt-0.5 text-[12px] leading-relaxed text-[#8d9cac]">{PLAN_INCLUDES[plan].join(' · ')}</p>
+                <div className="min-w-0 flex-1 basis-[280px]">
+                  <p className="text-[15px] font-semibold text-[#faf9f5]">{PLAN_LABEL[plan]}</p>
+                  <ul className="mt-2 grid gap-x-5 gap-y-1.5 sm:grid-cols-2">
+                    {PLAN_INCLUDES[plan].slice(0, 6).map((line) => (
+                      <li key={line} className="flex items-start gap-2 text-[13px] leading-snug text-[#c0bdb6]">
+                        <CheckIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#D47A5A]" />
+                        {line}
+                      </li>
+                    ))}
+                  </ul>
                 </div>
-                <Button size="sm" onClick={() => void handleCheckout(plan)} loading={checkoutBusy === plan}>
+                <Button size="sm" variant={plan === upgradeOptions[0] ? 'primary' : 'secondary'} onClick={() => void handleCheckout(plan)} loading={checkoutBusy === plan}>
                   {plan === 'enterprise' ? 'Contact sales' : `Buy ${PLAN_LABEL[plan]}`}
                 </Button>
               </div>
             ))}
           </div>
           {checkoutError && (
-            <div className="mt-3">
+            <div className="mt-4">
               <Notice tone="danger" title="Checkout didn’t open">
                 {checkoutError}
               </Notice>

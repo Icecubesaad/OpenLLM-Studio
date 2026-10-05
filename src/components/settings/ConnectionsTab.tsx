@@ -212,11 +212,12 @@ export function ConnectionsTab(props: ConnectionsTabProps) {
 
       <Section
         id="cloud-providers"
+        icon="cloud"
         title="Cloud providers"
         description="Optional. Local models stay the default; add a key only if you want to use a hosted model too."
       >
         {keysBlocked && (
-          <div className="mb-3">
+          <div className="mb-4">
             <Notice tone="warn" title="Your team keeps Studio local-only">
               Your admin disabled cloud provider keys. You can change this under Team &amp; Enterprise if you manage the team policy.
             </Notice>
@@ -240,7 +241,7 @@ export function ConnectionsTab(props: ConnectionsTabProps) {
         </SettingsGroup>
       </Section>
 
-      <Section id="openrouter" title="OpenRouter" description="One key opens many hosted models, including free ones." action={status(Boolean(openRouterApiKey))}>
+      <Section id="openrouter" icon="globe" title="OpenRouter" description="One key opens many hosted models, including free ones." action={status(Boolean(openRouterApiKey))}>
         <SettingsGroup>
           <ProviderKeyRow
             id="key-openrouter"
@@ -286,7 +287,7 @@ export function ConnectionsTab(props: ConnectionsTabProps) {
                   aria-invalid={endpointError ? true : undefined}
                 />
                 {endpointError && (
-                  <p role="alert" className="mt-1.5 text-[12px] text-[#e07070]">
+                  <p role="alert" className="mt-1.5 text-[12.5px] text-[#ec8a86]">
                     {endpointError}
                   </p>
                 )}
@@ -306,13 +307,13 @@ export function ConnectionsTab(props: ConnectionsTabProps) {
           </SettingsRow>
         </SettingsGroup>
         {orError && (
-          <div className="mt-3">
+          <div className="mt-4">
             <Notice tone="warn">{orError}</Notice>
           </div>
         )}
       </Section>
 
-      <Section id="claude" title="Anthropic Claude" description="Use Claude models with your own Anthropic API key." action={status(Boolean(claudeApiKey))}>
+      <Section id="claude" icon="sparkle" title="Anthropic Claude" description="Use Claude models with your own Anthropic API key." action={status(Boolean(claudeApiKey))}>
         <SettingsGroup>
           <ProviderKeyRow id="key-claude" label="Claude" savedKey={claudeApiKey} placeholder="sk-ant-…" blocked={keysBlocked} onSave={setClaudeApiKey} />
           <SettingsRow title="Default model" labelFor="model-claude" description="The model the setup wizard picks first.">
@@ -327,7 +328,7 @@ export function ConnectionsTab(props: ConnectionsTabProps) {
         </SettingsGroup>
       </Section>
 
-      <Section id="openai" title="OpenAI" description="Use GPT models with your own OpenAI API key." action={status(Boolean(openAiApiKey))}>
+      <Section id="openai" icon="bolt" title="OpenAI" description="Use GPT models with your own OpenAI API key." action={status(Boolean(openAiApiKey))}>
         <SettingsGroup>
           <ProviderKeyRow id="key-openai" label="OpenAI" savedKey={openAiApiKey} placeholder="sk-…" blocked={keysBlocked} onSave={setOpenAiApiKey} />
           <SettingsRow title="Default model" labelFor="model-openai" description="The model the setup wizard picks first.">
@@ -342,7 +343,7 @@ export function ConnectionsTab(props: ConnectionsTabProps) {
         </SettingsGroup>
       </Section>
 
-      <div className="mt-10">
+      <div className="mt-6">
         {searchSettings ? (
           <WebSearchSettingsSection settings={searchSettings} onChange={onSearchSettingsChange} />
         ) : searchSettingsLoading ? (

@@ -11,19 +11,19 @@ function getFilePreview(name: string) {
   const ext = name.split('.').pop()?.toLowerCase() ?? '';
   const label = (ext === 'pdf' ? 'PDF' : ext.toUpperCase().slice(0, 4) || 'FILE');
   return (
-    <div className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-md bg-[#2a3747]">
-      <span className="text-[10px] font-semibold leading-none text-[#eef3f8]">{label}</span>
+    <div className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-md bg-[#3a3833]">
+      <span className="text-[10px] font-semibold leading-none text-[#faf9f5]">{label}</span>
     </div>
   );
 }
 
 export function AttachmentCard({ name }: { name: string }) {
   return (
-    <div className="mb-2 inline-flex max-w-[240px] items-center gap-3 rounded-lg bg-[#1c2733] p-2 pr-3">
+    <div className="mb-2 inline-flex max-w-[240px] items-center gap-3 rounded-lg bg-[#252320] p-2 pr-3">
       {getFilePreview(name)}
       <div className="flex min-w-0 flex-col">
-        <span className="truncate text-[12.5px] font-medium text-[#d6dfe9]">{name}</span>
-        <span className="text-[11px] text-[#627181]">Attached document</span>
+        <span className="truncate text-[12.5px] font-medium text-[#e8e4dc]">{name}</span>
+        <span className="text-[11px] text-[#6c6a64]">Attached document</span>
       </div>
     </div>
   );
@@ -46,7 +46,7 @@ function CopyMessageButton({ text }: { text: string }) {
       type="button"
       onClick={() => void handleCopy()}
       aria-label={copied ? 'Message copied' : 'Copy message'}
-      className="rounded-md px-2 py-1 text-[12px] text-[#627181] opacity-0 transition-opacity hover:bg-[rgba(214,228,243,0.07)] hover:text-[#d6dfe9] focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d] group-hover/msg:opacity-100"
+      className="rounded-md px-2 py-1 text-[12px] text-[#6c6a64] opacity-0 transition-opacity hover:bg-[rgba(250,249,245,0.07)] hover:text-[#e8e4dc] focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] group-hover/msg:opacity-100"
     >
       {copied ? 'Copied' : 'Copy'}
     </button>
@@ -70,7 +70,7 @@ export function MessageBubble({ message }: MessageBubbleProps) {
           </div>
         )}
         {(textContent || !attachmentName) && (
-          <div className="max-w-[82%] rounded-[14px] rounded-br-[4px] border border-[rgba(214,228,243,0.07)] bg-[#18222d] px-4 py-2.5 text-[#eef3f8]">
+          <div className="max-w-[82%] rounded-[14px] rounded-br-[4px] border border-[rgba(250,249,245,0.07)] bg-[#1f1f1f] px-4 py-2.5 text-[#faf9f5]">
             {textContent && (
               <p className="whitespace-pre-wrap break-words text-[14px] leading-relaxed">{textContent}</p>
             )}

@@ -16,57 +16,74 @@ interface AgentWelcomeProps {
   composer: ReactNode;
 }
 
+function SparkIcon() {
+  return (
+    <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75} aria-hidden="true">
+      <path strokeLinecap="round" strokeLinejoin="round" d="M12 3v4m0 10v4M3 12h4m10 0h4M6.3 6.3l2.4 2.4m6.6 6.6l2.4 2.4m0-11.4l-2.4 2.4m-6.6 6.6l-2.4 2.4" />
+    </svg>
+  );
+}
+
 /** First-run state for an open project with no conversation yet: one clear action per situation. */
 export function AgentWelcome({ projectName, hasModels, modelsLoading, onPickPrompt, composer }: AgentWelcomeProps) {
   const needsModel = !hasModels && !modelsLoading;
   return (
-    <div className="absolute inset-0 overflow-y-auto" data-testid="agent-welcome">
-      <div className="mx-auto flex min-h-full w-full max-w-[800px] flex-col justify-center px-4 py-10">
-        <AgentIdentity status="idle" size={64} />
-        <h1 className="mt-4 font-display text-[32px] font-semibold leading-[1.1] tracking-[-0.03em] text-[#eef3f8]">
-          {needsModel ? 'Add a model to get started' : 'What should the agent work on?'}
-        </h1>
-        <p className="mt-2 max-w-[560px] text-[14px] leading-relaxed text-[#8d9cac]">
+    <div className="glow-hero absolute inset-0 overflow-y-auto" data-testid="agent-welcome">
+      <div className="relative z-[1] mx-auto flex min-h-full w-full max-w-[780px] flex-col justify-center px-6 py-10">
+        <div className="flex items-center gap-4">
+          <span className="flex h-[76px] w-[76px] shrink-0 items-center justify-center rounded-full bg-[radial-gradient(closest-side,rgba(193,95,60,0.26),rgba(193,95,60,0.05)_72%,transparent)]">
+            <AgentIdentity status="idle" size={64} />
+          </span>
+          <div className="min-w-0">
+            <h1 className="font-display text-[36px] font-semibold leading-[1.1] tracking-[-0.02em] text-[#faf9f5]">
+              {needsModel ? 'Add a model to get started' : 'What should the agent work on?'}
+            </h1>
+          </div>
+        </div>
+        <p className="mt-3 max-w-[600px] text-[15px] leading-[1.65] text-[#a09d96]">
           {needsModel ? (
             'The agent needs a model to think with. Download an open model to run it on this machine, or connect an API key to use a hosted one.'
           ) : (
             <>
-              It works inside <span className="font-mono text-[13px] text-[#d6dfe9]">{projectName}</span> on this machine and asks before it runs anything risky.
+              It works inside <span className="rounded-md bg-[rgba(250,249,245,0.07)] px-1.5 py-0.5 font-mono text-[13px] text-[#e8e4dc]">{projectName}</span> on this machine and asks before it runs anything risky.
             </>
           )}
         </p>
 
         {needsModel && (
-          <div className="mt-5 flex flex-wrap items-center gap-2.5">
+          <div className="panel-warm mt-6 flex flex-wrap items-center gap-3 p-4">
             <button
               type="button"
               onClick={() => window.dispatchEvent(new CustomEvent('navigate-to-library'))}
-              className="rounded-[10px] bg-[#f7a41d] px-4 py-2 text-[13px] font-medium text-[#1b1203] transition-colors hover:bg-[#e0920f] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
+              className="btn-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C15F3C]"
             >
               Add a model
             </button>
             <button
               type="button"
               onClick={() => window.dispatchEvent(new CustomEvent('navigate-to-settings'))}
-              className="rounded-[10px] border border-[rgba(214,228,243,0.12)] px-4 py-2 text-[13px] font-medium text-[#d6dfe9] transition-colors hover:bg-[rgba(214,228,243,0.06)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
+              className="btn-secondary focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
             >
               Connect an API key
             </button>
           </div>
         )}
 
-        <div className="mt-6">{composer}</div>
+        <div className="mt-7">{composer}</div>
 
         {hasModels && (
-          <ul className="mt-6 divide-y divide-[rgba(214,228,243,0.07)] border-y border-[rgba(214,228,243,0.07)]">
+          <ul className="mt-6 grid gap-2.5" aria-label="Starter prompts">
             {STARTER_PROMPTS.map((prompt) => (
               <li key={prompt}>
                 <button
                   type="button"
                   onClick={() => onPickPrompt(prompt)}
-                  className="w-full px-1 py-2.5 text-left text-[13px] text-[#8d9cac] transition-colors hover:bg-[rgba(214,228,243,0.04)] hover:text-[#eef3f8] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
+                  className="panel-quiet group flex w-full items-center gap-3 px-3.5 py-3 text-left text-[14px] text-[#c0bdb6] transition-colors hover:border-[rgba(193,95,60,0.3)] hover:bg-[rgba(193,95,60,0.09)] hover:text-[#faf9f5] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
                 >
-                  {prompt}
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] bg-[rgba(250,249,245,0.06)] text-[#D47A5A] transition-colors group-hover:bg-[rgba(193,95,60,0.2)]">
+                    <SparkIcon />
+                  </span>
+                  <span className="min-w-0 flex-1">{prompt}</span>
                 </button>
               </li>
             ))}

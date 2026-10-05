@@ -145,7 +145,7 @@ export function ClusterModePanel() {
         </div>
       )}
 
-      <div role="group" aria-label="Cluster sections" className="mb-6 inline-flex rounded-[10px] border border-[rgba(214,228,243,0.12)] bg-[#070b10] p-0.5">
+      <div role="group" aria-label="Cluster sections" className="mb-6 inline-flex rounded-[10px] border border-[rgba(250,249,245,0.12)] bg-[#0e0e0d] p-0.5">
         {subTabs.map((tab) => {
           const active = activeSubTab === tab.id;
           return (
@@ -156,7 +156,7 @@ export function ClusterModePanel() {
               onClick={() => setActiveSubTab(tab.id)}
               className={cx(
                 'h-8 rounded-lg px-4 text-[12px] font-medium transition-colors focus-visible:rounded-lg motion-reduce:transition-none',
-                active ? 'bg-[#263242] text-[#eef3f8] shadow-[inset_0_0_0_1px_rgba(247,164,29,0.55)]' : 'text-[#8d9cac] hover:text-[#eef3f8]',
+                active ? 'bg-[#2a2a30] text-[#faf9f5] shadow-[inset_0_0_0_1px_rgba(193,95,60,0.55)]' : 'text-[#a09d96] hover:text-[#faf9f5]',
               )}
             >
               {tab.label}

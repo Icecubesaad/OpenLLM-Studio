@@ -58,7 +58,7 @@ export function SemanticSearchPanel({ dbPath, workspacePath: initialWorkspacePat
 
   if (isLoadingLicense) {
     return (
-      <div className="p-4 text-sm text-[#a5b3c1]" data-testid="semantic-search-loading">
+      <div className="p-4 text-sm text-[#b1ada1]" data-testid="semantic-search-loading">
         Loading license...
       </div>
     );
@@ -66,20 +66,20 @@ export function SemanticSearchPanel({ dbPath, workspacePath: initialWorkspacePat
 
   if (!semanticSearchEnabled) {
     return (
-      <div className="rounded-[10px] border border-[rgba(214,228,243,0.07)] bg-[#101820] p-3" data-testid="semantic-search-upgrade">
-        <h3 className="text-[13px] font-medium text-[#eef3f8]">Semantic Search (Pro+)</h3>
-        <p className="mt-1 text-xs leading-relaxed text-[#8d9cac]">
+      <div className="rounded-[10px] border border-[rgba(250,249,245,0.07)] bg-[#1a1a18] p-3" data-testid="semantic-search-upgrade">
+        <h3 className="text-[13px] font-medium text-[#faf9f5]">Semantic Search (Pro+)</h3>
+        <p className="mt-1 text-xs leading-relaxed text-[#a09d96]">
           Unlock vector-based semantic code search across your workspace. Available on Pro, Team, and Enterprise tiers.
         </p>
         <div className="mt-3 flex items-center justify-between gap-2">
-          <span className="text-xs text-[#627181]">
-            Current tier: <span className="font-medium text-[#d6dfe9]" data-testid="current-tier">{tier}</span>
+          <span className="text-xs text-[#6c6a64]">
+            Current tier: <span className="font-medium text-[#e8e4dc]" data-testid="current-tier">{tier}</span>
           </span>
           <button
             onClick={() => {
               window.open('https://openllm.studio/pricing', '_blank', 'noopener,noreferrer');
             }}
-            className="rounded-md bg-[#f7a41d] px-3 py-1.5 text-xs font-medium text-[#1b1203] transition-colors hover:bg-[#e0920f]"
+            className="rounded-md bg-[#C15F3C] px-3 py-1.5 text-xs font-medium text-[#ffffff] transition-colors hover:bg-[#A84E2F]"
             data-testid="upgrade-cta-button"
           >
             Upgrade to Pro
@@ -90,15 +90,15 @@ export function SemanticSearchPanel({ dbPath, workspacePath: initialWorkspacePat
   }
 
   return (
-    <div className="p-4 rounded-xl border border-[rgba(214,228,243,0.07)] bg-[#101820]" data-testid="semantic-search-panel">
+    <div className="p-4 rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1a1a18]" data-testid="semantic-search-panel">
       <div className="flex items-center justify-between mb-4">
-        <h3 className="text-sm font-semibold text-[#eef3f8]">Semantic Search (Pro+)</h3>
-        <span className="text-xs text-[#627181]" data-testid="current-tier">{tier}</span>
+        <h3 className="text-sm font-semibold text-[#faf9f5]">Semantic Search (Pro+)</h3>
+        <span className="text-xs text-[#6c6a64]" data-testid="current-tier">{tier}</span>
       </div>
 
       <div className="space-y-3">
         <div>
-          <label htmlFor="semantic-workspace" className="block text-xs text-[#a5b3c1] mb-1">
+          <label htmlFor="semantic-workspace" className="block text-xs text-[#b1ada1] mb-1">
             Workspace path
           </label>
           <input
@@ -107,13 +107,13 @@ export function SemanticSearchPanel({ dbPath, workspacePath: initialWorkspacePat
             value={workspacePath}
             onChange={(e) => setWorkspacePath(e.target.value)}
             placeholder="/path/to/your/workspace"
-            className="w-full px-3 py-2 rounded-lg bg-[#0b1118] border border-[rgba(214,228,243,0.1)] text-[#eef3f8] text-sm placeholder:text-[#627181] focus:outline-none focus:border-[#f7a41d]"
+            className="w-full px-3 py-2 rounded-lg bg-[#141413] border border-[rgba(250,249,245,0.1)] text-[#faf9f5] text-sm placeholder:text-[#6c6a64] focus:outline-none focus:border-[#C15F3C]"
             data-testid="semantic-workspace-input"
           />
         </div>
 
         <div>
-          <label htmlFor="semantic-query" className="block text-xs text-[#a5b3c1] mb-1">
+          <label htmlFor="semantic-query" className="block text-xs text-[#b1ada1] mb-1">
             Query
           </label>
           <input
@@ -122,14 +122,14 @@ export function SemanticSearchPanel({ dbPath, workspacePath: initialWorkspacePat
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Describe the code you're looking for..."
-            className="w-full px-3 py-2 rounded-lg bg-[#0b1118] border border-[rgba(214,228,243,0.1)] text-[#eef3f8] text-sm placeholder:text-[#627181] focus:outline-none focus:border-[#f7a41d]"
+            className="w-full px-3 py-2 rounded-lg bg-[#141413] border border-[rgba(250,249,245,0.1)] text-[#faf9f5] text-sm placeholder:text-[#6c6a64] focus:outline-none focus:border-[#C15F3C]"
             data-testid="semantic-query-input"
           />
         </div>
 
         <div className="flex items-center gap-3">
           <div className="w-24">
-            <label htmlFor="semantic-limit" className="block text-xs text-[#a5b3c1] mb-1">
+            <label htmlFor="semantic-limit" className="block text-xs text-[#b1ada1] mb-1">
               Limit
             </label>
             <input
@@ -139,7 +139,7 @@ export function SemanticSearchPanel({ dbPath, workspacePath: initialWorkspacePat
               max={50}
               value={limit}
               onChange={(e) => setLimit(Math.max(1, Math.min(50, Number(e.target.value) || 1)))}
-              className="w-full px-3 py-2 rounded-lg bg-[#0b1118] border border-[rgba(214,228,243,0.1)] text-[#eef3f8] text-sm focus:outline-none focus:border-[#f7a41d]"
+              className="w-full px-3 py-2 rounded-lg bg-[#141413] border border-[rgba(250,249,245,0.1)] text-[#faf9f5] text-sm focus:outline-none focus:border-[#C15F3C]"
               data-testid="semantic-limit-input"
             />
           </div>
@@ -147,7 +147,7 @@ export function SemanticSearchPanel({ dbPath, workspacePath: initialWorkspacePat
           <button
             onClick={() => void handleIndex()}
             disabled={isIndexing}
-            className="mt-5 px-4 py-2 bg-[#243040] hover:bg-[#333330] text-[#eef3f8] rounded-lg text-sm font-medium transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+            className="mt-5 px-4 py-2 bg-[#302d29] hover:bg-[#333330] text-[#faf9f5] rounded-lg text-sm font-medium transition-all disabled:opacity-50 disabled:cursor-not-allowed"
             data-testid="semantic-index-button"
           >
             {isIndexing ? 'Indexing...' : 'Index'}
@@ -156,7 +156,7 @@ export function SemanticSearchPanel({ dbPath, workspacePath: initialWorkspacePat
           <button
             onClick={() => void handleSearch()}
             disabled={isSearching || query.trim().length === 0}
-            className="mt-5 px-4 py-2 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded-lg text-sm font-medium transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+            className="mt-5 px-4 py-2 bg-[#C15F3C] hover:bg-[#A84E2F] text-[#ffffff] rounded-lg text-sm font-medium transition-all disabled:opacity-50 disabled:cursor-not-allowed"
             data-testid="semantic-search-button"
           >
             {isSearching ? 'Searching...' : 'Search'}
@@ -170,7 +170,7 @@ export function SemanticSearchPanel({ dbPath, workspacePath: initialWorkspacePat
         )}
 
         {stats && (
-          <div className="text-xs text-[#627181]" data-testid="semantic-index-stats">
+          <div className="text-xs text-[#6c6a64]" data-testid="semantic-index-stats">
             Indexed {stats.files} files, {stats.chunks} chunks
           </div>
         )}
@@ -180,18 +180,18 @@ export function SemanticSearchPanel({ dbPath, workspacePath: initialWorkspacePat
             {results.map((result, index) => (
               <div
                 key={`${result.file_path}:${result.start_line}:${index}`}
-                className="p-3 rounded-lg bg-[#0b1118] border border-[rgba(214,228,243,0.07)]"
+                className="p-3 rounded-lg bg-[#141413] border border-[rgba(250,249,245,0.07)]"
               >
                 <div className="flex items-center justify-between mb-1">
-                  <span className="text-xs font-medium text-[#f7a41d] truncate" title={result.file_path}>
+                  <span className="text-xs font-medium text-[#C15F3C] truncate" title={result.file_path}>
                     {result.file_path}
                   </span>
-                  <span className="text-xs text-[#627181]">score: {result.score.toFixed(3)}</span>
+                  <span className="text-xs text-[#6c6a64]">score: {result.score.toFixed(3)}</span>
                 </div>
-                <div className="text-xs text-[#a5b3c1]">
+                <div className="text-xs text-[#b1ada1]">
                   lines {result.start_line}-{result.end_line}
                 </div>
-                <pre className="mt-2 text-xs text-[#8d9cac] whitespace-pre-wrap font-mono">
+                <pre className="mt-2 text-xs text-[#a09d96] whitespace-pre-wrap font-mono">
                   {result.content.length > 400 ? `${result.content.slice(0, 400)}...` : result.content}
                 </pre>
               </div>

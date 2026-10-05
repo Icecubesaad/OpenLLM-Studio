@@ -538,7 +538,7 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
     }, [workspaceRoot]);
 
     return (
-      <div className="w-full h-full min-w-0 flex flex-col bg-[#101820] text-[#eef3f8] pointer-events-auto overflow-hidden">
+      <div className="w-full h-full min-w-0 flex flex-col bg-[#1a1a18] text-[#faf9f5] pointer-events-auto overflow-hidden">
         {/* ─── Mode 1: Rest Position (Document Viewer, Image 2) ─── */}
         {inspectorMode === 'rest' && (
           <DocumentViewer
@@ -558,13 +558,13 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
         {inspectorMode !== 'rest' && (
           <div className="w-full h-full flex flex-col min-h-0 overflow-hidden">
             {/* Header bar */}
-            <div className="flex items-center justify-between px-3 h-12 flex-shrink-0 border-b border-[rgba(214,228,243,0.07)] bg-[#101820] min-w-0">
+            <div className="flex items-center justify-between px-3 h-12 flex-shrink-0 border-b border-[rgba(250,249,245,0.07)] bg-[#1a1a18] min-w-0">
               {inspectorMode === 'detail' && view.type !== 'environment' ? (
                 <div className="flex items-center gap-2 min-w-0">
                   <button
                     type="button"
                     onClick={handleBack}
-                    className="p-1 rounded-md text-[#8d9cac] hover:text-[#eef3f8] hover:bg-[rgba(214,228,243,0.04)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
+                    className="p-1 rounded-md text-[#a09d96] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.04)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
                     title="Back to inspector"
                     aria-label="Back to overview"
                   >
@@ -572,11 +572,11 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
                       <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
                     </svg>
                   </button>
-                  <span className="text-[13px] font-medium text-[#eef3f8] truncate">{viewTitle(view)}</span>
+                  <span className="text-[13px] font-medium text-[#faf9f5] truncate">{viewTitle(view)}</span>
                 </div>
               ) : (
                 <div className="flex items-center gap-2 min-w-0">
-                  <span className="text-[13px] font-medium text-[#eef3f8] truncate">{viewTitle(view)}</span>
+                  <span className="text-[13px] font-medium text-[#faf9f5] truncate">{viewTitle(view)}</span>
                 </div>
               )}
 
@@ -585,7 +585,7 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
                 <button
                   type="button"
                   onClick={() => setInspectorMode('rest')}
-                  className="p-1.5 rounded-md text-[#8d9cac] hover:text-[#eef3f8] hover:bg-[rgba(214,228,243,0.04)] transition-colors"
+                  className="p-1.5 rounded-md text-[#a09d96] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.04)] transition-colors"
                   title="Show open documents"
                   aria-label="Switch to document view"
                 >
@@ -598,7 +598,7 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
                   <button
                     type="button"
                     onClick={onClose}
-                    className="p-1 rounded-md text-[#627181] hover:text-[#8d9cac] hover:bg-[rgba(214,228,243,0.04)] transition-colors"
+                    className="p-1 rounded-md text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] transition-colors"
                     title="Close inspector"
                     aria-label="Close inspector"
                   >
@@ -737,9 +737,9 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
                 )}
 
                 {view.type === 'diff' && (
-                  <div className="w-full h-full overflow-auto p-4 bg-[#101820]">
+                  <div className="w-full h-full overflow-auto p-4 bg-[#1a1a18]">
                     {resolvedDiffLoading ? (
-                      <div className="flex items-center justify-center h-full text-[12px] text-[#627181]">
+                      <div className="flex items-center justify-center h-full text-[12px] text-[#6c6a64]">
                         Loading diff…
                       </div>
                     ) : resolvedDiffError ? (
@@ -748,7 +748,7 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
                       </div>
                     ) : activeEdit ? (
                       <div className="space-y-3 min-w-0">
-                        <div className="text-[11px] font-mono text-[#627181] truncate" title={activeEdit.path}>
+                        <div className="text-[11px] font-mono text-[#6c6a64] truncate" title={activeEdit.path}>
                           {activeEdit.path}
                         </div>
                         <DiffViewer oldText={activeEdit.original} newText={activeEdit.proposed} />
@@ -759,14 +759,14 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
                               if ('editId' in view && onRejectEdit) onRejectEdit(view.editId);
                               else void onUndoAll();
                             }}
-                            className="w-full px-3 py-1.5 text-[12px] font-medium rounded-lg bg-[rgba(214,228,243,0.06)] text-[#8d9cac] hover:text-[#eef3f8] hover:bg-[rgba(214,228,243,0.1)] border border-[rgba(214,228,243,0.08)] transition-colors"
+                            className="w-full px-3 py-1.5 text-[12px] font-medium rounded-lg bg-[rgba(250,249,245,0.06)] text-[#a09d96] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.1)] border border-[rgba(250,249,245,0.08)] transition-colors"
                           >
                             {'editId' in view && onRejectEdit ? 'Undo this file' : 'Undo all changes'}
                           </button>
                         )}
                       </div>
                     ) : (
-                      <div className="text-[12px] text-[#627181]">No diff available for {view.path}.</div>
+                      <div className="text-[12px] text-[#6c6a64]">No diff available for {view.path}.</div>
                     )}
                   </div>
                 )}
@@ -909,14 +909,14 @@ function AgentInspectorCards({
   return (
     <div className="space-y-3">
       {/* ─── Card 1: Git tools (Real Data) ─── */}
-      <div className="border-b border-[rgba(214,228,243,0.07)] pb-3">
+      <div className="border-b border-[rgba(250,249,245,0.07)] pb-3">
         <div className="flex items-center justify-between px-1 pb-1.5">
-          <h2 className="text-[12px] font-medium text-[#8d9cac]">Git tools</h2>
-          <div className="flex items-center gap-1 text-[#627181]">
+          <h2 className="text-[12px] font-medium text-[#a09d96]">Git tools</h2>
+          <div className="flex items-center gap-1 text-[#6c6a64]">
             <button
               type="button"
               onClick={() => onViewChange({ type: 'git' })}
-              className="p-0.5 rounded hover:text-[#8d9cac] transition-colors"
+              className="p-0.5 rounded hover:text-[#a09d96] transition-colors"
               title="Git options"
             >
               <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
@@ -933,16 +933,16 @@ function AgentInspectorCards({
           <button
             type="button"
             onClick={() => onViewChange({ type: 'review' })}
-            className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-left hover:bg-[rgba(214,228,243,0.04)] transition-colors group"
+            className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-left hover:bg-[rgba(250,249,245,0.04)] transition-colors group"
           >
             <div className="flex items-center gap-2">
-              <svg className="w-4 h-4 text-[#8d9cac] group-hover:text-[#eef3f8] transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+              <svg className="w-4 h-4 text-[#a09d96] group-hover:text-[#faf9f5] transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
               </svg>
-              <span className="text-[12px] text-[#d6dfe9]">Changes</span>
+              <span className="text-[12px] text-[#e8e4dc]">Changes</span>
             </div>
             <span className="text-[11px] font-mono tabular-nums">
-              <span className="text-[#7fc8a9]">+{totalAdded.toLocaleString()}</span>{' '}
+              <span className="text-[#7ac090]">+{totalAdded.toLocaleString()}</span>{' '}
               <span className="text-[#e07070]">-{totalRemoved.toLocaleString()}</span>
             </span>
           </button>
@@ -952,24 +952,24 @@ function AgentInspectorCards({
             <button
               type="button"
               onClick={() => setBranchDropdownOpen(!branchDropdownOpen)}
-              className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-left hover:bg-[rgba(214,228,243,0.04)] transition-colors group"
+              className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-left hover:bg-[rgba(250,249,245,0.04)] transition-colors group"
             >
               <div className="flex items-center gap-2">
-                <svg className="w-4 h-4 text-[#8d9cac] group-hover:text-[#eef3f8] transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+                <svg className="w-4 h-4 text-[#a09d96] group-hover:text-[#faf9f5] transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
                   <line x1="6" y1="3" x2="6" y2="15" />
                   <circle cx="18" cy="6" r="3" />
                   <circle cx="6" cy="18" r="3" />
                   <path strokeLinecap="round" strokeLinejoin="round" d="M18 9a9 9 0 01-9 9" />
                 </svg>
-                <span className="text-[12px] text-[#d6dfe9] truncate">{currentBranch}</span>
+                <span className="text-[12px] text-[#e8e4dc] truncate">{currentBranch}</span>
               </div>
-              <svg className="w-3.5 h-3.5 text-[#627181]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
+              <svg className="w-3.5 h-3.5 text-[#6c6a64]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
               </svg>
             </button>
 
             {branchDropdownOpen && (
-              <div className="absolute left-0 right-0 top-8 z-30 bg-[#101820] border border-[rgba(214,228,243,0.10)] rounded-lg shadow-xl py-1 max-h-48 overflow-y-auto">
+              <div className="absolute left-0 right-0 top-8 z-30 bg-[#1a1a18] border border-[rgba(250,249,245,0.10)] rounded-lg shadow-xl py-1 max-h-48 overflow-y-auto">
                 {branches.map((b) => (
                   <button
                     key={b}
@@ -991,8 +991,8 @@ function AgentInspectorCards({
                         );
                       }
                     }}
-                    className={`w-full text-left px-3 py-1.5 text-[12px] truncate hover:bg-[rgba(214,228,243,0.06)] ${
-                      b === currentBranch ? 'text-[#f7a41d] font-medium' : 'text-[#8d9cac]'
+                    className={`w-full text-left px-3 py-1.5 text-[12px] truncate hover:bg-[rgba(250,249,245,0.06)] ${
+                      b === currentBranch ? 'text-[#C15F3C] font-medium' : 'text-[#a09d96]'
                     }`}
                   >
                     {b}
@@ -1006,13 +1006,13 @@ function AgentInspectorCards({
           <button
             type="button"
             onClick={() => onViewChange({ type: 'git' })}
-            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-[rgba(214,228,243,0.04)] transition-colors group"
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-[rgba(250,249,245,0.04)] transition-colors group"
           >
-            <svg className="w-4 h-4 text-[#8d9cac] group-hover:text-[#eef3f8] transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+            <svg className="w-4 h-4 text-[#a09d96] group-hover:text-[#faf9f5] transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
               <circle cx="12" cy="12" r="3" />
               <path strokeLinecap="round" strokeLinejoin="round" d="M12 3v6m0 6v6" />
             </svg>
-            <span className="text-[12px] text-[#d6dfe9]">Commit or push</span>
+            <span className="text-[12px] text-[#e8e4dc]">Commit or push</span>
           </button>
 
           {branchError && (
@@ -1024,11 +1024,11 @@ function AgentInspectorCards({
       </div>
 
       {/* ─── Card 2: Plan — goal and progress merged ─── */}
-      <div className="border-b border-[rgba(214,228,243,0.07)] pb-3">
+      <div className="border-b border-[rgba(250,249,245,0.07)] pb-3">
         <div className="flex items-center justify-between px-1 pb-1.5">
-          <h2 className="text-[12px] font-medium text-[#8d9cac]">Plan</h2>
+          <h2 className="text-[12px] font-medium text-[#a09d96]">Plan</h2>
           {totalStepsCount > 0 && (
-            <span className={`text-[10px] font-mono tabular-nums ${isGoalCompleted ? 'text-[#5fd3b3]' : 'text-[#8d9cac]'}`}>
+            <span className={`text-[10px] font-mono tabular-nums ${isGoalCompleted ? 'text-[#7ac090]' : 'text-[#a09d96]'}`}>
               {completedCount}/{totalStepsCount}
             </span>
           )}
@@ -1037,14 +1037,14 @@ function AgentInspectorCards({
         {totalStepsCount > 0 ? (
           <div className="space-y-2.5">
             {plan?.goal && (
-              <div className="text-[12px] font-medium text-[#d6dfe9] leading-snug">
+              <div className="text-[12px] font-medium text-[#e8e4dc] leading-snug">
                 {plan.goal}
               </div>
             )}
 
             {activeStep && (
-              <div className="flex items-start gap-2 text-[11.5px] text-[#d6dfe9] leading-relaxed">
-                <svg className="w-3.5 h-3.5 text-[#f7a41d] shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2} aria-hidden="true">
+              <div className="flex items-start gap-2 text-[11.5px] text-[#e8e4dc] leading-relaxed">
+                <svg className="w-3.5 h-3.5 text-[#C15F3C] shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2} aria-hidden="true">
                   <path strokeLinecap="round" strokeLinejoin="round" d="M13 7l5 5-5 5M6 7l5 5-5 5" />
                 </svg>
                 <span className="line-clamp-2">{activeStep.description}</span>
@@ -1052,7 +1052,7 @@ function AgentInspectorCards({
             )}
 
             {!activeStep && completedSteps.length > 0 && (
-              <div className="flex items-center gap-2 text-[11px] text-[#5fd3b3] py-0.5">
+              <div className="flex items-center gap-2 text-[11px] text-[#7ac090] py-0.5">
                 <svg className="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5} aria-hidden="true">
                   <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
                 </svg>
@@ -1065,7 +1065,7 @@ function AgentInspectorCards({
                 <button
                   type="button"
                   onClick={() => setCompletedStepsOpen(!completedStepsOpen)}
-                  className="flex items-center gap-1.5 text-[11px] text-[#627181] hover:text-[#8d9cac] transition-colors"
+                  className="flex items-center gap-1.5 text-[11px] text-[#6c6a64] hover:text-[#a09d96] transition-colors"
                 >
                   <svg
                     className={`w-3 h-3 transition-transform duration-150 ${completedStepsOpen ? 'rotate-90' : ''}`}
@@ -1080,10 +1080,10 @@ function AgentInspectorCards({
                 </button>
 
                 {completedStepsOpen && (
-                  <div className="pl-4 space-y-1.5 border-l border-[rgba(214,228,243,0.06)] ml-1.5 py-1">
+                  <div className="pl-4 space-y-1.5 border-l border-[rgba(250,249,245,0.06)] ml-1.5 py-1">
                     {completedSteps.map((step, sIdx) => (
-                      <div key={step.description || sIdx} className="flex items-center gap-1.5 text-[11px] text-[#627181] line-through">
-                        <svg className="w-3 h-3 text-[#5fd3b3] shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5} aria-hidden="true">
+                      <div key={step.description || sIdx} className="flex items-center gap-1.5 text-[11px] text-[#6c6a64] line-through">
+                        <svg className="w-3 h-3 text-[#7ac090] shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5} aria-hidden="true">
                           <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
                         </svg>
                         <span className="truncate">{step.description}</span>
@@ -1097,15 +1097,15 @@ function AgentInspectorCards({
             <button
               type="button"
               onClick={() => onViewChange({ type: 'tasks' })}
-              className="text-[11px] text-[#8d9cac] hover:text-[#eef3f8] transition-colors pt-0.5"
+              className="text-[11px] text-[#a09d96] hover:text-[#faf9f5] transition-colors pt-0.5"
             >
               Open tasks
             </button>
           </div>
         ) : (
           <div className="py-1.5">
-            <div className="text-[12px] text-[#8d9cac] mb-0.5">No active plan</div>
-            <p className="text-[11px] text-[#627181] leading-relaxed">
+            <div className="text-[12px] text-[#a09d96] mb-0.5">No active plan</div>
+            <p className="text-[11px] text-[#6c6a64] leading-relaxed">
               When the agent sets a goal or works through a checklist, it shows up here.
             </p>
           </div>
@@ -1115,7 +1115,7 @@ function AgentInspectorCards({
       {/* ─── Capability groups — zcode-settings rail style ─── */}
       <div className="space-y-4 pt-1">
         <div>
-          <h2 className="text-[12px] font-medium text-[#8d9cac] px-1 mb-1">
+          <h2 className="text-[12px] font-medium text-[#a09d96] px-1 mb-1">
             Agent capabilities
           </h2>
           <div className="space-y-0.5">
@@ -1141,7 +1141,7 @@ function AgentInspectorCards({
               badge={mcpRunningCount > 0 ? mcpRunningCount : undefined}
               stat={
                 mcpToolCount > 0 ? (
-                  <span className="text-[11px] font-mono tabular-nums text-[#627181]">
+                  <span className="text-[11px] font-mono tabular-nums text-[#6c6a64]">
                     {mcpToolCount} tools
                   </span>
                 ) : null
@@ -1162,7 +1162,7 @@ function AgentInspectorCards({
         </div>
 
         <div>
-          <h2 className="text-[12px] font-medium text-[#8d9cac] px-1 mb-1">
+          <h2 className="text-[12px] font-medium text-[#a09d96] px-1 mb-1">
             Data and usage
           </h2>
           <div className="space-y-0.5">
@@ -1202,16 +1202,16 @@ function InspectorRow({
     <button
       type="button"
       onClick={onClick}
-      className="w-full flex items-center justify-between gap-2 px-2 py-[7px] rounded-lg text-left hover:bg-[rgba(214,228,243,0.04)] transition-colors group"
+      className="w-full flex items-center justify-between gap-2 px-2 py-[7px] rounded-lg text-left hover:bg-[rgba(250,249,245,0.04)] transition-colors group"
     >
       <div className="flex items-center gap-2 min-w-0">
-        <span className="w-4 h-4 flex items-center justify-center text-[#8d9cac] group-hover:text-[#eef3f8] transition-colors">{icon}</span>
-        <span className="text-[12px] text-[#d6dfe9] truncate">{label}</span>
+        <span className="w-4 h-4 flex items-center justify-center text-[#a09d96] group-hover:text-[#faf9f5] transition-colors">{icon}</span>
+        <span className="text-[12px] text-[#e8e4dc] truncate">{label}</span>
       </div>
       <div className="flex items-center gap-1.5 shrink-0">
         {stat}
         {badge !== undefined && typeof badge === 'number' && badge > 0 && (
-          <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1.5 rounded-full bg-[rgba(247,164,29,0.15)] text-[#f7a41d] text-[10px] font-medium tabular-nums">
+          <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1.5 rounded-full bg-[rgba(193,95,60,0.15)] text-[#C15F3C] text-[10px] font-medium tabular-nums">
             {badge}
           </span>
         )}
@@ -1246,18 +1246,18 @@ function SourcesPanel({
   if (files.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center h-full px-6 text-center">
-        <div className="w-12 h-12 rounded-xl bg-[rgba(214,228,243,0.03)] flex items-center justify-center mb-3">
-          <SourcesIcon className="w-5 h-5 text-[#627181]" />
+        <div className="w-12 h-12 rounded-xl bg-[rgba(250,249,245,0.03)] flex items-center justify-center mb-3">
+          <SourcesIcon className="w-5 h-5 text-[#6c6a64]" />
         </div>
-        <p className="text-[13px] text-[#8d9cac] mb-1.5">No context files pinned</p>
-        <p className="text-[11px] text-[#627181] max-w-[200px] mb-3">
+        <p className="text-[13px] text-[#a09d96] mb-1.5">No context files pinned</p>
+        <p className="text-[11px] text-[#6c6a64] max-w-[200px] mb-3">
           Pin key workspace files to keep them in agent focus.
         </p>
         {onAddContextFile && (
           <button
             type="button"
             onClick={onAddContextFile}
-            className="px-3 py-1.5 rounded-lg bg-[rgba(214,228,243,0.06)] text-[12px] text-[#eef3f8] hover:bg-[rgba(214,228,243,0.10)] transition-colors"
+            className="px-3 py-1.5 rounded-lg bg-[rgba(250,249,245,0.06)] text-[12px] text-[#faf9f5] hover:bg-[rgba(250,249,245,0.10)] transition-colors"
           >
             Add context file
           </button>
@@ -1274,15 +1274,15 @@ function SourcesPanel({
           return (
             <li
               key={path}
-              className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[rgba(214,228,243,0.02)] border border-[rgba(214,228,243,0.04)] hover:bg-[rgba(214,228,243,0.04)] transition-colors"
+              className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[rgba(250,249,245,0.02)] border border-[rgba(250,249,245,0.04)] hover:bg-[rgba(250,249,245,0.04)] transition-colors"
             >
-              <span className="text-[12px] text-[#8d9cac] truncate min-w-0" title={path}>
+              <span className="text-[12px] text-[#a09d96] truncate min-w-0" title={path}>
                 {fileName}
               </span>
               <button
                 type="button"
                 onClick={() => onRemoveContextFile?.(path)}
-                className="shrink-0 p-1 rounded-md text-[#627181] hover:text-[#e07070] hover:bg-[rgba(224,112,112,0.08)] transition-colors"
+                className="shrink-0 p-1 rounded-md text-[#6c6a64] hover:text-[#e07070] hover:bg-[rgba(224,112,112,0.08)] transition-colors"
                 title={`Remove ${path}`}
               >
                 <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
@@ -1318,27 +1318,27 @@ function ReviewPanel({
 
   return (
     <div className="h-full min-w-0 overflow-y-auto">
-      <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-[rgba(214,228,243,0.05)] min-w-0">
-        <span className="text-[11px] text-[#8d9cac]">Changes</span>
+      <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-[rgba(250,249,245,0.05)] min-w-0">
+        <span className="text-[11px] text-[#a09d96]">Changes</span>
         <span className="text-[11px] font-mono tabular-nums">
-          <span className="text-[#7fc8a9]">+{totalAdded.toLocaleString()}</span>{' '}
+          <span className="text-[#7ac090]">+{totalAdded.toLocaleString()}</span>{' '}
           <span className="text-[#e07070]">-{totalRemoved.toLocaleString()}</span>
         </span>
       </div>
 
-      <div className="flex items-center gap-2 px-3 py-2 border-b border-[rgba(214,228,243,0.04)]">
+      <div className="flex items-center gap-2 px-3 py-2 border-b border-[rgba(250,249,245,0.04)]">
         <button
           type="button"
           disabled={pendingEdits.length === 0}
           onClick={() => void onUndoAll?.()}
-          className="flex-1 px-2.5 py-1.5 text-[11px] font-medium rounded-lg bg-[rgba(214,228,243,0.06)] text-[#8d9cac] hover:text-[#eef3f8] hover:bg-[rgba(214,228,243,0.1)] border border-[rgba(214,228,243,0.08)] disabled:opacity-40 transition-colors"
+          className="flex-1 px-2.5 py-1.5 text-[11px] font-medium rounded-lg bg-[rgba(250,249,245,0.06)] text-[#a09d96] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.1)] border border-[rgba(250,249,245,0.08)] disabled:opacity-40 transition-colors"
         >
           Undo all
         </button>
         <button
           type="button"
           onClick={onRefreshEdits}
-          className="p-1.5 rounded text-[#627181] hover:text-[#8d9cac] transition-colors"
+          className="p-1.5 rounded text-[#6c6a64] hover:text-[#a09d96] transition-colors"
           title="Refresh edits"
         >
           <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
@@ -1350,13 +1350,13 @@ function ReviewPanel({
       <div className="p-2 space-y-1">
         {pendingEdits.length === 0 && (
           <div className="flex flex-col items-center justify-center py-10 px-4 text-center">
-            <div className="w-12 h-12 rounded-xl bg-[rgba(214,228,243,0.03)] flex items-center justify-center mb-3">
-              <svg className="w-5 h-5 text-[#627181]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5} aria-hidden="true">
+            <div className="w-12 h-12 rounded-xl bg-[rgba(250,249,245,0.03)] flex items-center justify-center mb-3">
+              <svg className="w-5 h-5 text-[#6c6a64]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5} aria-hidden="true">
                 <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
               </svg>
             </div>
-            <p className="text-[13px] text-[#8d9cac] mb-1.5">No pending changes</p>
-            <p className="text-[11px] text-[#627181] max-w-[220px]">
+            <p className="text-[13px] text-[#a09d96] mb-1.5">No pending changes</p>
+            <p className="text-[11px] text-[#6c6a64] max-w-[220px]">
               Files the agent edits in this chat show up here with their diffs, ready to review or undo.
             </p>
           </div>
@@ -1377,18 +1377,18 @@ function ReviewPanel({
                   newText: edit.proposed ?? '',
                 });
               }}
-              className="w-full min-w-0 flex items-center justify-between gap-2 px-3 py-2 text-left rounded-[10px] border border-[rgba(214,228,243,0.07)] bg-[rgba(214,228,243,0.02)] hover:bg-[rgba(214,228,243,0.04)] transition-colors"
+              className="w-full min-w-0 flex items-center justify-between gap-2 px-3 py-2 text-left rounded-[10px] border border-[rgba(250,249,245,0.07)] bg-[rgba(250,249,245,0.02)] hover:bg-[rgba(250,249,245,0.04)] transition-colors"
             >
               <div className="flex items-center gap-2 min-w-0 overflow-hidden">
-                <span className="px-1.5 py-0.5 rounded-[6px] text-[10px] font-mono font-medium bg-[rgba(214,228,243,0.05)] text-[#627181] shrink-0">
+                <span className="px-1.5 py-0.5 rounded-[6px] text-[10px] font-mono font-medium bg-[rgba(250,249,245,0.05)] text-[#6c6a64] shrink-0">
                   {ext || 'file'}
                 </span>
-                <span className="text-[12px] text-[#d6dfe9] truncate font-mono" title={edit.path}>
+                <span className="text-[12px] text-[#e8e4dc] truncate font-mono" title={edit.path}>
                   {edit.path.replace(/\\/g, '/')}
                 </span>
               </div>
               <span className="text-[10px] font-mono tabular-nums shrink-0">
-                <span className="text-[#7fc8a9]">+{edit.addedLines}</span>{' '}
+                <span className="text-[#7ac090]">+{edit.addedLines}</span>{' '}
                 <span className="text-[#e07070]">-{edit.removedLines}</span>
               </span>
             </button>
@@ -1418,13 +1418,13 @@ function CommandHistoryPanel({
   if (commandHistory.length === 0) {
     return (
       <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center">
-        <div className="w-12 h-12 rounded-xl bg-[rgba(214,228,243,0.03)] flex items-center justify-center mb-3">
-          <svg className="w-5 h-5 text-[#627181]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5} aria-hidden="true">
+        <div className="w-12 h-12 rounded-xl bg-[rgba(250,249,245,0.03)] flex items-center justify-center mb-3">
+          <svg className="w-5 h-5 text-[#6c6a64]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5} aria-hidden="true">
             <path strokeLinecap="round" strokeLinejoin="round" d="M8 9l3 3-3 3m5 0h3M4 5h16a1 1 0 011 1v12a1 1 0 01-1 1H4a1 1 0 01-1-1V6a1 1 0 011-1z" />
           </svg>
         </div>
-        <p className="text-[13px] text-[#8d9cac] mb-1.5">No commands run yet</p>
-        <p className="text-[11px] text-[#627181] max-w-[220px]">
+        <p className="text-[13px] text-[#a09d96] mb-1.5">No commands run yet</p>
+        <p className="text-[11px] text-[#6c6a64] max-w-[220px]">
           Commands the agent runs in this chat are listed here with their full output.
         </p>
       </div>
@@ -1432,8 +1432,8 @@ function CommandHistoryPanel({
   }
 
   return (
-    <div className="w-full h-full flex bg-[#101820]">
-      <div className="w-1/3 min-w-0 h-full overflow-y-auto border-r border-[rgba(214,228,243,0.05)]">
+    <div className="w-full h-full flex bg-[#1a1a18]">
+      <div className="w-1/3 min-w-0 h-full overflow-y-auto border-r border-[rgba(250,249,245,0.05)]">
         <div className="p-2 space-y-1">
           {commandHistory.map((item, index) => {
             const isSelected = item.id === selectedId;
@@ -1444,15 +1444,15 @@ function CommandHistoryPanel({
                 onClick={() => onViewChange({ type: 'command', selectedCommandId: item.id })}
                 className={`w-full text-left px-2 py-1.5 rounded-lg transition-colors ${
                   isSelected
-                    ? 'bg-[rgba(214,228,243,0.08)] border border-[rgba(214,228,243,0.08)]'
-                    : 'hover:bg-[rgba(214,228,243,0.04)] border border-transparent'
+                    ? 'bg-[rgba(250,249,245,0.08)] border border-[rgba(250,249,245,0.08)]'
+                    : 'hover:bg-[rgba(250,249,245,0.04)] border border-transparent'
                 }`}
                 title={item.command}
               >
-                <div className={`text-[11px] font-mono truncate ${isSelected ? 'text-[#d6dfe9]' : 'text-[#8d9cac]'}`}>
+                <div className={`text-[11px] font-mono truncate ${isSelected ? 'text-[#e8e4dc]' : 'text-[#a09d96]'}`}>
                   {item.command}
                 </div>
-                <div className="text-[10px] text-[#627181] mt-0.5 truncate">
+                <div className="text-[10px] text-[#6c6a64] mt-0.5 truncate">
                   #{index + 1}
                 </div>
               </button>
@@ -1463,23 +1463,23 @@ function CommandHistoryPanel({
       <div className="w-2/3 min-w-0 h-full flex flex-col">
         {selectedItem ? (
           <>
-            <div className="shrink-0 p-3 border-b border-[rgba(214,228,243,0.05)]">
-              <span className="text-[12px] text-[#8d9cac] font-medium">
+            <div className="shrink-0 p-3 border-b border-[rgba(250,249,245,0.05)]">
+              <span className="text-[12px] text-[#a09d96] font-medium">
                 Command
               </span>
-              <pre className="mt-1 text-[12px] font-mono whitespace-pre-wrap break-all text-[#d6dfe9]">
+              <pre className="mt-1 text-[12px] font-mono whitespace-pre-wrap break-all text-[#e8e4dc]">
                 {selectedItem.command}
               </pre>
             </div>
             <div className="flex-1 min-h-0 overflow-auto">
-              <pre className="p-3 text-[12px] font-mono whitespace-pre-wrap break-all text-[#8d9cac]">
+              <pre className="p-3 text-[12px] font-mono whitespace-pre-wrap break-all text-[#a09d96]">
                 {selectedItem.output}
               </pre>
             </div>
           </>
         ) : (
           <div className="flex-1 flex items-center justify-center p-6 text-center">
-            <p className="text-[12px] text-[#627181] max-w-[220px]">Select a command on the left to see its output.</p>
+            <p className="text-[12px] text-[#6c6a64] max-w-[220px]">Select a command on the left to see its output.</p>
           </div>
         )}
       </div>

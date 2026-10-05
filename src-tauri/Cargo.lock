@@ -3466,6 +3466,7 @@ dependencies = [
  "aes-gcm",
  "arboard",
  "axum",
+ "base64 0.22.1",
  "chrono",
  "dirs 5.0.1",
  "ed25519-dalek",

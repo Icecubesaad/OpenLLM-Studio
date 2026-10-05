@@ -89,11 +89,12 @@ export function RuntimeSection() {
   return (
     <Section
       id="runtime-engine"
+      icon="server"
       title="Runtime engines"
       description={`The llama.cpp builds Studio uses to run models. Install the one that matches your GPU. ${statuses ? `${installedCount} installed.` : ''}`}
     >
       {error && (
-        <div className="mb-3">
+        <div className="mb-4">
           <Notice
             tone="danger"
             action={
@@ -112,16 +113,16 @@ export function RuntimeSection() {
       {statuses === null && (
         <div className="space-y-2" data-testid="runtime-loading" role="status" aria-label="Loading runtime engines">
           {[0, 1, 2].map((i) => (
-            <div key={i} className="h-12 animate-pulse rounded-md bg-[rgba(214,228,243,0.05)] motion-reduce:animate-none" />
+            <div key={i} className="h-14 animate-pulse rounded-2xl bg-[rgba(250,249,245,0.05)] motion-reduce:animate-none" />
           ))}
         </div>
       )}
 
       {downloading && progress && (
-        <div className="mb-3 rounded-[10px] border border-[rgba(214,228,243,0.09)] bg-[#151e27] p-4">
-          <div className="mb-2 flex justify-between text-[12px]">
-            <span className="font-medium text-[#d6dfe9]">{VARIANT_LABELS[downloading]?.name || downloading}</span>
-            <span className="font-mono tabular-nums text-[#8d9cac]">{progress.percentage.toFixed(0)}%</span>
+        <div className="mb-4 rounded-2xl border border-[rgba(193,95,60,0.22)] bg-[rgba(193,95,60,0.06)] p-4">
+          <div className="mb-2.5 flex justify-between text-[13px]">
+            <span className="font-medium text-[#e8e4dc]">{VARIANT_LABELS[downloading]?.name || downloading}</span>
+            <span className="font-mono tabular-nums text-[#a09d96]">{progress.percentage.toFixed(0)}%</span>
           </div>
           <div
             role="progressbar"
@@ -129,9 +130,9 @@ export function RuntimeSection() {
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={Math.round(progress.percentage)}
-            className="h-1.5 overflow-hidden rounded-full bg-[#070b10]"
+            className="h-2 overflow-hidden rounded-full bg-[rgba(14,14,13,0.7)] shadow-[inset_0_1px_2px_rgba(0,0,0,0.4)]"
           >
-            <div className="h-full rounded-full bg-[#f7a41d] transition-[width] duration-300 motion-reduce:transition-none" style={{ width: `${progress.percentage}%` }} />
+            <div className="h-full rounded-full bg-[linear-gradient(90deg,#c15f3c,#d47a5a)] transition-[width] duration-300 motion-reduce:transition-none" style={{ width: `${progress.percentage}%` }} />
           </div>
         </div>
       )}

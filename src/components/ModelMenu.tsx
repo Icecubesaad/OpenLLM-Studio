@@ -141,8 +141,8 @@ export function ModelMenu({
   };
 
   const triggerClass = compact
-    ? 'flex max-w-[220px] items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[13px] text-[#8d9cac] transition-colors hover:bg-[rgba(214,228,243,0.07)] hover:text-[#eef3f8] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]'
-    : 'relative h-10 w-full rounded-[10px] border border-[rgba(214,228,243,0.12)] bg-[#101820] px-3 pr-8 text-left text-[13px] text-[#eef3f8] transition-colors hover:border-[rgba(214,228,243,0.2)] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]';
+    ? 'flex max-w-[220px] items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[13px] text-[#a09d96] transition-colors hover:bg-[rgba(250,249,245,0.07)] hover:text-[#faf9f5] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]'
+    : 'relative h-10 w-full rounded-[10px] border border-[rgba(250,249,245,0.12)] bg-[#1a1a18] px-3 pr-8 text-left text-[13px] text-[#faf9f5] transition-colors hover:border-[rgba(250,249,245,0.2)] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]';
 
   // Open upward when there is room (the composer sits at the bottom), else down.
   const openUp = anchor ? anchor.top > POPOVER_MAX_HEIGHT + 24 || anchor.top > window.innerHeight - anchor.bottom : true;
@@ -172,7 +172,7 @@ export function ModelMenu({
       >
         <span className="truncate">{selectedLabel}</span>
         <svg
-          className={`h-3 w-3 shrink-0 text-[#627181] transition-transform ${open ? 'rotate-180' : ''} ${compact ? '' : 'absolute right-3 top-1/2 -translate-y-1/2'}`}
+          className={`h-3 w-3 shrink-0 text-[#6c6a64] transition-transform ${open ? 'rotate-180' : ''} ${compact ? '' : 'absolute right-3 top-1/2 -translate-y-1/2'}`}
           fill="none"
           stroke="currentColor"
           viewBox="0 0 24 24"
@@ -188,9 +188,9 @@ export function ModelMenu({
             ref={popoverRef}
             onKeyDown={onKeyDown}
             style={popoverStyle}
-            className="fixed z-[150] flex flex-col overflow-hidden rounded-[14px] border border-[rgba(214,228,243,0.12)] bg-[#101820] shadow-[0_16px_44px_rgba(0,0,0,0.55)]"
+            className="fixed z-[150] flex flex-col overflow-hidden rounded-[14px] border border-[rgba(250,249,245,0.12)] bg-[#1a1a18] shadow-[0_16px_44px_rgba(0,0,0,0.55)]"
           >
-            <div className="border-b border-[rgba(214,228,243,0.07)] p-2">
+            <div className="border-b border-[rgba(250,249,245,0.07)] p-2">
               <input
                 ref={filterRef}
                 type="text"
@@ -201,31 +201,31 @@ export function ModelMenu({
                 role="combobox"
                 aria-expanded="true"
                 aria-controls="model-menu-list"
-                className="w-full rounded-md bg-[#070b10] px-3 py-2 text-[13px] text-[#eef3f8] placeholder-[#627181] focus:outline-none focus-visible:ring-1 focus-visible:ring-[#f7a41d]/60"
+                className="w-full rounded-md bg-[#0e0e0d] px-3 py-2 text-[13px] text-[#faf9f5] placeholder-[#6c6a64] focus:outline-none focus-visible:ring-1 focus-visible:ring-[#C15F3C]/60"
               />
             </div>
             <div ref={listRef} id="model-menu-list" role="listbox" aria-label="Models" className="min-h-0 flex-1 overflow-y-auto p-1.5">
               {options.length === 0 ? (
                 <div className="px-3 py-5 text-center">
-                  <p className="text-[13px] text-[#8d9cac]">No models yet.</p>
+                  <p className="text-[13px] text-[#a09d96]">No models yet.</p>
                   <button
                     type="button"
                     onClick={() => {
                       close(false);
                       window.dispatchEvent(new CustomEvent('navigate-to-library'));
                     }}
-                    className="mt-3 rounded-[10px] bg-[#f7a41d] px-4 py-2 text-[13px] font-medium text-[#1b1203] transition-colors hover:bg-[#e0920f] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ffc15e]"
+                    className="mt-3 rounded-[10px] bg-[#C15F3C] px-4 py-2 text-[13px] font-medium text-[#ffffff] transition-colors hover:bg-[#A84E2F] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D47A5A]"
                   >
                     Add a model
                   </button>
                 </div>
               ) : flat.length === 0 ? (
-                <p className="px-3 py-5 text-center text-[13px] text-[#8d9cac]">No model matches “{filter.trim()}”.</p>
+                <p className="px-3 py-5 text-center text-[13px] text-[#a09d96]">No model matches “{filter.trim()}”.</p>
               ) : (
                 groups.map((group) => (
                   <div key={group.provider} role="group" aria-label={PROVIDER_TITLES[group.provider]} className="mb-1 last:mb-0">
-                    <div className="flex items-center gap-1.5 px-2.5 pb-1 pt-2 text-[12px] font-medium text-[#627181]">
-                      {group.provider === 'local' && <span className="h-1.5 w-1.5 rounded-full bg-[#5fd3b3]" aria-hidden="true" />}
+                    <div className="flex items-center gap-1.5 px-2.5 pb-1 pt-2 text-[12px] font-medium text-[#6c6a64]">
+                      {group.provider === 'local' && <span className="h-1.5 w-1.5 rounded-full bg-[#7ac090]" aria-hidden="true" />}
                       {PROVIDER_TITLES[group.provider]}
                     </div>
                     {group.items.map((opt) => {
@@ -242,14 +242,14 @@ export function ModelMenu({
                           onClick={() => select(opt.id)}
                           onMouseMove={() => setActiveIndex(flat.indexOf(opt))}
                           title={opt.id}
-                          className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors ${isActive ? 'bg-[#1c2733]' : ''}`}
+                          className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors ${isActive ? 'bg-[#252320]' : ''}`}
                         >
                           <span className="min-w-0 flex-1">
-                            <span className={`block truncate text-[13px] ${isSelected ? 'text-[#eef3f8]' : 'text-[#d6dfe9]'}`}>{getModelDisplayName(opt.id)}</span>
-                            {opt.description && <span className="block truncate text-[11px] text-[#627181]">{opt.description}</span>}
+                            <span className={`block truncate text-[13px] ${isSelected ? 'text-[#faf9f5]' : 'text-[#e8e4dc]'}`}>{getModelDisplayName(opt.id)}</span>
+                            {opt.description && <span className="block truncate text-[11px] text-[#6c6a64]">{opt.description}</span>}
                           </span>
                           {isSelected && (
-                            <svg className="h-4 w-4 shrink-0 text-[#f7a41d]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.4} aria-hidden="true">
+                            <svg className="h-4 w-4 shrink-0 text-[#C15F3C]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.4} aria-hidden="true">
                               <path strokeLinecap="round" strokeLinejoin="round" d="M5 12l5 5L20 7" />
                             </svg>
                           )}
@@ -257,7 +257,7 @@ export function ModelMenu({
                       );
                     })}
                     {group.hidden > 0 && (
-                      <p className="px-2.5 py-1.5 text-[11px] text-[#627181]">
+                      <p className="px-2.5 py-1.5 text-[11px] text-[#6c6a64]">
                         {group.hidden} more. Type to filter.
                       </p>
                     )}

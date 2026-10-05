@@ -34,6 +34,7 @@ export function HardwareInfoSection({
   return (
     <Section
       id="hardware"
+      icon="chip"
       title="Your hardware"
       description="What Studio found on this machine. Model recommendations and the tuning below are based on it."
       action={
@@ -43,7 +44,7 @@ export function HardwareInfoSection({
       }
     >
       {isDetecting && showOrb && (
-        <div className="mb-3 flex items-center gap-2 text-[12px] text-[#8d9cac]" role="status">
+        <div className="mb-3 flex items-center gap-2 text-[12px] text-[#a09d96]" role="status">
           <ThinkingOrb state="searching" size={20} />
           Reading your GPU and memory…
         </div>
@@ -74,15 +75,15 @@ export function HardwareInfoSection({
 
         {hardwareInfo ? (
           <SettingsRow title="Graphics card" description="The adapter Studio uses to run models.">
-            <span className="max-w-[320px] truncate text-[13px] text-[#d6dfe9]" title={hardwareInfo.gpu_name}>
+            <span className="max-w-[320px] truncate text-[13px] text-[#e8e4dc]" title={hardwareInfo.gpu_name}>
               {hardwareInfo.gpu_name}
             </span>
           </SettingsRow>
         ) : (
           !isDetecting && (
             <div className="py-8">
-              <p className="text-[13px] text-[#d6dfe9]">Studio couldn’t read your hardware.</p>
-              <p className="mt-1 text-[12px] text-[#8d9cac]">Detect again, or keep going — tuning still works with default limits.</p>
+              <p className="text-[13px] text-[#e8e4dc]">Studio couldn’t read your hardware.</p>
+              <p className="mt-1 text-[12px] text-[#a09d96]">Detect again, or keep going — tuning still works with default limits.</p>
             </div>
           )
         )}

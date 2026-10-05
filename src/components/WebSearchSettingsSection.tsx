@@ -25,6 +25,7 @@ export function WebSearchSettingsSection({ settings, onChange, disabled }: WebSe
   return (
     <Section
       id="web-search"
+      icon="search"
       title="Web search"
       description="Lets the agent look things up online. Pick a provider and add its key. Keys are stored on this computer and sent only to that provider."
       action={activeHasKey ? <StatusPill tone="ok">{active.label} ready</StatusPill> : <StatusPill tone="warn">Needs a {active.label} key</StatusPill>}

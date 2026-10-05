@@ -25,27 +25,27 @@ export function PendingEditsList({
   const fileName = (path: string) => path.split(/[\\/]/).pop() || path;
 
   return (
-    <div className="flex flex-col h-full bg-[#070b10] border-r border-[rgba(214,228,243,0.06)]">
+    <div className="flex flex-col h-full bg-[#141413]">
       {/* Header */}
-      <div className="flex items-center justify-between px-3 py-2.5 border-b border-[rgba(214,228,243,0.06)]">
+      <div className="flex items-center justify-between gap-2 px-4 py-3">
         <div className="flex items-center gap-2">
-          <span className="w-1 h-1 rounded-full bg-[#f7a41d]" />
-          <span className="text-[11px] font-medium text-[#8d9cac] ">
+          <span className="w-1.5 h-1.5 rounded-full bg-[#C15F3C]" />
+          <span className="text-[13px] font-semibold text-[#e8e4dc]">
             Pending Edits
           </span>
-          <span className="text-[10px] text-[#627181] font-mono">({edits.length})</span>
+          <span className="text-[12px] text-[#a09d96] font-mono">({edits.length})</span>
         </div>
         <div className="flex items-center gap-1">
           <button
             onClick={onRejectAll}
-            className="click-scale text-[10px] px-2 py-1 rounded text-[#a5b3c1] hover:text-[#e07070] hover:bg-[#2A1F1F] transition-colors"
+            className="click-scale text-[12px] px-3 py-1.5 rounded-full text-[#c0bdb6] hover:text-[#e07070] hover:bg-[rgba(224,112,112,0.1)] transition-colors"
             title="Reject all pending edits"
           >
             Reject all
           </button>
           <button
             onClick={onAcceptAll}
-            className="click-scale text-[10px] px-2 py-1 rounded bg-[#f7a41d]/15 text-[#f7a41d] hover:bg-[#f7a41d]/25 hover:text-[#D47652] border border-[#f7a41d]/30 transition-colors"
+            className="click-scale text-[12px] font-medium px-3 py-1.5 rounded-full bg-[#C15F3C]/15 text-[#f0c1b0] hover:bg-[#C15F3C]/25 border border-[#C15F3C]/30 transition-colors"
             title="Accept all pending edits"
           >
             Accept all
@@ -54,17 +54,16 @@ export function PendingEditsList({
       </div>
 
       {/* List */}
-      <div className="flex-1 overflow-y-auto py-1.5">
+      <div className="flex-1 overflow-y-auto px-2 pb-2">
         {edits.map((edit) => {
           const isActive = edit.id === activeEditId;
           return (
             <div
               key={edit.id}
-              className={`group flex items-start gap-2 px-3 py-2 mx-1.5 my-0.5 rounded-md cursor-pointer transition-colors ${
-                isActive
-                  ? 'bg-[#f7a41d]/12 ring-1 ring-inset ring-[#f7a41d]/30'
-                  : 'hover:bg-[#101820]'
+              className={`row-soft group flex items-start gap-2.5 px-3 py-2.5 my-0.5 cursor-pointer ${
+                isActive ? 'ring-1 ring-inset ring-[#C15F3C]/30' : ''
               }`}
+              data-active={isActive ? 'true' : undefined}
               onClick={() => onSelect(edit)}
             >
               <div className="flex-shrink-0 mt-0.5">
@@ -72,12 +71,12 @@ export function PendingEditsList({
               </div>
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-1.5">
-                  <span className={`text-[12px] truncate font-medium ${isActive ? 'text-[#eef3f8]' : 'text-[#D4D4D4]'}`}>
+                  <span className={`text-[13px] truncate font-medium ${isActive ? 'text-[#faf9f5]' : 'text-[#e8e4dc]'}`}>
                     {fileName(edit.path)}
                   </span>
                 </div>
                 {edit.description && (
-                  <div className="text-[10px] text-[#777777] truncate mt-0.5" title={edit.description}>
+                  <div className="text-[12px] text-[#a09d96] truncate mt-0.5" title={edit.description}>
                     {edit.description}
                   </div>
                 )}
@@ -85,7 +84,7 @@ export function PendingEditsList({
               <div className="flex items-center gap-0.5 flex-shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" onClick={(e) => e.stopPropagation()}>
                 <button
                   onClick={() => onReject(edit.id)}
-                  className="p-1 rounded text-[#888888] hover:text-[#e07070] hover:bg-[#2A1F1F] transition-colors"
+                  className="flex h-7 w-7 items-center justify-center rounded-lg text-[#a09d96] hover:text-[#e07070] hover:bg-[rgba(224,112,112,0.1)] transition-colors"
                   title="Reject"
                 >
                   <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -94,7 +93,7 @@ export function PendingEditsList({
                 </button>
                 <button
                   onClick={() => onAccept(edit.id)}
-                  className="p-1 rounded text-[#888888] hover:text-[#f7a41d] hover:bg-[#f7a41d]/15 transition-colors"
+                  className="flex h-7 w-7 items-center justify-center rounded-lg text-[#a09d96] hover:text-[#D47A5A] hover:bg-[#C15F3C]/15 transition-colors"
                   title="Accept"
                 >
                   <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">

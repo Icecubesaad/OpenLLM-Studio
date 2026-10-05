@@ -9,6 +9,7 @@ import {
 import {
   Button,
   ConfirmDialog,
+  EmptyState,
   LoadingRows,
   Notice,
   Section,
@@ -98,6 +99,7 @@ export function BackupSection() {
   return (
     <Section
       id="backups"
+      icon="database"
       title="Backups"
       description="Snapshots of your conversations, sessions and settings. Studio also takes one automatically before each version update."
       action={
@@ -107,7 +109,7 @@ export function BackupSection() {
       }
     >
       {notice && (
-        <div className="mb-3">
+        <div className="mb-4">
           <Notice tone={notice.tone}>{notice.text}</Notice>
         </div>
       )}
@@ -116,7 +118,12 @@ export function BackupSection() {
         <LoadingRows rows={2} label="Loading backups" />
       ) : backups.length === 0 ? (
         <SettingsGroup>
-          <SettingsRow title="No backups yet" description="Choose “Back up now” to save your first snapshot. Backups are stored in your app data folder." />
+          <EmptyState
+            compact
+            icon="database"
+            title="No backups yet"
+            description="Choose “Back up now” to save your first snapshot. Backups are stored in your app data folder."
+          />
         </SettingsGroup>
       ) : (
         <SettingsGroup>

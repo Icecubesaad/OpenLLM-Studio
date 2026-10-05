@@ -2053,7 +2053,7 @@ mod tests {
         );
         assert_eq!(
             get_whop_checkout_url("pro_plus".to_string()).unwrap(),
-            "https://whop.com/checkout/pro-plus-plan"
+            "https://whop.com/checkout/pro-plan"
         );
         assert_eq!(
             get_whop_checkout_url("team".to_string()).unwrap(),
@@ -2873,6 +2873,14 @@ pub async fn activate_license(
     license_manager.activate(&key).await
 }
 
+/// Remove the stored licence and return to the Free plan.
+#[tauri::command]
+pub async fn deactivate_license(
+    license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
+) -> Result<crate::license_manager::LicenseInfo, String> {
+    license_manager.deactivate()
+}
+
 /// Return current license information for the frontend.
 #[tauri::command]
 pub async fn get_license_info(
@@ -2901,8 +2909,8 @@ pub fn get_whop_checkout_url(tier: String) -> Result<String, String> {
         .ok()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| match tier.as_str() {
-            "pro" => "https://whop.com/checkout/pro-plan".to_string(),
-            "pro_plus" => "https://whop.com/checkout/pro-plus-plan".to_string(),
+            // There is no separate Pro+ plan in the licence model; old callers get Pro.
+            "pro" | "pro_plus" => "https://whop.com/checkout/pro-plan".to_string(),
             "team" => "https://whop.com/checkout/team-plan".to_string(),
             "enterprise" => "https://whop.com/checkout/enterprise-contact".to_string(),
             _ => "https://whop.com".to_string(),
@@ -3020,8 +3028,7 @@ pub async fn handle_whop_webhook(
             }
         }
         "license.deactivated" | "license.expired" | "license.deleted" => {
-            // Revert to Free tier by clearing the license cache
-            let _ = license_manager.load_from_db();
+            license_manager.deactivate()?;
         }
         _ => {
             eprintln!("[Webhook] Unknown event type: {event_type}");
@@ -3125,9 +3132,11 @@ pub async fn query_audit_events(
 #[tauri::command]
 pub async fn export_audit_events(
     db_path: tauri::State<'_, std::path::PathBuf>,
+    license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
     filter: crate::audit_logger::AuditFilter,
     format: crate::audit_logger::AuditExportFormat,
 ) -> Result<String, String> {
+    license_manager.require_feature(crate::license_manager::Feature::ComplianceExport)?;
     crate::audit_logger::export_audit_events(
         db_path.to_string_lossy().as_ref(),
         filter,
@@ -3326,42 +3335,11 @@ pub fn list_team_members(
     db_path: tauri::State<'_, std::path::PathBuf>,
 ) -> Result<Vec<TeamMember>, String> {
     let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
-    // Ensure table exists
-    let _ = conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS team_members (
-            id TEXT PRIMARY KEY,
-            email TEXT NOT NULL UNIQUE,
-            name TEXT NOT NULL,
-            role TEXT NOT NULL DEFAULT 'member',
-            status TEXT NOT NULL DEFAULT 'active',
-            invite_token TEXT,
-            joined_at TEXT NOT NULL,
-            last_active TEXT
-        );",
-    );
-
-    let mut stmt = conn.prepare(
-        "SELECT id, email, name, role, status, invite_token, joined_at, last_active FROM team_members ORDER BY joined_at DESC"
-    ).map_err(|e| format!("Prepare error: {e}"))?;
-    let rows = stmt.query_map([], |row| {
-        let role_str: String = row.get(3)?;
-        let joined_at_str: String = row.get(6)?;
-        Ok(TeamMember {
-            id: row.get(0)?,
-            email: row.get(1)?,
-            name: row.get(2)?,
-            role: role_str.parse().unwrap_or_default(),
-            status: row.get(4)?,
-            invited_by: None,
-            joined_at: joined_at_str.parse::<i64>().ok(),
-        })
-    }).map_err(|e| format!("Query error: {e}"))?;
-
-    rows.collect::<Result<Vec<_>, _>>().map_err(|e| format!("Row error: {e}"))
+    crate::team_seats::list_members(&conn)
 }
 
-/// Invite a team member by email. Generates an invite token stored in the DB.
-/// Enforces the seat limit from the current license tier.
+/// Invite a team member by email. The first person to manage seats on a new
+/// team becomes its admin; the licence's seat limit is enforced.
 #[tauri::command]
 pub fn invite_team_member(
     db_path: tauri::State<'_, std::path::PathBuf>,
@@ -3369,68 +3347,8 @@ pub fn invite_team_member(
     request: InviteMemberRequest,
 ) -> Result<TeamMember, String> {
     let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
-    if !is_team_admin(&conn)? {
-        return Err("Only team admins can manage seats and roles.".to_string());
-    }
-    let _ = conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS team_members (
-            id TEXT PRIMARY KEY,
-            email TEXT NOT NULL UNIQUE,
-            name TEXT NOT NULL,
-            role TEXT NOT NULL DEFAULT 'member',
-            status TEXT NOT NULL DEFAULT 'active',
-            invite_token TEXT,
-            joined_at TEXT NOT NULL,
-            last_active TEXT
-        );
-        CREATE TABLE IF NOT EXISTS seat_invites (
-            id TEXT PRIMARY KEY,
-            email TEXT NOT NULL UNIQUE,
-            role TEXT NOT NULL DEFAULT 'member',
-            token TEXT NOT NULL UNIQUE,
-            invited_by TEXT,
-            expires_at INTEGER NOT NULL,
-            created_at INTEGER NOT NULL
-        );"
-    );
-
-    // Enforce seat limit
-    let current_seats: i64 = conn.query_row("SELECT COUNT(*) FROM team_members", [], |row| row.get(0))
-        .unwrap_or(0);
-    let max_seats = license_manager.max_seats().unwrap_or(usize::MAX);
-    if current_seats as usize >= max_seats {
-        return Err(format!("Seat limit reached ({max_seats}). Upgrade your license to invite more members."));
-    }
-
-    let id = uuid::Uuid::new_v4().to_string();
-    let token = uuid::Uuid::new_v4().to_string();
-    let now = chrono::Utc::now();
-    let now_rfc = now.to_rfc3339();
-    let now_ts = now.timestamp();
-    let expires_at = now_ts + 7 * 24 * 60 * 60; // 7 days
-    let role_str = request.role.to_string();
-
-    conn.execute(
-        "INSERT OR IGNORE INTO team_members (id, email, name, role, status, invite_token, joined_at, last_active)
-         VALUES (?1, ?2, ?3, ?4, 'invited', ?5, ?6, NULL)",
-        rusqlite::params![&id, &request.email, request.name.as_deref().unwrap_or(&request.email), &role_str, &token, &now_rfc],
-    ).map_err(|e| format!("Insert member error: {e}"))?;
-
-    conn.execute(
-        "INSERT INTO seat_invites (id, email, role, token, invited_by, expires_at, created_at)
-         VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6)",
-        rusqlite::params![&id, &request.email, &role_str, &token, expires_at, now_ts],
-    ).map_err(|e| format!("Insert invite error: {e}"))?;
-
-    Ok(TeamMember {
-        id,
-        email: request.email.clone(),
-        name: request.name.unwrap_or_else(|| request.email.clone()),
-        role: request.role,
-        status: "invited".to_string(),
-        invited_by: None,
-        joined_at: Some(now_ts),
-    })
+    let seat_limit = license_manager.max_seats().unwrap_or(1);
+    crate::team_seats::invite_member(&conn, seat_limit, &request)
 }
 
 #[tauri::command]
@@ -3439,14 +3357,7 @@ pub fn revoke_seat(
     member_id: String,
 ) -> Result<(), String> {
     let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
-    if !is_team_admin(&conn)? {
-        return Err("Only team admins can manage seats and roles.".to_string());
-    }
-    conn.execute("DELETE FROM seat_invites WHERE id = ?1", rusqlite::params![&member_id])
-        .map_err(|e| format!("Delete invite error: {e}"))?;
-    conn.execute("DELETE FROM team_members WHERE id = ?1", rusqlite::params![&member_id])
-        .map_err(|e| format!("Delete member error: {e}"))?;
-    Ok(())
+    crate::team_seats::revoke_member(&conn, &member_id)
 }
 
 #[tauri::command]
@@ -3454,32 +3365,8 @@ pub fn update_member_role(
     db_path: tauri::State<'_, std::path::PathBuf>,
     request: UpdateRoleRequest,
 ) -> Result<TeamMember, String> {
-    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
-    if !is_team_admin(&conn)? {
-        return Err("Only team admins can manage seats and roles.".to_string());
-    }
-    let role_str = request.role.to_string();
-    conn.execute(
-        "UPDATE team_members SET role = ?1 WHERE id = ?2",
-        rusqlite::params![&role_str, &request.member_id],
-    ).map_err(|e| format!("Update role error: {e}"))?;
-
-    let mut stmt = conn.prepare(
-        "SELECT id, email, name, role, status, invite_token, joined_at, last_active FROM team_members WHERE id = ?1"
-    ).map_err(|e| format!("Prepare error: {e}"))?;
-    stmt.query_row(rusqlite::params![&request.member_id], |row| {
-        let role_str: String = row.get(3)?;
-        let joined_at_str: String = row.get(6)?;
-        Ok(TeamMember {
-            id: row.get(0)?,
-            email: row.get(1)?,
-            name: row.get(2)?,
-            role: role_str.parse().unwrap_or_default(),
-            status: row.get(4)?,
-            invited_by: None,
-            joined_at: joined_at_str.parse::<i64>().ok(),
-        })
-    }).map_err(|e| format!("Member not found: {e}"))
+    let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    crate::team_seats::set_role(&conn, &request.member_id, &request.role)
 }
 
 // ---------------------------------------------------------------------------
@@ -4331,28 +4218,43 @@ pub fn export_user_data(
     serde_json::to_string_pretty(&data).map_err(|e| format!("Serialize error: {e}"))
 }
 
-/// Erase all user data (GDPR Article 17 — right to erasure).
-/// Drops conversations, messages, agent sessions, optimization settings, and
-/// audit events. Does NOT touch the license record.
 #[tauri::command]
 pub fn erase_user_data(
     db_path: tauri::State<'_, std::path::PathBuf>,
 ) -> Result<(), String> {
-    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
-    conn.execute_batch(
-        "DELETE FROM messages;
-         DELETE FROM conversations;
-         DELETE FROM agent_messages;
-         DELETE FROM agent_sessions;
-         DELETE FROM saved_agent_sessions;
-         DELETE FROM optimization_settings;
-         DELETE FROM audit_events;
-         DELETE FROM projects;
-         DELETE FROM external_model_paths;
-         DELETE FROM team_members;
-         DELETE FROM prompts;"
-    ).map_err(|e| format!("Erase error: {e}"))?;
-    eprintln!("[GDPR] User data erased (Article 17)");
+    let mut conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    crate::team_seats::require_admin_if_team(&conn)?;
+    // The audit trail is kept: it records who did what and must stay
+    // append-only. Everything else is removed in one transaction, so a table
+    // that doesn't exist yet can't leave the erase half done.
+    let tx = conn.transaction().map_err(|e| format!("Erase error: {e}"))?;
+    for table in [
+        "messages", "conversations", "agent_messages", "agent_sessions", "saved_agent_sessions",
+        "optimization_settings", "projects", "external_model_paths", "team_members", "seat_invites", "prompts",
+    ] {
+        let exists: bool = tx
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [table],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n > 0)
+            .unwrap_or(false);
+        if exists {
+            tx.execute(&format!("DELETE FROM {table}"), [])
+                .map_err(|e| format!("Erase error ({table}): {e}"))?;
+        }
+    }
+    tx.commit().map_err(|e| format!("Erase error: {e}"))?;
+    crate::audit_logger::log_audit_event_at_path(
+        db_path.as_path(),
+        "data_erased",
+        crate::audit_logger::AuditSeverity::Warning,
+        None,
+        None,
+        None,
+        "User data erased on request (GDPR Article 17); audit trail retained",
+    );
     Ok(())
 }
 
@@ -4400,17 +4302,24 @@ pub fn list_team_seats(
 #[tauri::command]
 pub fn invite_team_seat(
     db_path: tauri::State<'_, std::path::PathBuf>,
+    license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
     seat_name: String,
     email: Option<String>,
 ) -> Result<String, String> {
-    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
-    let token = uuid::Uuid::new_v4().to_string();
-    let now = chrono::Utc::now().to_rfc3339();
-    conn.execute(
-        "INSERT INTO team_members (id, email, name, role, status, invite_token, joined_at) VALUES (?1, ?2, ?3, 'member', 'invited', ?4, ?5)",
-        rusqlite::params![&token, &email.unwrap_or_default(), &seat_name, &token, &now],
-    ).map_err(|e| format!("Insert error: {e}"))?;
-    Ok(token)
+    let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    let email = email.filter(|e| !e.trim().is_empty()).ok_or_else(|| "Enter the invitee's email address.".to_string())?;
+    let seat_limit = license_manager.max_seats().unwrap_or(1);
+    let member = crate::team_seats::invite_member(
+        &conn,
+        seat_limit,
+        &InviteMemberRequest { email, name: Some(seat_name), role: TeamRole::Member },
+    )?;
+    conn.query_row(
+        "SELECT invite_token FROM team_members WHERE id = ?1",
+        rusqlite::params![&member.id],
+        |r| r.get::<_, String>(0),
+    )
+    .map_err(|e| format!("Invite error: {e}"))
 }
 
 #[tauri::command]
@@ -4418,10 +4327,11 @@ pub fn revoke_team_seat(
     db_path: tauri::State<'_, std::path::PathBuf>,
     token: String,
 ) -> Result<(), String> {
-    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
-    conn.execute("UPDATE team_members SET status = 'revoked' WHERE invite_token = ?1", [&token])
-        .map_err(|e| format!("Update error: {e}"))?;
-    Ok(())
+    let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    let id: String = conn
+        .query_row("SELECT id FROM team_members WHERE invite_token = ?1", [&token], |r| r.get(0))
+        .map_err(|_| "That seat no longer exists.".to_string())?;
+    crate::team_seats::revoke_member(&conn, &id)
 }
 
 #[tauri::command]
@@ -4431,12 +4341,19 @@ pub fn transfer_team_seat(
     new_seat_name: String,
     new_email: Option<String>,
 ) -> Result<String, String> {
-    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    crate::team_seats::require_admin(&conn)?;
+    let email = crate::team_seats::normalize_email(&new_email.unwrap_or_default())?;
     let new_token = uuid::Uuid::new_v4().to_string();
-    conn.execute(
-        "UPDATE team_members SET invite_token = ?1, name = ?2, email = ?3, status = 'active' WHERE invite_token = ?4",
-        rusqlite::params![&new_token, &new_seat_name, &new_email, &old_token],
-    ).map_err(|e| format!("Update error: {e}"))?;
+    let updated = conn
+        .execute(
+            "UPDATE team_members SET invite_token = ?1, name = ?2, email = ?3, status = 'invited' WHERE invite_token = ?4 AND role != 'admin'",
+            rusqlite::params![&new_token, &new_seat_name, &email, &old_token],
+        )
+        .map_err(|e| format!("Update error: {e}"))?;
+    if updated == 0 {
+        return Err("That seat can't be transferred. Admin seats stay with their owner.".to_string());
+    }
     Ok(new_token)
 }
 
@@ -4445,63 +4362,45 @@ pub fn activate_team_seat(
     db_path: tauri::State<'_, std::path::PathBuf>,
     token: String,
 ) -> Result<bool, String> {
-    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
-    let rows = conn.execute(
-        "UPDATE team_members SET status = 'active', last_active = ?1 WHERE invite_token = ?2",
-        rusqlite::params![chrono::Utc::now().to_rfc3339(), &token],
-    ).map_err(|e| format!("Update error: {e}"))?;
-    Ok(rows > 0)
+    let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    crate::team_seats::accept_invite(&conn, &token)
 }
 
 #[tauri::command]
 pub fn get_seat_info(
     db_path: tauri::State<'_, std::path::PathBuf>,
+    license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
 ) -> Result<SeatInfo, String> {
-    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
-    let total: i64 = conn.query_row("SELECT COUNT(*) FROM team_members", [], |r| r.get(0)).unwrap_or(0);
-    let active: i64 = conn.query_row("SELECT COUNT(*) FROM team_members WHERE status = 'active'", [], |r| r.get(0)).unwrap_or(0);
-    Ok(SeatInfo {
-        total_seats: total as u32,
-        active_seats: active as u32,
-        available_seats: total.saturating_sub(active) as u32,
-    })
+    let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    crate::team_seats::ensure_tables(&conn)?;
+    let licensed = license_manager.max_seats().unwrap_or(1) as u32;
+    let (total, active, available) = crate::team_seats::seat_summary(&conn, licensed);
+    Ok(SeatInfo { total_seats: total, active_seats: active, available_seats: available })
 }
 
-// ─── Compliance report stubs ───────────────────────────────────────────
-// Return JSON-encoded compliance reports as byte arrays (matching the
-// frontend's Promise<Uint8Array> contract).
+// ─── Compliance reports ────────────────────────────────────────────────
+// JSON evidence built from this device's records (see compliance_reports.rs),
+// returned as byte arrays to match the frontend's Promise<Uint8Array> contract.
 
 #[tauri::command]
 pub fn generate_gdpr_report(
     db_path: tauri::State<'_, std::path::PathBuf>,
+    license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
 ) -> Result<Vec<u8>, String> {
-    let _db_path = db_path;
-    let report = serde_json::json!({
-        "type": "GDPR Compliance Report",
-        "generated_at": chrono::Utc::now().to_rfc3339(),
-        "data_portability": "Supported via export_user_data command",
-        "right_to_erasure": "Supported via erase_user_data command",
-        "audit_log": "Available via query_audit_events command",
-    });
+    license_manager.require_feature(crate::license_manager::Feature::ComplianceExport)?;
+    let report = crate::compliance_reports::gdpr_report(db_path.as_path())?;
     serde_json::to_vec_pretty(&report).map_err(|e| format!("Serialize error: {e}"))
 }
 
 #[tauri::command]
 pub fn generate_hipaa_report(
     db_path: tauri::State<'_, std::path::PathBuf>,
+    license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
     period_start: Option<i64>,
     period_end: Option<i64>,
 ) -> Result<Vec<u8>, String> {
-    let _db_path = db_path;
-    let report = serde_json::json!({
-        "type": "HIPAA Compliance Report",
-        "generated_at": chrono::Utc::now().to_rfc3339(),
-        "period_start": period_start,
-        "period_end": period_end,
-        "audit_controls": "All file access, model loads, and tool calls are logged to audit_events table",
-        "access_control": "Role-based access enforced via license_manager.require_feature",
-        "integrity": "Audit events are append-only with integrity hash",
-    });
+    license_manager.require_feature(crate::license_manager::Feature::ComplianceExport)?;
+    let report = crate::compliance_reports::hipaa_report(db_path.as_path(), period_start, period_end)?;
     serde_json::to_vec_pretty(&report).map_err(|e| format!("Serialize error: {e}"))
 }
 

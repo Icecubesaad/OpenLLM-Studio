@@ -281,15 +281,16 @@ export const SessionSidebar = memo(function SessionSidebar({
   return (
     <div
       data-testid="session-sidebar"
-      className="w-[260px] flex-shrink-0 flex flex-col h-full bg-[#101820] border-r border-[rgba(214,228,243,0.07)]"
+      className="w-[272px] flex-shrink-0 flex flex-col h-full bg-[linear-gradient(180deg,#1d1c1a_0%,#1a1a18_38%)] border-r border-[rgba(250,249,245,0.07)]"
     >
       {/* Primary actions — quiet rail: New task first, search inline below */}
-      <div className="flex flex-col pt-3 pb-1 px-2 gap-0.5 flex-shrink-0">
+      <div className="flex flex-col pt-4 pb-2 px-3 gap-1 flex-shrink-0">
         <SidebarRow
           icon={<PlusIcon />}
           label="New task"
           onClick={onNewSession}
           shortcut="Ctrl+N"
+          primary
           data-testid="new-session-button"
         />
         <SidebarRow
@@ -309,8 +310,8 @@ export const SessionSidebar = memo(function SessionSidebar({
       </div>
 
       {/* Search row — borderless; Ctrl+K focuses via the keyboard handler */}
-      <div className="px-2 pb-2">
-        <div className="flex items-center gap-2.5 px-2 py-[5px] rounded-lg hover:bg-[rgba(214,228,243,0.03)] focus-within:bg-[rgba(214,228,243,0.04)] transition-colors">
+      <div className="px-3 pb-3">
+        <div className="flex items-center gap-2.5 rounded-xl border border-[rgba(250,249,245,0.07)] bg-[rgba(14,14,13,0.45)] px-3 py-2 shadow-[inset_0_1px_2px_rgba(0,0,0,0.3)] transition-colors hover:border-[rgba(250,249,245,0.14)] focus-within:border-[rgba(193,95,60,0.5)] focus-within:shadow-[0_0_0_3px_rgba(193,95,60,0.14)]">
           <SearchIcon />
           <input
             ref={searchInputRef}
@@ -320,21 +321,19 @@ export const SessionSidebar = memo(function SessionSidebar({
             placeholder="Filter tasks…"
             aria-label="Filter tasks"
             data-testid="session-search-input"
-            className="flex-1 bg-transparent text-[12px] text-[#d6dfe9] placeholder-[#627181] outline-none"
+            className="min-w-0 flex-1 bg-transparent text-[13px] text-[#e8e4dc] placeholder-[#6c6a64] outline-none"
           />
-          <kbd className="text-[11px] font-mono text-[#627181] shrink-0">Ctrl K</kbd>
+          <kbd className="shrink-0 rounded-md bg-[rgba(250,249,245,0.06)] px-1.5 py-0.5 font-mono text-[11px] leading-none text-[#a09d96]">Ctrl K</kbd>
         </div>
       </div>
 
-      <div className="mx-2.5 h-px bg-[rgba(214,228,243,0.07)]" />
-
-      {/* Projects section */}
-      <div className="flex-1 overflow-y-auto px-2.5 py-2.5">
-        <div className="flex items-center justify-between mb-1.5 px-1">
-          <h2 className="text-[12px] font-medium text-[#8d9cac]">Projects</h2>
+            {/* Projects section */}
+      <div className="flex-1 overflow-y-auto px-3 pb-4 pt-1">
+        <div className="mb-2 flex items-center justify-between px-2">
+          <h2 className="text-[13px] font-semibold text-[#e8e4dc]">Projects</h2>
           <button
             onClick={onOpenProject}
-            className="p-0.5 rounded hover:bg-[rgba(214,228,243,0.06)] text-[#627181] hover:text-[#8d9cac] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
+            className="flex h-7 w-7 items-center justify-center rounded-lg text-[#a09d96] transition-colors hover:bg-[rgba(250,249,245,0.08)] hover:text-[#faf9f5] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
             title="Open another folder"
             aria-label="Add project"
             data-testid="add-project-button"
@@ -345,26 +344,27 @@ export const SessionSidebar = memo(function SessionSidebar({
         {projects.length === 0 && !normalizedWorkspaceRoot ? (
           isLoadingProjects ? (
             <div className="px-2 py-8 text-center">
-              <div className="w-6 h-6 mx-auto mb-3 border-2 border-[#f7a41d] border-t-transparent rounded-full animate-spin" />
-              <p className="text-[12px] text-[#627181]">Loading projects…</p>
+              <div className="w-6 h-6 mx-auto mb-3 border-2 border-[#C15F3C] border-t-transparent rounded-full motion-safe:animate-spin" />
+              <p className="text-[12.5px] text-[#a09d96]">Loading projects…</p>
             </div>
           ) : (
-          <div className="px-2 py-8 text-center">
-            <div className="w-10 h-10 mx-auto mb-3 rounded-[10px] bg-[rgba(214,228,243,0.04)] flex items-center justify-center">
-              <FolderIcon className="w-5 h-5 text-[#627181]" />
+          <div className="panel-quiet mt-1 px-4 py-6 text-center">
+            <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-xl bg-[rgba(193,95,60,0.14)] text-[#D47A5A]">
+              <FolderIcon className="w-5 h-5 text-[#D47A5A]" />
             </div>
-            <p className="text-[12px] text-[#8d9cac] mb-3">No folder open</p>
+            <p className="mb-1 text-[13px] font-medium text-[#e8e4dc]">No folder open</p>
+            <p className="mb-4 text-[12px] leading-relaxed text-[#a09d96]">Pick a project folder to start a task.</p>
             <button
               onClick={onOpenProject}
               data-testid="open-project-button"
-              className="px-3 py-1.5 rounded-[10px] bg-[#f7a41d] text-[12px] text-[#1b1203] hover:bg-[#e0920f] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d] font-medium"
+              className="btn-primary !px-4 !py-2 !text-[12.5px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
             >
               Open folder
             </button>
           </div>
           )
         ) : (
-          <div className="space-y-1">
+          <div className="space-y-2">
             {projects.map((project) => {
               const normalizedProjectRoot = normalizeRoot(project.workspace_root) ?? project.workspace_root;
               const isCurrent = normalizedProjectRoot === normalizedWorkspaceRoot;
@@ -387,7 +387,7 @@ export const SessionSidebar = memo(function SessionSidebar({
                           if (e.key === 'Enter') { e.preventDefault(); commitRenameProject(); }
                           if (e.key === 'Escape') { e.preventDefault(); setRenamingProject(null); }
                         }}
-                        className="flex-1 min-w-0 bg-[#101820] border border-[rgba(247,164,29,0.4)] rounded text-[12px] font-medium text-[#d6dfe9] px-2 py-[6px] outline-none"
+                        className="flex-1 min-w-0 rounded-xl border border-[rgba(193,95,60,0.5)] bg-[#0e0e0d] px-3 py-2 text-[13px] font-medium text-[#faf9f5] outline-none shadow-[0_0_0_3px_rgba(193,95,60,0.14)]"
                       />
                     ) : (
                       <button
@@ -396,15 +396,15 @@ export const SessionSidebar = memo(function SessionSidebar({
                         data-testid={`project-${normalizedProjectRoot}`}
                         aria-current={isCurrent ? 'true' : undefined}
                         aria-expanded={!isCollapsed}
-                        className={`flex-1 flex items-center gap-2 px-2 py-[6px] pr-9 rounded-lg min-w-0 text-left transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d] ${
+                        className={`flex-1 flex items-center gap-2.5 px-2.5 py-2 pr-16 rounded-xl min-w-0 text-left transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] ${
                           isCurrent
-                            ? 'bg-[rgba(214,228,243,0.06)] text-[#eef3f8]'
-                            : 'hover:bg-[rgba(214,228,243,0.04)]'
+                            ? 'bg-[rgba(250,249,245,0.06)] text-[#faf9f5]'
+                            : 'hover:bg-[rgba(250,249,245,0.04)]'
                         }`}
                         title={`${project.name} — click to ${isCollapsed ? 'expand' : 'collapse'} tasks`}
                       >
-                        <FolderIcon className="w-4 h-4 text-[#627181] group-hover:text-[#8d9cac] flex-shrink-0" />
-                        <span className="text-[12px] font-medium text-[#d6dfe9] truncate">
+                        <FolderIcon className="w-4 h-4 text-[#a09d96] group-hover:text-[#D47A5A] flex-shrink-0" />
+                        <span className="text-[13px] font-medium text-[#faf9f5] truncate">
                           {project.name}
                         </span>
                       </button>
@@ -413,7 +413,7 @@ export const SessionSidebar = memo(function SessionSidebar({
                       <button
                         type="button"
                         onClick={(e) => { e.stopPropagation(); onNewSessionInProject?.(normalizedProjectRoot); }}
-                        className="click-scale p-1 rounded text-[#627181] hover:text-[#8d9cac] hover:bg-[rgba(214,228,243,0.06)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
+                        className="click-scale flex h-7 w-7 items-center justify-center rounded-lg text-[#a09d96] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.09)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
                         title="Start a task in this project"
                         aria-label="Start a task in this project"
                       >
@@ -422,7 +422,7 @@ export const SessionSidebar = memo(function SessionSidebar({
                       <button
                         type="button"
                         onClick={(e) => { e.stopPropagation(); openProjectMenu(e, normalizedProjectRoot); }}
-                        className="click-scale p-1 rounded text-[#627181] hover:text-[#8d9cac] hover:bg-[rgba(214,228,243,0.06)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
+                        className="click-scale flex h-7 w-7 items-center justify-center rounded-lg text-[#a09d96] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.09)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
                         title="Project options"
                         aria-label="Project options"
                       >
@@ -476,11 +476,11 @@ export const SessionSidebar = memo(function SessionSidebar({
                     onClick={() => toggleProject(normalizedWorkspaceRoot)}
                     aria-current="true"
                     aria-expanded={!collapsedProjects.has(normalizedWorkspaceRoot)}
-                    className="flex-1 flex items-center gap-2 px-2 py-[6px] pr-9 rounded-lg min-w-0 text-left bg-[rgba(214,228,243,0.06)] text-[#eef3f8] hover:bg-[rgba(214,228,243,0.08)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
+                    className="flex-1 flex items-center gap-2.5 px-2.5 py-2 pr-16 rounded-xl min-w-0 text-left bg-[rgba(250,249,245,0.06)] text-[#faf9f5] hover:bg-[rgba(250,249,245,0.08)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
                     title={`${currentProjectName} — click to ${collapsedProjects.has(normalizedWorkspaceRoot) ? 'expand' : 'collapse'} tasks`}
                   >
-                    <FolderIcon className="w-4 h-4 text-[#627181] group-hover:text-[#8d9cac] flex-shrink-0" />
-                    <span className="text-[12px] font-medium text-[#d6dfe9] truncate">
+                    <FolderIcon className="w-4 h-4 text-[#a09d96] group-hover:text-[#D47A5A] flex-shrink-0" />
+                    <span className="text-[13px] font-medium text-[#faf9f5] truncate">
                       {currentProjectName}
                     </span>
                   </button>
@@ -488,7 +488,7 @@ export const SessionSidebar = memo(function SessionSidebar({
                     <button
                       type="button"
                       onClick={(e) => { e.stopPropagation(); onNewSessionInProject?.(normalizedWorkspaceRoot); }}
-                      className="click-scale p-1 rounded text-[#627181] hover:text-[#8d9cac] hover:bg-[rgba(214,228,243,0.06)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
+                      className="click-scale flex h-7 w-7 items-center justify-center rounded-lg text-[#a09d96] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.09)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
                       title="Start a task in this project"
                       aria-label="Start a task in this project"
                     >
@@ -498,7 +498,7 @@ export const SessionSidebar = memo(function SessionSidebar({
                       <button
                         type="button"
                         onClick={(e) => { e.stopPropagation(); openProjectMenu(e, normalizedWorkspaceRoot); }}
-                        className="click-scale p-1 rounded text-[#627181] hover:text-[#8d9cac] hover:bg-[rgba(214,228,243,0.06)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
+                        className="click-scale flex h-7 w-7 items-center justify-center rounded-lg text-[#a09d96] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.09)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
                         title="Project options"
                         aria-label="Project options"
                       >
@@ -551,7 +551,7 @@ export const SessionSidebar = memo(function SessionSidebar({
       {contextMenu && (
         <div
           ref={contextMenuRef}
-          className="fixed z-50 min-w-[140px] bg-[#101820] border border-[rgba(214,228,243,0.10)] rounded-lg shadow-[0_8px_32px_-8px_rgba(0,0,0,0.6)] py-1"
+          className="fixed z-50 min-w-[168px] rounded-2xl border border-[rgba(250,249,245,0.1)] bg-[#1f1e1b] p-1.5 shadow-[0_18px_44px_-12px_rgba(0,0,0,0.75)]"
           style={{ left: contextMenu.x, top: contextMenu.y }}
         >
           {onRenameSession && (
@@ -562,7 +562,7 @@ export const SessionSidebar = memo(function SessionSidebar({
                   ?? Array.from(projectSessions?.values() ?? []).flat().find((x) => x.id === contextMenu.sessionId);
                 if (s) startRename(s);
               }}
-              className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[12px] text-[#8d9cac] hover:bg-[rgba(214,228,243,0.06)] hover:text-[#eef3f8] transition-colors"
+              className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] text-[#c0bdb6] hover:bg-[rgba(250,249,245,0.07)] hover:text-[#faf9f5] transition-colors"
             >
               <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
@@ -573,7 +573,7 @@ export const SessionSidebar = memo(function SessionSidebar({
           {onDeleteSession && (
             <button
               onClick={() => handleDelete(contextMenu.sessionId)}
-              className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[12px] text-[#e07070] hover:bg-[rgba(224,112,112,0.10)] transition-colors"
+              className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] text-[#e07070] hover:bg-[rgba(224,112,112,0.10)] transition-colors"
             >
               <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6M1 7h22M9 7V4a1 1 0 011-1h4a1 1 0 011 1v3" />
@@ -588,7 +588,7 @@ export const SessionSidebar = memo(function SessionSidebar({
       {projectMenu && (
         <div
           ref={projectMenuRef}
-          className="fixed z-50 min-w-[150px] bg-[#101820] border border-[rgba(214,228,243,0.10)] rounded-lg shadow-[0_8px_32px_-8px_rgba(0,0,0,0.6)] py-1"
+          className="fixed z-50 min-w-[180px] rounded-2xl border border-[rgba(250,249,245,0.1)] bg-[#1f1e1b] p-1.5 shadow-[0_18px_44px_-12px_rgba(0,0,0,0.75)]"
           style={{ left: projectMenu.x, top: projectMenu.y }}
         >
           {onRenameProject && (
@@ -597,7 +597,7 @@ export const SessionSidebar = memo(function SessionSidebar({
                 const p = projects.find((x) => normalizeRoot(x.workspace_root) === projectMenu.root);
                 if (p) startRenameProject(projectMenu.root, p.name);
               }}
-              className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[12px] text-[#8d9cac] hover:bg-[rgba(214,228,243,0.06)] hover:text-[#eef3f8] transition-colors"
+              className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] text-[#c0bdb6] hover:bg-[rgba(250,249,245,0.07)] hover:text-[#faf9f5] transition-colors"
             >
               <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
@@ -608,7 +608,7 @@ export const SessionSidebar = memo(function SessionSidebar({
           {onResetAgentState && (
             <button
               onClick={() => handleResetAgentStateClick(projectMenu.root)}
-              className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[12px] text-[#8d9cac] hover:bg-[rgba(214,228,243,0.06)] hover:text-[#eef3f8] transition-colors"
+              className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] text-[#c0bdb6] hover:bg-[rgba(250,249,245,0.07)] hover:text-[#faf9f5] transition-colors"
             >
               <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182" />
@@ -619,7 +619,7 @@ export const SessionSidebar = memo(function SessionSidebar({
           {onDeleteProject && (
             <button
               onClick={() => handleDeleteProjectClick(projectMenu.root)}
-              className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[12px] text-[#e07070] hover:bg-[rgba(224,112,112,0.10)] transition-colors"
+              className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] text-[#e07070] hover:bg-[rgba(224,112,112,0.10)] transition-colors"
             >
               <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6M1 7h22M9 7V4a1 1 0 011-1h4a1 1 0 011 1v3" />
@@ -676,7 +676,7 @@ function SessionList({
   const hiddenCount = searching ? 0 : Math.max(0, sessions.length - MAX_SESSIONS_PER_PROJECT);
 
   return (
-    <div className="space-y-px mt-0.5 pb-1">
+    <div className="mt-1 space-y-0.5 pb-1">
       {visible.map((thread) => {
         const isActive = thread.id === activeSessionId;
         const isRenaming = renamingId === thread.id;
@@ -684,18 +684,17 @@ function SessionList({
         return (
           <div
             key={thread.id}
-            className={`group/session relative w-full flex items-center justify-between gap-2 pl-8 pr-2 py-[5px] rounded-lg text-left transition-colors duration-100 ${
-              isActive
-                ? 'bg-[rgba(214,228,243,0.06)] text-[#d6dfe9] before:absolute before:left-0 before:top-1 before:bottom-1 before:w-[2px] before:rounded-full before:bg-[#f7a41d]'
-                : 'text-[#627181] hover:bg-[rgba(214,228,243,0.03)] hover:text-[#b3c0cd]'
+            data-active={isActive ? 'true' : undefined}
+            className={`row-soft group/session relative w-full flex items-center justify-between gap-2 pl-9 pr-2 py-2 text-left ${
+              isActive ? 'shadow-[inset_0_0_0_1px_rgba(193,95,60,0.2)]' : ''
             }`}
             onContextMenu={(e) => onContext(e, thread.id)}
           >
             <span className="flex items-center min-w-0 flex-1 gap-2">
-              {/* Only a running agent gets a dot; the open task is marked by the amber rule. */}
+              {/* Only a running agent gets a dot; the open task is the tinted pill. */}
               <span
                 className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
-                  isRunningHere ? 'bg-[#f7a41d] motion-safe:animate-pulse' : 'bg-transparent'
+                  isRunningHere ? 'bg-[#D47A5A] shadow-[0_0_8px_rgba(212,122,90,0.8)] motion-safe:animate-pulse' : 'bg-transparent'
                 }`}
                 aria-hidden
               />
@@ -711,7 +710,7 @@ function SessionList({
                     if (e.key === 'Enter') { e.preventDefault(); onRenameCommit(); }
                     if (e.key === 'Escape') { e.preventDefault(); onRenameCancel(); }
                   }}
-                  className="flex-1 min-w-0 bg-[#101820] border border-[rgba(247,164,29,0.4)] rounded text-[12px] text-[#d6dfe9] px-1 py-0.5 outline-none"
+                  className="flex-1 min-w-0 rounded-lg border border-[rgba(193,95,60,0.5)] bg-[#0e0e0d] px-2 py-1 text-[13px] text-[#faf9f5] outline-none"
                 />
               ) : (
                 <button
@@ -720,7 +719,7 @@ function SessionList({
                   className="flex-1 min-w-0 text-left truncate"
                 >
                   <span
-                    className={`text-[12px] block truncate ${isActive ? 'font-medium text-[#eef3f8]' : 'text-[#d6dfe9]'}`}
+                    className={`text-[13px] block truncate ${isActive ? 'font-medium text-[#faf9f5]' : 'text-[#c0bdb6]'}`}
                     title={threadLabel(thread.title)}
                   >
                     {threadLabel(thread.title)}
@@ -737,7 +736,7 @@ function SessionList({
                       e.stopPropagation();
                       onStopRunningSession();
                     }}
-                    className="click-scale p-0.5 rounded text-[#f7a41d] hover:bg-[rgba(247,164,29,0.15)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
+                    className="click-scale flex h-6 w-6 items-center justify-center rounded-lg text-[#D47A5A] hover:bg-[rgba(193,95,60,0.2)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
                     title="Stop agent"
                     aria-label="Stop agent"
                     data-testid={`session-stop-${thread.id}`}
@@ -753,13 +752,13 @@ function SessionList({
                     e.stopPropagation();
                     onContext(e, thread.id);
                   }}
-                  className="click-scale p-0.5 rounded text-[#627181] opacity-0 group-hover/session:opacity-100 focus-visible:opacity-100 hover:text-[#d6dfe9] hover:bg-[rgba(214,228,243,0.06)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
+                  className="click-scale flex h-6 w-6 items-center justify-center rounded-lg text-[#a09d96] opacity-0 group-hover/session:opacity-100 focus-visible:opacity-100 hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.09)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
                   title="Task options"
                   aria-label="Task options"
                 >
                   <MoreIcon />
                 </button>
-                <span className="text-[11px] text-[#627181] tabular-nums">
+                <span className={`text-[11.5px] tabular-nums ${isRunningHere ? 'text-[#D47A5A]' : 'text-[#6c6a64]'}`}>
                   {isRunningHere ? 'Running' : formatRelativeTime(thread.updatedAt ?? thread.lastActiveAt)}
                 </span>
               </span>
@@ -770,7 +769,7 @@ function SessionList({
       {hiddenCount > 0 && !isExpanded && (
         <button
           onClick={onToggleExpanded}
-          className="w-full text-left pl-8 pr-2 py-[5px] text-[11px] text-[#627181] hover:text-[#627181] transition-colors"
+          className="row-soft w-full text-left pl-9 pr-2 py-1.5 text-[12px] text-[#a09d96] hover:text-[#faf9f5]"
         >
           View all {sessions.length} tasks
         </button>
@@ -778,7 +777,7 @@ function SessionList({
       {hiddenCount > 0 && isExpanded && (
         <button
           onClick={onToggleExpanded}
-          className="w-full text-left pl-8 pr-2 py-[5px] text-[11px] text-[#627181] hover:text-[#627181] transition-colors"
+          className="row-soft w-full text-left pl-9 pr-2 py-1.5 text-[12px] text-[#a09d96] hover:text-[#faf9f5]"
         >
           Show less
         </button>
@@ -801,19 +800,19 @@ function ProjectEmptyRow({
 }) {
   if (searching) {
     return (
-      <p className="pl-8 pr-2 py-[5px] text-[11px] text-[#627181]" role="note">
+      <p className="pl-9 pr-2 py-1.5 text-[12px] text-[#a09d96]" role="note">
         No matching tasks
       </p>
     );
   }
   return (
-    <div className="pl-8 pr-2 py-[5px] flex items-center gap-2">
-      <span className="text-[11px] text-[#627181]">No tasks yet</span>
+    <div className="pl-9 pr-2 py-1.5 flex items-center gap-2">
+      <span className="text-[12px] text-[#a09d96]">No tasks yet</span>
       {onNewSession && (
         <button
           type="button"
           onClick={onNewSession}
-          className="text-[11px] text-[#8d9cac] hover:text-[#f7a41d] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d] rounded"
+          className="rounded-md text-[12px] font-medium text-[#D47A5A] hover:text-[#faf9f5] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
         >
           Start one
         </button>
@@ -827,12 +826,13 @@ function SidebarRow({
   label,
   onClick,
   shortcut,
+  primary,
   'data-testid': testId,
 }: {
   icon: React.ReactNode;
   label: string;
   onClick?: () => void;
-  active?: boolean;
+  primary?: boolean;
   shortcut?: string;
   'data-testid'?: string;
 }) {
@@ -840,12 +840,22 @@ function SidebarRow({
     <button
       onClick={() => onClick?.()}
       data-testid={testId}
-      className="w-full flex items-center gap-2.5 px-2 py-[7px] rounded-lg text-left text-[12.5px] transition-all duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d] text-[#8d9cac] hover:bg-[rgba(214,228,243,0.04)] hover:text-[#d6dfe9] group"
+      className={`row-soft group flex w-full items-center gap-3 px-2.5 py-2 text-left text-[13.5px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] ${
+        primary
+          ? 'bg-[rgba(193,95,60,0.14)] text-[#faf9f5] shadow-[inset_0_0_0_1px_rgba(193,95,60,0.26)] hover:bg-[rgba(193,95,60,0.2)]'
+          : 'text-[#c0bdb6] hover:text-[#faf9f5]'
+      }`}
     >
-      <span className="w-4 h-4 flex items-center justify-center text-[#627181] group-hover:text-[#8d9cac] transition-colors">{icon}</span>
-      <span className="flex-1">{label}</span>
+      <span
+        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors ${
+          primary ? 'bg-[#C15F3C] text-white shadow-[0_4px_12px_-4px_rgba(193,95,60,0.8)]' : 'bg-[rgba(250,249,245,0.06)] text-[#a09d96] group-hover:text-[#D47A5A]'
+        }`}
+      >
+        {icon}
+      </span>
+      <span className="min-w-0 flex-1 truncate font-medium">{label}</span>
       {shortcut && (
-        <span className="text-[11px] text-[#627181] font-mono">{shortcut}</span>
+        <kbd className="shrink-0 rounded-md bg-[rgba(250,249,245,0.06)] px-1.5 py-0.5 font-mono text-[11px] leading-none text-[#a09d96]">{shortcut}</kbd>
       )}
     </button>
   );
@@ -878,7 +888,7 @@ function SmallPlusIcon() {
 
 function SearchIcon() {
   return (
-    <svg className="w-3.5 h-3.5 text-[#627181] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
+    <svg className="w-3.5 h-3.5 text-[#6c6a64] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
       <circle cx="11" cy="11" r="8" />
       <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-4.35-4.35" />
     </svg>
@@ -894,7 +904,7 @@ function SkillsImportIcon() {
   );
 }
 
-function FolderIcon({ className = 'w-4 h-4 text-[#627181]' }: { className?: string }) {
+function FolderIcon({ className = 'w-4 h-4 text-[#6c6a64]' }: { className?: string }) {
   return (
     <svg className={`w-4 h-4 ${className}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
       <path strokeLinecap="round" strokeLinejoin="round" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
