@@ -27,7 +27,7 @@ export function McpMarketplaceTab({ installedNames, onInstall }: McpMarketplaceT
     <div className="flex flex-col h-full bg-transparent overflow-hidden">
       {/* Header */}
       <div className="px-4 py-3 flex items-center justify-between flex-shrink-0">
-        <h2 className="text-[13px] font-semibold text-[#d6dfe9] tracking-wide">
+        <h2 className="text-[13px] font-semibold text-[#e8e4dc] tracking-wide">
           Discover MCP servers
         </h2>
         <div className="text-[10px] text-[#777] font-mono">
@@ -59,7 +59,7 @@ export function McpMarketplaceTab({ installedNames, onInstall }: McpMarketplaceT
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search marketplace..."
             spellCheck={false}
-            className="w-full bg-[rgba(214,228,243,0.03)] border border-[rgba(214,228,243,0.08)] focus:border-[#f7a41d] text-[12px] text-[#eef3f8] rounded-lg pl-8 pr-3 py-1.5 focus:outline-none placeholder-[#555] font-mono transition-colors"
+            className="w-full bg-[rgba(250,249,245,0.03)] border border-[rgba(250,249,245,0.08)] focus:border-[#C15F3C] text-[12px] text-[#faf9f5] rounded-lg pl-8 pr-3 py-1.5 focus:outline-none placeholder-[#555] font-mono transition-colors"
           />
         </div>
       </div>
@@ -74,8 +74,8 @@ export function McpMarketplaceTab({ installedNames, onInstall }: McpMarketplaceT
             aria-pressed={category === c.id}
             className={`click-scale flex-shrink-0 px-2.5 py-1 rounded-md text-[11px] transition-all ${
               category === c.id
-                ? 'bg-[#f7a41d] text-[#1b1203]'
-                : 'bg-[#151e27] text-[#8d9cac] hover:text-white hover:bg-[#1c2733] border border-[rgba(214,228,243,0.06)]'
+                ? 'bg-[#C15F3C] text-[#ffffff]'
+                : 'bg-[#1f1e1b] text-[#a09d96] hover:text-white hover:bg-[#252320] border border-[rgba(250,249,245,0.06)]'
             }`}
           >
             {c.label}

@@ -48,6 +48,7 @@ export function HfTokenSection({ token, username, onValidate, onClear, isValidat
   return (
     <Section
       id="huggingface"
+      icon="key"
       title="Hugging Face"
       description="Needed for gated models like Llama and for faster, higher-limit downloads from the Hub."
       action={username ? <StatusPill tone="ok">Connected as {username}</StatusPill> : <StatusPill>Not connected</StatusPill>}

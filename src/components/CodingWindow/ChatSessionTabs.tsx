@@ -84,7 +84,7 @@ export function ChatSessionTabs({
   };
 
   return (
-    <div data-testid="agent-session-tabs" className="flex items-center h-9 bg-[#101820] border-b border-[rgba(214,228,243,0.07)] px-1.5 relative">
+    <div data-testid="agent-session-tabs" className="flex items-center h-9 bg-[#1a1a18] border-b border-[rgba(250,249,245,0.07)] px-1.5 relative">
       {/* Scrollable tabs */}
       <div
         ref={tabsContainerRef}
@@ -108,10 +108,10 @@ export function ChatSessionTabs({
           return (
             <div
               key={session.id}
-              className={`group flex items-center gap-2 px-4 py-2 text-[12px] font-medium cursor-pointer transition-colors relative border-r border-[rgba(214,228,243,0.07)] min-w-[120px] max-w-[200px] h-full ${
+              className={`group flex items-center gap-2 px-4 py-2 text-[12px] font-medium cursor-pointer transition-colors relative border-r border-[rgba(250,249,245,0.07)] min-w-[120px] max-w-[200px] h-full ${
                 isActive
-                  ? 'bg-[#151e27] text-[#d6dfe9] border-t-2 border-t-[#f7a41d]'
-                  : 'bg-[#101820] text-[#8d9cac] hover:bg-[#151515] hover:text-[#d6dfe9] border-t-2 border-t-transparent'
+                  ? 'bg-[#1f1e1b] text-[#e8e4dc] border-t-2 border-t-[#C15F3C]'
+                  : 'bg-[#1a1a18] text-[#a09d96] hover:bg-[#151515] hover:text-[#e8e4dc] border-t-2 border-t-transparent'
               }`}
               onClick={() => onSelectSession(session.id)}
               onContextMenu={(e) => handleContextMenu(e, session.id)}
@@ -131,7 +131,7 @@ export function ChatSessionTabs({
                     if (e.key === 'Enter') handleRenameSubmit(session.id);
                     if (e.key === 'Escape') setEditingId(null);
                   }}
-                  className="bg-transparent border-b border-[#f7a41d] text-[11px] text-white outline-none w-full min-w-[40px]"
+                  className="bg-transparent border-b border-[#C15F3C] text-[11px] text-white outline-none w-full min-w-[40px]"
                   onClick={(e) => e.stopPropagation()}
                 />
               ) : (
@@ -139,13 +139,13 @@ export function ChatSessionTabs({
                   {/* Running indicator */}
                   {(isActive ? isStreaming : isBackgroundStreaming) && (
                     <span className="relative inline-flex h-2 w-2 flex-shrink-0" title="Agent is running">
-                      <span className="absolute inline-flex h-full w-full rounded-full bg-[#f7a41d] opacity-40 animate-ping"></span>
-                      <span className="relative inline-flex h-2 w-2 rounded-full bg-[#f7a41d]"></span>
+                      <span className="absolute inline-flex h-full w-full rounded-full bg-[#C15F3C] opacity-40 animate-ping"></span>
+                      <span className="relative inline-flex h-2 w-2 rounded-full bg-[#C15F3C]"></span>
                     </span>
                   )}
                   {/* Pin indicator */}
                   {session.pinned && (
-                    <svg className="w-2.5 h-2.5 text-[#f7a41d] flex-shrink-0" fill="currentColor" viewBox="0 0 24 24" aria-label="Pinned">
+                    <svg className="w-2.5 h-2.5 text-[#C15F3C] flex-shrink-0" fill="currentColor" viewBox="0 0 24 24" aria-label="Pinned">
                       <path d="M16 12V4h1V2H7v2h1v8l-2 2v2h5.2v6h1.6v-6H18v-2l-2-2z"/>
                     </svg>
                   )}
@@ -162,8 +162,8 @@ export function ChatSessionTabs({
                   }}
                   className={`flex-shrink-0 p-0.5 rounded transition-all ${
                     session.pinned
-                      ? 'text-[#f7a41d] opacity-100'
-                      : 'text-[#888] opacity-0 group-hover:opacity-100 hover:text-[#f7a41d]'
+                      ? 'text-[#C15F3C] opacity-100'
+                      : 'text-[#888] opacity-0 group-hover:opacity-100 hover:text-[#C15F3C]'
                   }`}
                   title={session.pinned ? 'Unpin tab' : 'Pin tab'}
                 >
@@ -195,7 +195,7 @@ export function ChatSessionTabs({
       <div className="relative flex-shrink-0" ref={dropdownRef}>
         <button
           onClick={(e) => { e.stopPropagation(); setShowAllDropdown((v) => !v); }}
-          className="flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium text-[#8d9cac] hover:text-[#d6dfe9] hover:bg-[#1c2733] rounded transition-all ml-1 border border-transparent hover:border-[rgba(214,228,243,0.10)]"
+          className="flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium text-[#a09d96] hover:text-[#e8e4dc] hover:bg-[#252320] rounded transition-all ml-1 border border-transparent hover:border-[rgba(250,249,245,0.10)]"
           title="Recent Project Chats"
         >
           <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -205,8 +205,8 @@ export function ChatSessionTabs({
         </button>
 
         {showAllDropdown && (
-          <div className="absolute right-0 top-full mt-1 z-50 bg-[#151515] border border-[rgba(214,228,243,0.10)] rounded-lg shadow-xl py-1 min-w-[260px] max-h-[360px] overflow-y-auto">
-            <div className="px-3 py-1.5 text-[11px] text-[#627181] font-medium border-b border-[rgba(214,228,243,0.07)]">
+          <div className="absolute right-0 top-full mt-1 z-50 bg-[#151515] border border-[rgba(250,249,245,0.10)] rounded-lg shadow-xl py-1 min-w-[260px] max-h-[360px] overflow-y-auto">
+            <div className="px-3 py-1.5 text-[11px] text-[#6c6a64] font-medium border-b border-[rgba(250,249,245,0.07)]">
               {sessions.length} chat{sessions.length !== 1 ? 's' : ''}
             </div>
             {sessions
@@ -218,7 +218,7 @@ export function ChatSessionTabs({
                 <div
                   key={session.id}
                   className={`flex items-center gap-2 px-3 py-2 cursor-pointer transition-colors ${
-                    isActive ? 'bg-[#1c2733]' : 'hover:bg-[rgba(214,228,243,0.05)]'
+                    isActive ? 'bg-[#252320]' : 'hover:bg-[rgba(250,249,245,0.05)]'
                   }`}
                   onClick={() => {
                     onSelectSession(session.id);
@@ -226,15 +226,15 @@ export function ChatSessionTabs({
                   }}
                 >
                   <div className="flex-1 min-w-0">
-                    <div className={`text-[12px] truncate ${isActive ? 'text-[#d6dfe9] font-medium' : 'text-[#a5b3c1]'}`}>
+                    <div className={`text-[12px] truncate ${isActive ? 'text-[#e8e4dc] font-medium' : 'text-[#b1ada1]'}`}>
                       {session.title}
                     </div>
-                    <div className="text-[10px] text-[#627181]">
+                    <div className="text-[10px] text-[#6c6a64]">
                       {formatRelativeTime(session.lastActiveAt)}
                     </div>
                   </div>
                   {isActive && (
-                    <svg className="w-3 h-3 text-[#f7a41d] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <svg className="w-3 h-3 text-[#C15F3C] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
                     </svg>
                   )}
@@ -245,7 +245,7 @@ export function ChatSessionTabs({
                         onDeleteSession(session.id);
                         if (activeSessionId === session.id) setShowAllDropdown(false);
                       }}
-                      className="p-0.5 text-[#627181] hover:text-[#e07070] transition-colors flex-shrink-0"
+                      className="p-0.5 text-[#6c6a64] hover:text-[#e07070] transition-colors flex-shrink-0"
                       title="Delete session"
                     >
                       <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -264,7 +264,7 @@ export function ChatSessionTabs({
       <button
         data-testid="agent-new-session-btn"
         onClick={onCreateSession}
-        className="p-1.5 text-[#8d9cac] hover:text-white hover:bg-[#1c2733] rounded transition-all ml-1 flex-shrink-0"
+        className="p-1.5 text-[#a09d96] hover:text-white hover:bg-[#252320] rounded transition-all ml-1 flex-shrink-0"
         title="New Chat (Ctrl+Shift+N)"
       >
         <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -275,11 +275,11 @@ export function ChatSessionTabs({
       {/* Context menu */}
       {contextMenu && (
         <div
-          className="fixed z-50 bg-[#151e27] border border-[rgba(214,228,243,0.10)] rounded-lg shadow-xl py-1 min-w-[140px]"
+          className="fixed z-50 bg-[#1f1e1b] border border-[rgba(250,249,245,0.10)] rounded-lg shadow-xl py-1 min-w-[140px]"
           style={{ left: contextMenu.x, top: contextMenu.y }}
         >
           <button
-            className="w-full text-left px-3 py-1.5 text-xs text-[#d6dfe9] hover:bg-[#1c2733] transition-colors"
+            className="w-full text-left px-3 py-1.5 text-xs text-[#e8e4dc] hover:bg-[#252320] transition-colors"
             onClick={() => {
               const session = sessions.find((s) => s.id === contextMenu.id);
               if (session) onPinSession(session.id, !session.pinned);
@@ -289,7 +289,7 @@ export function ChatSessionTabs({
             {sessions.find((s) => s.id === contextMenu.id)?.pinned ? 'Unpin' : 'Pin'}
           </button>
           <button
-            className="w-full text-left px-3 py-1.5 text-xs text-[#d6dfe9] hover:bg-[#1c2733] transition-colors"
+            className="w-full text-left px-3 py-1.5 text-xs text-[#e8e4dc] hover:bg-[#252320] transition-colors"
             onClick={() => {
               const session = sessions.find((s) => s.id === contextMenu.id);
               if (session) {

@@ -58,7 +58,7 @@ describe('AddWorkerModal', () => {
     renderModal();
     expect(screen.getByRole('button', { name: /discover/i })).toHaveAttribute(
       'class',
-      expect.stringContaining('bg-[#f7a41d]')
+      expect.stringContaining('bg-[#C15F3C]')
     );
     await waitFor(() => {
       expect(mockDiscoverClusterWorkers).toHaveBeenCalledTimes(1);

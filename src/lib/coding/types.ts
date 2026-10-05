@@ -221,7 +221,7 @@ export function getFileIcon(name: string | null | undefined): string {
 }
 
 export function getFileColor(name: string | null | undefined): { bg: string; text: string } {
-  if (!name) return { bg: '#7f8fa0', text: '#fff' };
+  if (!name) return { bg: '#8a8a8a', text: '#fff' };
   const ext = name.split('.').pop()?.toLowerCase() || '';
   const colorMap: Record<string, { bg: string; text: string }> = {
     ts:   { bg: '#3178C6', text: '#fff' },
@@ -254,9 +254,9 @@ export function getFileColor(name: string | null | undefined): { bg: string; tex
     md:   { bg: '#083FA1', text: '#fff' },
     mdx:  { bg: '#083FA1', text: '#fff' },
     sql:  { bg: '#F29111', text: '#fff' },
-    sh:   { bg: '#89E051', text: '#101820' },
-    bash: { bg: '#89E051', text: '#101820' },
-    zsh:  { bg: '#89E051', text: '#101820' },
+    sh:   { bg: '#89E051', text: '#1a1a18' },
+    bash: { bg: '#89E051', text: '#1a1a18' },
+    zsh:  { bg: '#89E051', text: '#1a1a18' },
     dockerfile: { bg: '#2496ED', text: '#fff' },
     prisma: { bg: '#2D3748', text: '#5A67D8' },
     svg:  { bg: '#FFB13B', text: '#323330' },

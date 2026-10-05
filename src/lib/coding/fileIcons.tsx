@@ -49,7 +49,7 @@ const EXT_META: Record<string, ExtMeta> = {
   xml:  { color: '#0050B2', label: 'XML' },
   md:   { color: '#519ABA', label: 'MD' },
   mdx:  { color: '#519ABA', label: 'MDX' },
-  txt:  { color: '#7f8fa0', label: 'TXT' },
+  txt:  { color: '#8a8a8a', label: 'TXT' },
   sql:  { color: '#F29111', label: 'SQL' },
   sh:   { color: '#89E051', label: 'SH' },
   bash: { color: '#89E051', label: 'SH' },
@@ -60,8 +60,8 @@ const EXT_META: Record<string, ExtMeta> = {
   gitattributes: { color: '#F05032', label: 'GIT' },
   dockerignore: { color: '#2496ED', label: 'DKR' },
   dockerfile:{ color: '#2496ED', label: 'DKR' },
-  lock: { color: '#7f8fa0', label: 'LCK' },
-  log:  { color: '#7f8fa0', label: 'LOG' },
+  lock: { color: '#8a8a8a', label: 'LCK' },
+  log:  { color: '#8a8a8a', label: 'LOG' },
   png:  { color: '#A074C4', label: 'PNG' },
   jpg:  { color: '#A074C4', label: 'JPG' },
   jpeg: { color: '#A074C4', label: 'JPG' },
@@ -70,13 +70,13 @@ const EXT_META: Record<string, ExtMeta> = {
   svg:  { color: '#FFB13B', label: 'SVG' },
   ico:  { color: '#A074C4', label: 'ICO' },
   pdf:  { color: '#E74C3C', label: 'PDF' },
-  zip:  { color: '#7f8fa0', label: 'ZIP' },
-  tar:  { color: '#7f8fa0', label: 'TAR' },
-  gz:   { color: '#7f8fa0', label: 'GZ' },
-  woff: { color: '#7f8fa0', label: 'FNT' },
-  woff2:{ color: '#7f8fa0', label: 'FNT' },
-  ttf:  { color: '#7f8fa0', label: 'FNT' },
-  otf:  { color: '#7f8fa0', label: 'FNT' },
+  zip:  { color: '#8a8a8a', label: 'ZIP' },
+  tar:  { color: '#8a8a8a', label: 'TAR' },
+  gz:   { color: '#8a8a8a', label: 'GZ' },
+  woff: { color: '#8a8a8a', label: 'FNT' },
+  woff2:{ color: '#8a8a8a', label: 'FNT' },
+  ttf:  { color: '#8a8a8a', label: 'FNT' },
+  otf:  { color: '#8a8a8a', label: 'FNT' },
   prisma:{ color: '#5A67D8', label: 'PRI' },
   graphql:{ color: '#E10098', label: 'GQL' },
   gql:  { color: '#E10098', label: 'GQL' },
@@ -92,7 +92,7 @@ const FILENAME_META: Record<string, ExtMeta> = {
   'cargo.toml':        { color: '#DEA584', label: 'CRG' },
   'cargo.lock':        { color: '#DEA584', label: 'LCK' },
   'readme.md':         { color: '#519ABA', label: 'MD' },
-  'license':           { color: '#7f8fa0', label: 'LIC' },
+  'license':           { color: '#8a8a8a', label: 'LIC' },
   'dockerfile':        { color: '#2496ED', label: 'DKR' },
   '.env':              { color: '#FFCB2D', label: 'ENV' },
   '.gitignore':        { color: '#F05032', label: 'GIT' },
@@ -106,7 +106,7 @@ function getMeta(name: string | null | undefined): ExtMeta {
   const lower = (name ?? '').toLowerCase();
   if (FILENAME_META[lower]) return FILENAME_META[lower];
   const ext = lower.includes('.') ? lower.split('.').pop()! : lower;
-  return EXT_META[ext] || { color: '#7f8fa0', label: '' };
+  return EXT_META[ext] || { color: '#8a8a8a', label: '' };
 }
 
 interface FileIconProps {
@@ -174,7 +174,7 @@ export function FolderIcon({ open = false, size = 16, className = '' }: { open?:
     >
       <path 
         d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z" 
-        fill={open ? "#d6dfe9" : "#888888"} 
+        fill={open ? "#e8e4dc" : "#888888"} 
       />
     </svg>
   );

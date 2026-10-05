@@ -14,7 +14,7 @@ interface HfModelFileListProps {
 export function HfModelFileList({ repoId, files, hardwareInfo, onDownload, downloads, installedModels }: HfModelFileListProps) {
   if (files.length === 0) {
     return (
-      <p className="py-8 text-[13px] text-[#8d9cac]">
+      <p className="py-8 text-[13px] text-[#a09d96]">
         This repository has no GGUF files, so it can’t run here. Try another model, or search for one with “GGUF” in its name.
       </p>
     );
@@ -27,7 +27,7 @@ export function HfModelFileList({ repoId, files, hardwareInfo, onDownload, downl
     : undefined;
 
   return (
-    <ul className="border-t border-[rgba(214,228,243,0.07)]">
+    <ul className="border-t border-[rgba(250,249,245,0.07)]">
       {files.map((file) => {
         const modelName = deriveModelName(repoId, file.filename);
         const isInstalled = installedModels.some((installed) => installed.name === modelName);

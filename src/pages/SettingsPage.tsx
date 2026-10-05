@@ -152,17 +152,18 @@ export function SettingsPage() {
   const showSaveBar = activeTab === 'performance' || activeTab === 'connections';
 
   return (
-    <div className="relative flex h-full min-h-0 flex-col bg-[#0b1118] min-[1100px]:flex-row">
+    <div className="relative flex h-full min-h-0 flex-col bg-[#141413] min-[1100px]:flex-row">
       <CustomTitleBar overlay />
 
-      <aside className="shrink-0 border-b border-[rgba(214,228,243,0.07)] bg-[#101820] pt-10 min-[1100px]:w-[232px] min-[1100px]:border-b-0 min-[1100px]:border-r">
-        <div className="hidden px-5 pb-4 pt-5 min-[1100px]:block">
-          <h2 className="font-display text-[20px] leading-tight tracking-display text-[#eef3f8]">Settings</h2>
+      <aside className="shrink-0 border-b border-[rgba(250,249,245,0.06)] bg-[linear-gradient(180deg,#1c1b19_0%,#181816_100%)] pt-10 min-[1100px]:flex min-[1100px]:w-[256px] min-[1100px]:flex-col min-[1100px]:border-b-0 min-[1100px]:border-r">
+        <div className="hidden px-6 pb-5 pt-6 min-[1100px]:block">
+          <h2 className="font-display text-[26px] leading-tight tracking-display text-[#faf9f5]">Settings</h2>
+          <p className="mt-1 text-[13px] leading-snug text-[#a09d96]">Preferences for this computer</p>
         </div>
         <div
           role="tablist"
           aria-label="Settings sections"
-          className="flex gap-1 overflow-x-auto px-3 py-2 min-[1100px]:flex-col min-[1100px]:overflow-visible min-[1100px]:py-0"
+          className="flex gap-1.5 overflow-x-auto px-3 py-2.5 min-[1100px]:flex-col min-[1100px]:overflow-visible min-[1100px]:px-3.5 min-[1100px]:py-0"
         >
           {TABS.map((tab, i) => {
             const active = activeTab === tab.id;
@@ -179,34 +180,44 @@ export function SettingsPage() {
                 aria-controls="settings-panel"
                 tabIndex={active ? 0 : -1}
                 data-testid={`settings-tab-${tab.id}`}
+                data-active={active ? 'true' : undefined}
                 onClick={() => setActiveTab(tab.id)}
                 onKeyDown={(e) => handleTabKeyDown(e, i)}
                 className={cx(
-                  'relative flex shrink-0 items-center gap-2.5 whitespace-nowrap rounded-[10px] px-3 py-2 text-[13px] transition-colors focus-visible:rounded-[10px] motion-reduce:transition-none min-[1100px]:w-full',
-                  active ? 'bg-[#1c2733] font-medium text-[#eef3f8]' : 'text-[#8d9cac] hover:bg-[rgba(214,228,243,0.05)] hover:text-[#eef3f8]',
+                  'row-soft flex shrink-0 items-center gap-3 whitespace-nowrap px-2.5 py-2 text-[14px] transition-colors focus-visible:rounded-xl motion-reduce:transition-none min-[1100px]:w-full',
+                  active ? 'font-medium text-[#faf9f5] shadow-[inset_0_0_0_1px_rgba(193,95,60,0.22)]' : 'text-[#b3b0a8] hover:text-[#faf9f5]',
                 )}
               >
-                {active && <span aria-hidden="true" className="absolute left-0 top-2 hidden h-[calc(100%-16px)] w-[2px] rounded-full bg-[#f7a41d] min-[1100px]:block" />}
-                <svg className={cx('h-4 w-4 shrink-0', active ? 'text-[#f7a41d]' : 'text-[#627181]')} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8} aria-hidden="true">
-                  <path strokeLinecap="round" strokeLinejoin="round" d={tab.icon} />
-                </svg>
+                <span
+                  className={cx(
+                    'flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] transition-colors',
+                    active ? 'bg-[rgba(193,95,60,0.2)] text-[#D47A5A]' : 'bg-[rgba(250,249,245,0.05)] text-[#a09d96]',
+                  )}
+                >
+                  <svg className="h-[18px] w-[18px]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8} aria-hidden="true">
+                    <path strokeLinecap="round" strokeLinejoin="round" d={tab.icon} />
+                  </svg>
+                </span>
                 {tab.label}
               </button>
             );
           })}
         </div>
-        <p className="hidden px-5 py-4 font-mono text-[11px] tabular-nums text-[#627181] min-[1100px]:block">v{APP_VERSION}</p>
+        <div className="mt-auto hidden px-6 py-5 min-[1100px]:block">
+          <span className="chip font-mono tabular-nums">v{APP_VERSION}</span>
+        </div>
       </aside>
 
       <main ref={contentRef} id="settings-panel" role="tabpanel" aria-labelledby={`settings-tab-${activeTab}`} className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-[840px] px-6 pb-10 pt-8 min-[1100px]:px-10 min-[1100px]:pt-14">
+        <div className="glow-hero relative mx-auto w-full max-w-[880px] px-6 pb-14 pt-8 min-[1100px]:px-10 min-[1100px]:pt-12">
+          <div className="relative z-[1]">
           {activeTab === 'general' && <GeneralTab />}
 
           {activeTab === 'models' && (
             <div>
               <PageHeader title="Models" description="Where models are saved, extra folders to scan, and the models you can delete." />
               {dbPath ? (
-                <div className="space-y-10">
+                <div className="space-y-6">
                   <ModelStorageSection dbPath={dbPath} />
                   <ExternalModelsSection dbPath={dbPath} />
                   <ModelManagementSection />
@@ -265,7 +276,7 @@ export function SettingsPage() {
                 isSavingSelection={save.saving}
                 onSelectGpu={handleSelectGpu}
               />
-              <div className="mt-10">
+              <div className="mt-6">
                 {isLoading && !current ? (
                   <LoadingRows rows={5} label="Loading tuning settings" />
                 ) : current ? (
@@ -284,10 +295,10 @@ export function SettingsPage() {
                   </Notice>
                 )}
               </div>
-              <div className="mt-10">
+              <div className="mt-6">
                 <RuntimeSection />
               </div>
-              <div className="mt-10">
+              <div className="mt-6">
                 <EnvironmentVariablesSection />
               </div>
             </div>
@@ -308,6 +319,7 @@ export function SettingsPage() {
               savedMessage="Changes saved. They apply the next time a model loads."
             />
           )}
+          </div>
         </div>
       </main>
     </div>

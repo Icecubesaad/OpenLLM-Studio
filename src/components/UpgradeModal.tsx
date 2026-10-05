@@ -12,7 +12,7 @@ import {
   parseTier,
   planNeededFor,
 } from '../lib/licenseState';
-import { Button, CheckIcon, Notice, errorMessage, usePrefersReducedMotion } from './settings/SettingsKit';
+import { Button, CheckIcon, IconTile, Notice, errorMessage, usePrefersReducedMotion } from './settings/SettingsKit';
 import { SUPPORT_EMAIL } from './LicenseActivation';
 
 export function openSettingsTab(tab: string): void {
@@ -93,7 +93,7 @@ export function UpgradeModal() {
 
   return (
     <div
-      className="fixed bottom-2 left-2 right-2 top-10 z-50 flex items-center justify-center rounded-[14px] bg-black/60 p-4 backdrop-blur-sm"
+      className="fixed bottom-2 left-2 right-2 top-10 z-50 flex items-center justify-center overflow-y-auto rounded-[18px] bg-black/65 p-4 backdrop-blur-sm"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) dismissUpgradeBanner();
       }}
@@ -104,23 +104,29 @@ export function UpgradeModal() {
         aria-modal="true"
         aria-labelledby="upgrade-title"
         aria-describedby="upgrade-desc"
-        className="w-full max-w-[460px] rounded-[14px] border border-[rgba(214,228,243,0.12)] bg-[#151e27] p-6 shadow-2xl"
+        className="panel-warm relative my-auto w-full max-w-[480px] !rounded-[24px] p-6 shadow-2xl sm:p-7"
       >
-        <h2 id="upgrade-title" className="font-display text-[20px] leading-tight tracking-display text-[#eef3f8]">
+        <div className="flex items-center gap-3">
+          <IconTile name="sparkle" size="lg" />
+          <span className="chip chip-coral">{PLAN_LABEL[needed]} plan</span>
+        </div>
+        <h2 id="upgrade-title" className="mt-5 font-display text-[28px] leading-[1.1] tracking-display text-[#faf9f5]">
           {feature?.title ?? `This feature needs the ${PLAN_LABEL[needed]} plan`}
         </h2>
-        <p id="upgrade-desc" className="mt-2 text-[13px] leading-relaxed text-[#8d9cac]">
+        <p id="upgrade-desc" className="mt-2.5 text-[14px] leading-relaxed text-[#a09d96]">
           {feature?.desc ?? 'Your current plan doesn’t include it. Upgrade, or enter a license key if you already have one.'}
         </p>
 
-        <div className="mt-5">
-          <p className="text-[12px] font-medium text-[#d6dfe9]">
-            {PLAN_LABEL[needed]} includes <span className="font-normal text-[#627181]">· you’re on {PLAN_LABEL[current]}</span>
+        <div className="mt-5 rounded-2xl border border-[rgba(250,249,245,0.07)] bg-[rgba(14,14,13,0.4)] p-4">
+          <p className="text-[13px] font-medium text-[#e8e4dc]">
+            {PLAN_LABEL[needed]} includes <span className="font-normal text-[#a09d96]">· you’re on {PLAN_LABEL[current]}</span>
           </p>
-          <ul className="mt-2 space-y-1.5">
+          <ul className="mt-3 space-y-2">
             {PLAN_INCLUDES[needed].slice(0, 5).map((line) => (
-              <li key={line} className="flex items-start gap-2 text-[13px] text-[#d6dfe9]">
-                <CheckIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#5fd3b3]" />
+              <li key={line} className="flex items-start gap-2.5 text-[13.5px] text-[#e8e4dc]">
+                <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[rgba(122,192,144,0.15)]">
+                  <CheckIcon className="h-3 w-3 text-[#7ac090]" />
+                </span>
                 {line}
               </li>
             ))}
@@ -141,7 +147,7 @@ export function UpgradeModal() {
               type="button"
               onClick={() => void handleUpgrade()}
               disabled={busy}
-              className="inline-flex h-10 items-center justify-center rounded-full border border-[rgba(247,164,29,0.55)] bg-[#1c2733] px-6 text-[13px] font-semibold text-[#eef3f8] disabled:cursor-wait disabled:opacity-70"
+              className="inline-flex h-11 items-center justify-center rounded-full border border-[rgba(193,95,60,0.55)] bg-[#252320] px-6 text-[13.5px] font-semibold text-[#faf9f5] disabled:cursor-wait disabled:opacity-70"
             >
               {ctaLabel}
             </button>

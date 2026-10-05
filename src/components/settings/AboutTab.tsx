@@ -5,6 +5,7 @@ import { downloadFile } from '../../lib/downloadFile';
 import { useAppStore } from '../../store/appStore';
 import { PLAN_LABEL, parseTier } from '../../lib/licenseState';
 import { DiagnosticsSection } from '../DiagnosticsSection';
+import { BrandMark } from '../brand/BrandMark';
 import { PrioritySupportBadge } from '../PrioritySupportBadge';
 import { SUPPORT_EMAIL } from '../LicenseActivation';
 import { Button, Field, PageHeader, Section, SettingsGroup, SettingsRow, TextArea } from './SettingsKit';
@@ -72,29 +73,33 @@ export function AboutTab({ onManagePlan }: { onManagePlan: () => void }) {
     <div>
       <PageHeader title="About" description="Version, updates, and how to get help." />
 
-      <div id="about-app">
-        <div className="flex flex-wrap items-center gap-4 border-y border-[rgba(214,228,243,0.07)] py-5">
-          <img src="/logo.png" alt="" className="h-14 w-14 rounded-[10px] object-contain" />
-          <div className="min-w-0 flex-1 basis-[240px]">
-            <p className="font-display text-[20px] leading-tight tracking-display text-[#eef3f8]">OpenLLM Studio</p>
-            <p className="mt-1 text-[12px] text-[#8d9cac]">
-              Version <span className="font-mono tabular-nums text-[#d6dfe9]">{APP_VERSION}</span>. Models and your work stay on this computer unless you connect a cloud provider.
-            </p>
+      <div id="about-app" className="panel-warm p-6 sm:p-7">
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-4">
+          <span className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-[rgba(14,14,13,0.5)] shadow-[inset_0_1px_0_rgba(250,249,245,0.08),0_0_0_1px_rgba(193,95,60,0.25)]">
+            <BrandMark size={40} title="" />
+          </span>
+          <div className="min-w-0 flex-1 basis-[260px]">
+            <p className="font-display text-[28px] leading-tight tracking-display text-[#faf9f5]">OpenLLM Studio</p>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <span className="chip">
+                Version <span className="font-mono tabular-nums">{APP_VERSION}</span>
+              </span>
+              <span className="chip chip-coral">{PLAN_LABEL[tier]} plan</span>
+              <PrioritySupportBadge />
+            </div>
           </div>
+          <Button onClick={onManagePlan}>Manage plan and license</Button>
         </div>
-        <SettingsGroup className="border-t-0">
-          <SettingsRow title="Your plan" description={`You’re on the ${PLAN_LABEL[tier]} plan.`}>
-            <PrioritySupportBadge />
-            <Button onClick={onManagePlan}>Manage plan and license</Button>
-          </SettingsRow>
-        </SettingsGroup>
+        <p className="mt-4 max-w-[62ch] text-[13.5px] leading-relaxed text-[#a09d96]">
+          Models and your work stay on this computer unless you connect a cloud provider.
+        </p>
       </div>
 
-      <div className="mt-10">
+      <div className="mt-6">
         <DiagnosticsSection />
       </div>
 
-      <Section id="report" title="Report a problem" description="Opens a pre-filled GitHub issue with your version and OS. Don’t include secrets or private code.">
+      <Section id="report" icon="document" title="Report a problem" description="Opens a pre-filled GitHub issue with your version and OS. Don’t include secrets or private code.">
         <div className="space-y-4">
           <Field label="What happened?" htmlFor="bug-description">
             <TextArea
@@ -119,15 +124,15 @@ export function AboutTab({ onManagePlan }: { onManagePlan: () => void }) {
               Open GitHub issue
             </Button>
             <Button onClick={exportDiagnostics}>Export diagnostics file</Button>
-            {exported && <span role="status" className="text-[12px] text-[#5fd3b3]">Saved to your downloads. Attach it to the issue.</span>}
+            {exported && <span role="status" className="text-[13px] text-[#7ac090]">Saved to your downloads. Attach it to the issue.</span>}
           </div>
-          <p className="text-[12px] text-[#8d9cac]">
+          <p className="text-[13px] leading-relaxed text-[#a09d96]">
             The diagnostics file lists your app version, OS, hardware and recent agent log lines. It never includes API keys or file contents.
           </p>
         </div>
       </Section>
 
-      <Section id="help" title="Get help">
+      <Section id="help" icon="support" title="Get help">
         <SettingsGroup>
           {LINKS.map((link) => (
             <SettingsRow key={link.label} title={link.label} description={link.hint}>

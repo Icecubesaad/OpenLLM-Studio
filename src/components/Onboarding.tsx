@@ -3,6 +3,7 @@ import { invokeUnpinned } from '../lib/tauriInvoke';
 import { useAppStore } from '../store/appStore';
 import { formatGb, fitRungs, largestFit, memoryBudget } from '../lib/machineFit';
 import type { HardwareInfo } from '../lib/types';
+import { BrandMark } from './brand/BrandMark';
 
 /**
  * First-run setup: welcome, connect a provider key or choose local models,
@@ -77,10 +78,10 @@ async function checkProviderKey(provider: ProviderId, key: string): Promise<KeyC
 }
 
 const PRIMARY_BTN =
-  'rounded-[10px] bg-[#f7a41d] px-5 py-2.5 text-[13px] font-medium text-[#1b1203] transition-colors hover:bg-[#e0920f] disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ffc15e]';
+  'btn-primary px-5 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D47A5A]';
 const QUIET_BTN =
-  'rounded-[10px] px-3 py-2.5 text-[13px] text-[#8d9cac] transition-colors hover:text-[#eef3f8] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]';
-const H1_BASE = 'font-display text-[#eef3f8] outline-none focus-visible:shadow-none';
+  'btn-ghost px-3.5 py-2.5 text-[13.5px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]';
+const H1_BASE = 'font-display text-[#faf9f5] outline-none focus-visible:shadow-none';
 
 export function Onboarding({ onFinished, hasProviderKey }: OnboardingProps) {
   const setOpenRouterApiKey = useAppStore((s) => s.setOpenRouterApiKey);
@@ -199,169 +200,179 @@ export function Onboarding({ onFinished, hasProviderKey }: OnboardingProps) {
       aria-labelledby="onboarding-heading"
       // Keep clear of the window chrome: top-10 leaves the title bar draggable,
       // the 8px inset leaves the undecorated-window resize borders reachable.
-      className="fixed top-10 left-2 right-2 bottom-2 z-[100] flex flex-col overflow-hidden rounded-xl bg-[#0b1118] text-[#d6dfe9]"
+      className="glow-hero fixed top-10 left-2 right-2 bottom-2 z-[100] flex flex-col overflow-hidden rounded-2xl border border-[rgba(250,249,245,0.06)] bg-[#141413] text-[#e8e4dc]"
     >
-      <header className="flex items-center justify-end px-8 py-4">
-        <button type="button" onClick={() => finish()} className={QUIET_BTN}>
+      <header className="relative z-10 flex items-center justify-between px-8 py-5">
+        <div className="flex items-center gap-2.5">
+          <BrandMark size={22} />
+          <span className="text-[13px] font-medium text-[#a09d96]">OpenLLM Studio</span>
+        </div>
+        <button type="button" onClick={() => finish()} className="btn-ghost focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]">
           Skip setup
         </button>
       </header>
 
-      <main className="flex min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-[560px] flex-col justify-center px-8 pb-16">
-          <StepMarker step={step} />
+      <main className="relative z-10 flex min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto my-auto w-full max-w-[640px] px-6 pb-12">
+          <div className="panel p-8 sm:p-10">
+            <StepMarker step={step} />
 
-          {step === 0 && (
-            <div>
-              <h1 id="onboarding-heading" ref={headingRef} tabIndex={-1} className={`${H1_BASE} text-[40px] leading-[1.08]`}>
-                Run open models on your own computer.
-              </h1>
-              <p className="mt-4 text-[15px] leading-relaxed text-[#8d9cac]">
-                Download open-source models and run them locally, then hand coding tasks to an agent that works inside your project folders. Nothing leaves this computer unless you connect a provider.
-              </p>
-              {machineLine && (
-                <p className="mt-6 border-l-2 border-[#f7a41d] pl-4 text-[13px] leading-relaxed text-[#d6dfe9]">
-                  <span className="text-[#8d9cac]">This computer: </span>
-                  {machineLine}
+            {step === 0 && (
+              <div>
+                <h1 id="onboarding-heading" ref={headingRef} tabIndex={-1} className={`${H1_BASE} text-[42px] leading-[1.06]`}>
+                  Run open models on your own computer.
+                </h1>
+                <p className="mt-4 text-[15.5px] leading-relaxed text-[#a09d96]">
+                  Download open-source models and run them locally, then hand coding tasks to an agent that works inside your project folders. Nothing leaves this computer unless you connect a provider.
                 </p>
-              )}
-              <div className="mt-10 flex items-center gap-3">
-                <button type="button" onClick={() => setStep(1)} className={PRIMARY_BTN}>
-                  Get started
-                </button>
-                <span className="text-[13px] text-[#627181]">Takes about a minute.</span>
+                {machineLine && (
+                  <div className="panel-warm mt-6 flex items-start gap-3.5 p-4">
+                    <span className="icon-tile icon-tile-coral">
+                      <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <rect x="7" y="7" width="10" height="10" rx="2" />
+                        <path d="M9.5 3.5v3.5M14.5 3.5v3.5M9.5 17v3.5M14.5 17v3.5M3.5 9.5H7M3.5 14.5H7M17 9.5h3.5M17 14.5h3.5" />
+                      </svg>
+                    </span>
+                    <p className="pt-0.5 text-[14px] leading-relaxed text-[#e8e4dc]">
+                      <span className="text-[#a09d96]">This computer: </span>
+                      {machineLine}
+                    </p>
+                  </div>
+                )}
+                <div className="mt-8 flex flex-wrap items-center gap-4">
+                  <button type="button" onClick={() => setStep(1)} className={`${PRIMARY_BTN} h-12 px-7 text-[14.5px]`}>
+                    Get started
+                  </button>
+                  <span className="text-[13px] text-[#a09d96]">Takes about a minute.</span>
+                </div>
               </div>
-            </div>
-          )}
+            )}
 
-          {step === 1 && (
-            <div>
-              <h1 id="onboarding-heading" ref={headingRef} tabIndex={-1} className={`${H1_BASE} text-[32px] leading-[1.1]`}>
-                How do you want to run models?
-              </h1>
-              <p className="mt-3 text-[14px] leading-relaxed text-[#8d9cac]">You can change this any time in Settings.</p>
+            {step === 1 && (
+              <div>
+                <h1 id="onboarding-heading" ref={headingRef} tabIndex={-1} className={`${H1_BASE} text-[34px] leading-[1.1]`}>
+                  How do you want to run models?
+                </h1>
+                <p className="mt-3 text-[14.5px] leading-relaxed text-[#a09d96]">You can change this any time in Settings.</p>
 
-              <div role="radiogroup" aria-label="Where models run" className="mt-6 border-y border-[rgba(214,228,243,0.07)]">
-                <ChoiceRow
-                  checked={path === 'provider'}
-                  onSelect={() => { setPath('provider'); setError(null); }}
-                  title="Use a provider key"
-                  detail="Connect OpenRouter, Anthropic or OpenAI. Keys are stored encrypted on this computer."
-                />
-                <ChoiceRow
-                  checked={path === 'local'}
-                  onSelect={() => { setPath('local'); setError(null); }}
-                  title="Run a local model"
-                  detail="Download an open model and run it with llama.cpp. Prompts and code stay on this computer."
-                  last
-                />
-              </div>
+                <div role="radiogroup" aria-label="Where models run" className="mt-6 space-y-3">
+                  <ChoiceRow
+                    checked={path === 'provider'}
+                    onSelect={() => { setPath('provider'); setError(null); }}
+                    title="Use a provider key"
+                    detail="Connect OpenRouter, Anthropic or OpenAI. Keys are stored encrypted on this computer."
+                    icon={<path d="M15.5 8.5h.01M21 9a5 5 0 0 1-6.2 4.85L12 16.7H9.5V19H7v2.5H3.5v-3.4l6.6-6.6A5 5 0 1 1 21 9Z" />}
+                  />
+                  <ChoiceRow
+                    checked={path === 'local'}
+                    onSelect={() => { setPath('local'); setError(null); }}
+                    title="Run a local model"
+                    detail="Download an open model and run it with llama.cpp. Prompts and code stay on this computer."
+                    icon={<><rect x="7" y="7" width="10" height="10" rx="2" /><path d="M9.5 3.5v3.5M14.5 3.5v3.5M9.5 17v3.5M14.5 17v3.5M3.5 9.5H7M3.5 14.5H7M17 9.5h3.5M17 14.5h3.5" /></>}
+                  />
+                </div>
 
-              {path === 'provider' && (
-                <div className="mt-6">
-                  <div role="radiogroup" aria-label="Provider" className="flex flex-wrap gap-2">
-                    {PROVIDERS.map((p) => {
-                      const active = provider === p.id;
-                      return (
+                {path === 'provider' && (
+                  <div className="panel-quiet mt-5 p-5">
+                    <div role="radiogroup" aria-label="Provider" className="seg">
+                      {PROVIDERS.map((p) => (
                         <button
                           key={p.id}
                           type="button"
                           role="radio"
-                          aria-checked={active}
+                          aria-checked={provider === p.id}
                           onClick={() => { setProvider(p.id); setProviderKey(''); setError(null); setNotice(null); }}
-                          className={`rounded-md border px-3 py-1.5 text-[13px] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d] ${
-                            active ? 'border-[#f7a41d] bg-[#f7a41d]/10 text-[#eef3f8]' : 'border-[rgba(214,228,243,0.12)] text-[#8d9cac] hover:text-[#eef3f8]'
-                          }`}
+                          className="seg-item focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
                         >
                           {p.name}
-                          {saved[p.id] && <span className="ml-2 text-[11px] text-[#5fd3b3]">connected</span>}
+                          {saved[p.id] && <span className="text-[12px] text-[#7ac090]">connected</span>}
                         </button>
-                      );
-                    })}
+                      ))}
+                    </div>
+                    <label htmlFor="onboarding-key" className="mt-5 block text-[13.5px] font-medium text-[#e8e4dc]">
+                      {currentProvider.name} API key
+                    </label>
+                    <div className="mt-2 flex gap-2.5">
+                      <input
+                        id="onboarding-key"
+                        type="password"
+                        value={providerKey}
+                        onChange={(e) => { setProviderKey(e.target.value); setError(null); }}
+                        onKeyDown={(e) => { if (e.key === 'Enter') void saveKey(); }}
+                        placeholder={currentProvider.placeholder}
+                        autoComplete="off"
+                        spellCheck={false}
+                        aria-invalid={error ? true : undefined}
+                        aria-describedby={error ? 'onboarding-key-error' : undefined}
+                        className="field min-w-0 flex-1 font-mono text-[13px]"
+                      />
+                      <button type="button" onClick={() => void saveKey()} disabled={checking || !providerKey.trim()} className={PRIMARY_BTN}>
+                        {checking ? 'Checking…' : 'Save key'}
+                      </button>
+                    </div>
+                    {error && <p id="onboarding-key-error" role="alert" className="mt-2.5 text-[13px] leading-relaxed text-[#f0a0a0]">{error}</p>}
+                    {notice && <p role="status" className="mt-2.5 text-[13px] leading-relaxed text-[#d4a843]">{notice}</p>}
+                    {!error && !notice && saved[provider] === 'verified' && (
+                      <p role="status" className="mt-2.5 text-[13px] text-[#7ac090]">{currentProvider.name} key verified and saved.</p>
+                    )}
                   </div>
-                  <label htmlFor="onboarding-key" className="mt-5 block text-[13px] font-medium text-[#d6dfe9]">
-                    {currentProvider.name} API key
-                  </label>
-                  <div className="mt-2 flex gap-2">
-                    <input
-                      id="onboarding-key"
-                      type="password"
-                      value={providerKey}
-                      onChange={(e) => { setProviderKey(e.target.value); setError(null); }}
-                      onKeyDown={(e) => { if (e.key === 'Enter') void saveKey(); }}
-                      placeholder={currentProvider.placeholder}
-                      autoComplete="off"
-                      spellCheck={false}
-                      aria-invalid={error ? true : undefined}
-                      aria-describedby={error ? 'onboarding-key-error' : undefined}
-                      className="min-w-0 flex-1 rounded-md border border-[rgba(214,228,243,0.12)] bg-[#070b10] px-3.5 py-2.5 font-mono text-[13px] text-[#eef3f8] placeholder-[#3e4a59] focus:border-[#f7a41d]/70 focus:outline-none"
-                    />
-                    <button type="button" onClick={() => void saveKey()} disabled={checking || !providerKey.trim()} className={PRIMARY_BTN}>
-                      {checking ? 'Checking…' : 'Save key'}
-                    </button>
-                  </div>
-                  {error && <p id="onboarding-key-error" role="alert" className="mt-2 text-[13px] leading-relaxed text-[#e07070]">{error}</p>}
-                  {notice && <p role="status" className="mt-2 text-[13px] leading-relaxed text-[#e6d25a]">{notice}</p>}
-                  {!error && !notice && saved[provider] === 'verified' && (
-                    <p role="status" className="mt-2 text-[13px] text-[#5fd3b3]">{currentProvider.name} key verified and saved.</p>
-                  )}
-                </div>
-              )}
+                )}
 
-              {path === 'local' && (
-                <p className="mt-6 text-[13px] leading-relaxed text-[#8d9cac]">
-                  {machineLine ?? 'You will pick a model next.'} We will suggest files that fit.
-                </p>
-              )}
+                {path === 'local' && (
+                  <p className="panel-quiet mt-5 px-5 py-4 text-[13.5px] leading-relaxed text-[#a09d96]">
+                    {machineLine ?? 'You will pick a model next.'} We will suggest files that fit.
+                  </p>
+                )}
 
-              <div className="mt-10 flex items-center gap-3">
-                <button type="button" onClick={() => setStep(2)} disabled={!canContinue} className={PRIMARY_BTN}>
-                  Continue
-                </button>
-                <button type="button" onClick={() => setStep(0)} className={QUIET_BTN}>
-                  Back
-                </button>
-                {!canContinue && <span className="text-[13px] text-[#627181]">Choose an option, or skip setup.</span>}
-              </div>
-            </div>
-          )}
-
-          {step === 2 && (
-            <div>
-              <h1 id="onboarding-heading" ref={headingRef} tabIndex={-1} className={`${H1_BASE} text-[32px] leading-[1.1]`}>
-                {savedCount > 0 ? 'You’re ready.' : 'One more step: add a model.'}
-              </h1>
-              <dl className="mt-6 text-[13px]">
-                <SummaryRow label="Provider keys" value={savedCount > 0 ? PROVIDERS.filter((p) => saved[p.id]).map((p) => p.name).join(', ') : 'None connected'} />
-                <SummaryRow label="Local models" value={savedCount > 0 && path !== 'local' ? 'Add one any time from Models' : 'Not downloaded yet'} />
-                <SummaryRow label="Key storage" value="Encrypted on this computer" last />
-              </dl>
-              <p className="mt-6 text-[14px] leading-relaxed text-[#8d9cac]">
-                {savedCount > 0
-                  ? 'Open a project folder to hand the agent a task, or start a chat.'
-                  : 'The agent and chat need a model on this computer. We will suggest ones that fit.'}
-              </p>
-              <div className="mt-10 flex items-center gap-3">
-                {savedCount > 0 ? (
-                  <button type="button" onClick={() => finish()} className={PRIMARY_BTN}>
-                    Open Studio
+                <div className="mt-8 flex flex-wrap items-center gap-3">
+                  <button type="button" onClick={() => setStep(2)} disabled={!canContinue} className={PRIMARY_BTN}>
+                    Continue
                   </button>
-                ) : (
-                  <>
-                    <button type="button" onClick={() => finish({ openWizard: true })} className={PRIMARY_BTN}>
-                      Add a model
-                    </button>
-                    <button type="button" onClick={() => finish()} className={QUIET_BTN}>
+                  <button type="button" onClick={() => setStep(0)} className={QUIET_BTN}>
+                    Back
+                  </button>
+                  {!canContinue && <span className="text-[13px] text-[#a09d96]">Choose an option, or skip setup.</span>}
+                </div>
+              </div>
+            )}
+
+            {step === 2 && (
+              <div>
+                <h1 id="onboarding-heading" ref={headingRef} tabIndex={-1} className={`${H1_BASE} text-[34px] leading-[1.1]`}>
+                  {savedCount > 0 ? 'You’re ready.' : 'One more step: add a model.'}
+                </h1>
+                <dl className="mt-6 space-y-2.5 text-[13.5px]">
+                  <SummaryRow done={savedCount > 0} label="Provider keys" value={savedCount > 0 ? PROVIDERS.filter((p) => saved[p.id]).map((p) => p.name).join(', ') : 'None connected'} />
+                  <SummaryRow done={false} label="Local models" value={savedCount > 0 && path !== 'local' ? 'Add one any time from Models' : 'Not downloaded yet'} />
+                  <SummaryRow done label="Key storage" value="Encrypted on this computer" />
+                </dl>
+                <p className="mt-6 text-[14.5px] leading-relaxed text-[#a09d96]">
+                  {savedCount > 0
+                    ? 'Open a project folder to hand the agent a task, or start a chat.'
+                    : 'The agent and chat need a model on this computer. We will suggest ones that fit.'}
+                </p>
+                <div className="mt-8 flex flex-wrap items-center gap-3">
+                  {savedCount > 0 ? (
+                    <button type="button" onClick={() => finish()} className={`${PRIMARY_BTN} h-12 px-7 text-[14.5px]`}>
                       Open Studio
                     </button>
-                  </>
-                )}
-                <button type="button" onClick={() => setStep(1)} className={QUIET_BTN}>
-                  Back
-                </button>
+                  ) : (
+                    <>
+                      <button type="button" onClick={() => finish({ openWizard: true })} className={`${PRIMARY_BTN} h-12 px-7 text-[14.5px]`}>
+                        Add a model
+                      </button>
+                      <button type="button" onClick={() => finish()} className={QUIET_BTN}>
+                        Open Studio
+                      </button>
+                    </>
+                  )}
+                  <button type="button" onClick={() => setStep(1)} className={QUIET_BTN}>
+                    Back
+                  </button>
+                </div>
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       </main>
     </div>
@@ -370,42 +381,60 @@ export function Onboarding({ onFinished, hasProviderKey }: OnboardingProps) {
 
 function StepMarker({ step }: { step: Step }) {
   return (
-    <div className="mb-8 flex items-center gap-3">
+    <div className="mb-7 flex items-center gap-3">
       <div className="flex gap-1.5" aria-hidden="true">
         {[0, 1, 2].map((i) => (
-          <span key={i} className={`h-1 w-8 rounded-full ${i <= step ? 'bg-[#f7a41d]' : 'bg-[#243040]'}`} />
+          <span key={i} className={`h-1.5 w-9 rounded-full transition-colors ${i <= step ? 'bg-[linear-gradient(90deg,#c15f3c,#d47a5a)] shadow-[0_0_10px_rgba(193,95,60,0.4)]' : 'bg-[rgba(250,249,245,0.09)]'}`} />
         ))}
       </div>
-      <span className="text-[12px] text-[#627181]">Step {step + 1} of 3</span>
+      <span className="text-[13px] text-[#a09d96]">Step {step + 1} of 3</span>
     </div>
   );
 }
 
-function ChoiceRow({ checked, onSelect, title, detail, last }: { checked: boolean; onSelect: () => void; title: string; detail: string; last?: boolean }): ReactNode {
+function ChoiceRow({ checked, onSelect, title, detail, icon }: { checked: boolean; onSelect: () => void; title: string; detail: string; icon: ReactNode }): ReactNode {
   return (
     <button
       type="button"
       role="radio"
       aria-checked={checked}
       onClick={onSelect}
-      className={`flex w-full items-start gap-3.5 px-1 py-4 text-left transition-colors hover:bg-[rgba(214,228,243,0.03)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d] ${last ? '' : 'border-b border-[rgba(214,228,243,0.07)]'}`}
+      className={`flex w-full items-start gap-4 rounded-2xl border p-4 text-left transition-[background-color,border-color,box-shadow] duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] ${
+        checked
+          ? 'border-[rgba(193,95,60,0.5)] bg-[rgba(193,95,60,0.1)] shadow-[0_0_0_3px_rgba(193,95,60,0.1)]'
+          : 'border-[rgba(250,249,245,0.08)] bg-[rgba(250,249,245,0.03)] hover:border-[rgba(250,249,245,0.15)] hover:bg-[rgba(250,249,245,0.055)]'
+      }`}
     >
-      <span className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${checked ? 'border-[#f7a41d]' : 'border-[rgba(214,228,243,0.25)]'}`} aria-hidden="true">
-        {checked && <span className="h-2 w-2 rounded-full bg-[#f7a41d]" />}
+      <span className={`icon-tile ${checked ? 'icon-tile-coral' : ''}`}>
+        <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          {icon}
+        </svg>
       </span>
-      <span>
-        <span className="block text-[14px] font-medium text-[#eef3f8]">{title}</span>
-        <span className="mt-0.5 block text-[13px] leading-relaxed text-[#8d9cac]">{detail}</span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-[15px] font-medium text-[#faf9f5]">{title}</span>
+        <span className="mt-1 block text-[13.5px] leading-relaxed text-[#a09d96]">{detail}</span>
+      </span>
+      <span className={`mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-colors ${checked ? 'border-[#C15F3C] bg-[#C15F3C]' : 'border-[rgba(250,249,245,0.25)]'}`} aria-hidden="true">
+        {checked && (
+          <svg className="h-3 w-3 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={3.2} strokeLinecap="round" strokeLinejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
+        )}
       </span>
     </button>
   );
 }
 
-function SummaryRow({ label, value, last }: { label: string; value: string; last?: boolean }) {
+function SummaryRow({ label, value, done }: { label: string; value: string; done: boolean }) {
   return (
-    <div className={`flex items-baseline justify-between gap-6 border-t border-[rgba(214,228,243,0.07)] py-2.5 ${last ? 'border-b' : ''}`}>
-      <dt className="text-[#8d9cac]">{label}</dt>
-      <dd className="text-right text-[#d6dfe9]">{value}</dd>
+    <div className="panel-quiet flex items-center gap-3.5 px-4 py-3">
+      <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${done ? 'bg-[rgba(122,192,144,0.14)] text-[#7ac090]' : 'bg-[rgba(250,249,245,0.06)] text-[#a09d96]'}`} aria-hidden="true">
+        {done ? (
+          <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round" strokeLinejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
+        ) : (
+          <span className="h-1.5 w-1.5 rounded-full bg-current" />
+        )}
+      </span>
+      <dt className="text-[#a09d96]">{label}</dt>
+      <dd className="ml-auto text-right text-[#faf9f5]">{value}</dd>
     </div>
   );
 }

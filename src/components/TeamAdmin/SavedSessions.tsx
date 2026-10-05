@@ -76,7 +76,7 @@ export function SavedSessions({ workspaceRoot }: { workspaceRoot: string }) {
       )}
       {workspaceRoot && loading && sessions.length === 0 && <LoadingRows rows={3} label="Loading checkpoints" />}
       {workspaceRoot && !loading && sessions.length === 0 && !error && (
-        <p className="border-y border-[rgba(214,228,243,0.07)] py-6 text-[13px] text-[#8d9cac]">
+        <p className="border-y border-[rgba(250,249,245,0.07)] py-6 text-[13px] text-[#a09d96]">
           No saved checkpoints for this workspace. Save one from the agent tab and it will show up here.
         </p>
       )}

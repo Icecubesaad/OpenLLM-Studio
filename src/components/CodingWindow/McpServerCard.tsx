@@ -18,13 +18,13 @@ const CATEGORY_LABEL: Record<string, string> = {
 
 // Category dots stay on the slate-and-amber palette rather than a rainbow.
 const CATEGORY_DOT: Record<string, string> = {
-  'developer-tools': 'bg-[#f7a41d]',
-  data: 'bg-[#ffc15e]',
-  productivity: 'bg-[#8d9cac]',
-  search: 'bg-[#8d9cac]',
-  browser: 'bg-[#d6dfe9]',
-  ai: 'bg-[#e0920f]',
-  other: 'bg-[#627181]',
+  'developer-tools': 'bg-[#C15F3C]',
+  data: 'bg-[#D47A5A]',
+  productivity: 'bg-[#a09d96]',
+  search: 'bg-[#a09d96]',
+  browser: 'bg-[#e8e4dc]',
+  ai: 'bg-[#A84E2F]',
+  other: 'bg-[#6c6a64]',
 };
 
 function entryInitial(name: string): string {
@@ -33,27 +33,27 @@ function entryInitial(name: string): string {
 
 export function McpServerCard({ entry, installed, onInstall }: McpServerCardProps) {
   const requiredEnvCount = (entry.envSchema ?? []).filter((v) => v.required).length;
-  const dotClass = CATEGORY_DOT[entry.category] ?? 'bg-[#627181]';
+  const dotClass = CATEGORY_DOT[entry.category] ?? 'bg-[#6c6a64]';
 
   return (
-    <div className="flex flex-col gap-2 p-3.5 bg-[rgba(214,228,243,0.02)] hover:bg-[rgba(214,228,243,0.045)] border border-[rgba(214,228,243,0.07)] hover:border-[rgba(214,228,243,0.14)] rounded-lg transition-colors">
+    <div className="flex flex-col gap-2 p-3.5 bg-[rgba(250,249,245,0.02)] hover:bg-[rgba(250,249,245,0.045)] border border-[rgba(250,249,245,0.07)] hover:border-[rgba(250,249,245,0.14)] rounded-lg transition-colors">
       <div className="flex items-start gap-2.5">
         <div
-          className={`w-9 h-9 flex-shrink-0 rounded-md bg-[#1c2733] text-[#eef3f8] flex items-center justify-center text-[15px] font-semibold`}
+          className={`w-9 h-9 flex-shrink-0 rounded-md bg-[#252320] text-[#faf9f5] flex items-center justify-center text-[15px] font-semibold`}
           aria-hidden="true"
         >
           {entryInitial(entry.name)}
         </div>
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-1.5 flex-wrap">
-            <span className="text-[13px] font-medium text-[#eef3f8] truncate">{entry.name}</span>
+            <span className="text-[13px] font-medium text-[#faf9f5] truncate">{entry.name}</span>
             {entry.official && (
-              <span className="px-1.5 py-0 text-[11px] rounded bg-[#1c2733] text-[#f7a41d] border border-[rgba(247,164,29,0.3)]">
+              <span className="px-1.5 py-0 text-[11px] rounded bg-[#252320] text-[#C15F3C] border border-[rgba(193,95,60,0.3)]">
                 Official
               </span>
             )}
             {!entry.official && (
-              <span className="px-1.5 py-0 text-[11px] rounded bg-[#1c2733] text-[#8d9cac] border border-[rgba(214,228,243,0.08)]">
+              <span className="px-1.5 py-0 text-[11px] rounded bg-[#252320] text-[#a09d96] border border-[rgba(250,249,245,0.08)]">
                 Community
               </span>
             )}
@@ -67,7 +67,7 @@ export function McpServerCard({ entry, installed, onInstall }: McpServerCardProp
         </div>
       </div>
 
-      <p className="text-[11px] text-[#8d9cac] leading-relaxed line-clamp-3">
+      <p className="text-[11px] text-[#a09d96] leading-relaxed line-clamp-3">
         {entry.description}
       </p>
 
@@ -78,14 +78,14 @@ export function McpServerCard({ entry, installed, onInstall }: McpServerCardProp
             : `${requiredEnvCount} env var${requiredEnvCount === 1 ? '' : 's'} required`}
         </div>
         {installed ? (
-          <span className="px-2.5 py-1 text-[10px] rounded bg-[rgba(95,211,179,0.10)] text-[#a8e0cf] font-medium">
+          <span className="px-2.5 py-1 text-[10px] rounded bg-[rgba(95,211,179,0.10)] text-[#b4ffcd] font-medium">
             Installed
           </span>
         ) : (
           <button
             type="button"
             onClick={() => onInstall(entry)}
-            className="click-scale px-3 py-1 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded text-[10px] font-medium transition-colors"
+            className="click-scale px-3 py-1 bg-[#C15F3C] hover:bg-[#A84E2F] text-[#ffffff] rounded text-[10px] font-medium transition-colors"
           >
             Install
           </button>

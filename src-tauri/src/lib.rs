@@ -11,6 +11,7 @@ pub mod command_gating_tests;
 #[cfg(test)]
 pub mod b2b_tests;
 pub mod commands;
+pub mod compliance_reports;
 pub mod d1_client;
 pub mod db;
 pub mod document_parser;
@@ -42,6 +43,7 @@ pub mod skills_commands;
 pub mod sso;
 pub mod team_client;
 pub mod team_host;
+pub mod team_seats;
 pub mod telemetry;
 pub mod terminal;
 pub mod tuner;
@@ -1233,6 +1235,7 @@ pub fn run() {
             document_parser::parse_document,
             // B2B license commands
             commands::activate_license,
+            commands::deactivate_license,
             commands::get_license_info,
             commands::get_feature_flags,
             commands::get_whop_checkout_url,

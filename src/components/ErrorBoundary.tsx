@@ -61,19 +61,19 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
         ? `Something went wrong in ${this.props.label}`
         : 'Something went wrong';
       const wrapperClass = this.props.compact
-        ? 'flex h-full min-h-[200px] flex-col items-center justify-center bg-[#0b1118] p-6'
-        : 'flex h-full min-h-screen flex-col items-center justify-center bg-[#0b1118] p-8';
+        ? 'flex h-full min-h-[200px] flex-col items-center justify-center bg-[#141413] p-6'
+        : 'flex h-full min-h-screen flex-col items-center justify-center bg-[#141413] p-8';
 
       return (
         <div className={wrapperClass} role="alert">
           <div className="w-full max-w-md space-y-4">
             <BrandMark size={28} />
-            <h2 className="font-display text-[20px] text-[#eef3f8]">{title}</h2>
-            <p className="text-[13px] leading-relaxed text-[#8d9cac]">
+            <h2 className="font-display text-[20px] text-[#faf9f5]">{title}</h2>
+            <p className="text-[13px] leading-relaxed text-[#a09d96]">
               Your data is safe. Try again, and send a report if it keeps happening.
             </p>
             {this.state.error && (
-              <pre className="max-h-[120px] overflow-auto whitespace-pre-wrap break-words rounded-[10px] border border-[rgba(214,228,243,0.07)] bg-[#070b10] p-3 font-mono text-[11px] text-[#8d9cac]">
+              <pre className="max-h-[120px] overflow-auto whitespace-pre-wrap break-words rounded-[10px] border border-[rgba(250,249,245,0.07)] bg-[#0e0e0d] p-3 font-mono text-[11px] text-[#a09d96]">
                 {this.state.error.message}
               </pre>
             )}
@@ -81,7 +81,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
               <button
                 type="button"
                 onClick={this.handleReload}
-                className="rounded-[10px] bg-[#f7a41d] px-4 py-2 text-[13px] font-medium text-[#1b1203] transition-colors hover:bg-[#e0920f] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ffc15e]"
+                className="rounded-[10px] bg-[#C15F3C] px-4 py-2 text-[13px] font-medium text-[#ffffff] transition-colors hover:bg-[#A84E2F] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D47A5A]"
               >
                 Try again
               </button>
@@ -89,7 +89,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
                 type="button"
                 onClick={() => void this.handleSendReport()}
                 disabled={this.state.reportStatus === 'sending'}
-                className="rounded-[10px] border border-[rgba(214,228,243,0.12)] px-4 py-2 text-[13px] text-[#d6dfe9] transition-colors hover:bg-[rgba(214,228,243,0.06)] disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
+                className="rounded-[10px] border border-[rgba(250,249,245,0.12)] px-4 py-2 text-[13px] text-[#e8e4dc] transition-colors hover:bg-[rgba(250,249,245,0.06)] disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
               >
                 {this.state.reportStatus === 'sending'
                   ? 'Sending…'
@@ -103,7 +103,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
                 <button
                   type="button"
                   onClick={this.handleHardReload}
-                  className="rounded-[10px] border border-[rgba(214,228,243,0.12)] px-4 py-2 text-[13px] text-[#d6dfe9] transition-colors hover:bg-[rgba(214,228,243,0.06)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
+                  className="rounded-[10px] border border-[rgba(250,249,245,0.12)] px-4 py-2 text-[13px] text-[#e8e4dc] transition-colors hover:bg-[rgba(250,249,245,0.06)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
                 >
                   Reload app
                 </button>

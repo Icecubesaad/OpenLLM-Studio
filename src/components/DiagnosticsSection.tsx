@@ -97,9 +97,9 @@ export function DiagnosticsSection() {
           : 'Off. File operations are still limited to the open project.';
 
   return (
-    <Section id="diagnostics" title="Updates and diagnostics" description={`Studio ${APP_VERSION}`}>
+    <Section id="diagnostics" icon="refresh" title="Updates and diagnostics" description={`Studio ${APP_VERSION}`}>
       {error && (
-        <div className="mb-3">
+        <div className="mb-4">
           <Notice tone="danger">{error}</Notice>
         </div>
       )}
@@ -110,7 +110,7 @@ export function DiagnosticsSection() {
           </Button>
         </SettingsRow>
         {checkResult?.status === 'update-available' && checkResult.update.body && (
-          <p className="whitespace-pre-wrap border-t border-[rgba(214,228,243,0.07)] py-3 text-[12px] leading-relaxed text-[#8d9cac]">
+          <p className="whitespace-pre-wrap border-t border-[rgba(250,249,245,0.06)] py-3 text-[13px] leading-relaxed text-[#a09d96]">
             {checkResult.update.body.slice(0, 500)}
           </p>
         )}
@@ -126,7 +126,7 @@ export function DiagnosticsSection() {
           </Button>
         </SettingsRow>
         {log !== null && (
-          <pre className="mb-3 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md bg-[#070b10] p-3 font-mono text-[11px] text-[#8d9cac]">
+          <pre className="mb-3 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-xl bg-[#0e0e0d] p-3.5 font-mono text-[12px] text-[#a09d96]">
             {log.trim() ? log : 'The crash log is empty. Nothing has gone wrong recently.'}
           </pre>
         )}

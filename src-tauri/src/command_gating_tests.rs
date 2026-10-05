@@ -34,7 +34,7 @@ mod tests {
     fn free_manager() -> (LicenseManager, NamedTempFile) {
         let tmp = NamedTempFile::new().unwrap();
         init_license_db(tmp.path());
-        let manager = LicenseManager::new(tmp.path().to_path_buf());
+        let manager = crate::license_manager::test_support::manager(tmp.path().to_path_buf());
         manager.load_from_db().unwrap();
         (manager, tmp)
     }
@@ -160,8 +160,8 @@ mod tests {
         for key in ["PRO-test-00000000", "TEAM-test-00000000"] {
             let tmp = NamedTempFile::new().unwrap();
             init_license_db(tmp.path());
-            let manager = LicenseManager::new(tmp.path().to_path_buf());
-            manager.activate(key).await.unwrap();
+            let manager = crate::license_manager::test_support::manager(tmp.path().to_path_buf());
+            manager.activate(&crate::license_manager::test_support::token(key)).await.unwrap();
             assert!(
                 manager.require_feature(Feature::Sso).is_err(),
                 "{key} should be rejected for Feature::Sso"
@@ -184,8 +184,8 @@ mod tests {
         for key in ["PRO-test-00000000", "TEAM-test-00000000"] {
             let tmp = NamedTempFile::new().unwrap();
             init_license_db(tmp.path());
-            let manager = LicenseManager::new(tmp.path().to_path_buf());
-            manager.activate(key).await.unwrap();
+            let manager = crate::license_manager::test_support::manager(tmp.path().to_path_buf());
+            manager.activate(&crate::license_manager::test_support::token(key)).await.unwrap();
             assert!(
                 manager.require_feature(Feature::AirGap).is_err(),
                 "{key} should be rejected for Feature::AirGap"
@@ -197,8 +197,8 @@ mod tests {
     async fn it_admin_air_gap_allows_enterprise() {
         let tmp = NamedTempFile::new().unwrap();
         init_license_db(tmp.path());
-        let manager = LicenseManager::new(tmp.path().to_path_buf());
-        manager.activate("ENT-test-00000000").await.unwrap();
+        let manager = crate::license_manager::test_support::manager(tmp.path().to_path_buf());
+        manager.activate(&crate::license_manager::test_support::token("ENT-test-00000000")).await.unwrap();
         assert!(
             manager.require_feature(Feature::AirGap).is_ok(),
             "Enterprise should allow Feature::AirGap"
@@ -210,8 +210,8 @@ mod tests {
         for key in ["PRO-test-00000000", "TEAM-test-00000000"] {
             let tmp = NamedTempFile::new().unwrap();
             init_license_db(tmp.path());
-            let manager = LicenseManager::new(tmp.path().to_path_buf());
-            manager.activate(key).await.unwrap();
+            let manager = crate::license_manager::test_support::manager(tmp.path().to_path_buf());
+            manager.activate(&crate::license_manager::test_support::token(key)).await.unwrap();
             assert!(
                 manager.require_feature(Feature::AutoUpdateControl).is_err(),
                 "{key} should be rejected for Feature::AutoUpdateControl"
@@ -223,8 +223,8 @@ mod tests {
     async fn it_admin_auto_update_allows_enterprise() {
         let tmp = NamedTempFile::new().unwrap();
         init_license_db(tmp.path());
-        let manager = LicenseManager::new(tmp.path().to_path_buf());
-        manager.activate("ENT-test-00000000").await.unwrap();
+        let manager = crate::license_manager::test_support::manager(tmp.path().to_path_buf());
+        manager.activate(&crate::license_manager::test_support::token("ENT-test-00000000")).await.unwrap();
         assert!(
             manager.require_feature(Feature::AutoUpdateControl).is_ok(),
             "Enterprise should allow Feature::AutoUpdateControl"
@@ -235,8 +235,8 @@ mod tests {
     async fn it_admin_usage_report_rejects_pro() {
         let tmp = NamedTempFile::new().unwrap();
         init_license_db(tmp.path());
-        let manager = LicenseManager::new(tmp.path().to_path_buf());
-        manager.activate("PRO-test-00000000").await.unwrap();
+        let manager = crate::license_manager::test_support::manager(tmp.path().to_path_buf());
+        manager.activate(&crate::license_manager::test_support::token("PRO-test-00000000")).await.unwrap();
         assert!(
             manager.require_feature(Feature::UsageReportingApi).is_err(),
             "Pro should be rejected for Feature::UsageReportingApi"
@@ -248,8 +248,8 @@ mod tests {
         for key in ["TEAM-test-00000000", "ENT-test-00000000"] {
             let tmp = NamedTempFile::new().unwrap();
             init_license_db(tmp.path());
-            let manager = LicenseManager::new(tmp.path().to_path_buf());
-            manager.activate(key).await.unwrap();
+            let manager = crate::license_manager::test_support::manager(tmp.path().to_path_buf());
+            manager.activate(&crate::license_manager::test_support::token(key)).await.unwrap();
             assert!(
                 manager.require_feature(Feature::UsageReportingApi).is_ok(),
                 "{key} should allow Feature::UsageReportingApi"
@@ -261,8 +261,8 @@ mod tests {
     async fn sso_feature_allows_enterprise() {
         let tmp = NamedTempFile::new().unwrap();
         init_license_db(tmp.path());
-        let manager = LicenseManager::new(tmp.path().to_path_buf());
-        manager.activate("ENT-test-00000000").await.unwrap();
+        let manager = crate::license_manager::test_support::manager(tmp.path().to_path_buf());
+        manager.activate(&crate::license_manager::test_support::token("ENT-test-00000000")).await.unwrap();
         assert!(
             manager.require_feature(Feature::Sso).is_ok(),
             "Enterprise should allow Feature::Sso"

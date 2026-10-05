@@ -45,9 +45,9 @@ export function ModelManagementSection() {
   };
 
   return (
-    <Section id="installed-models" title="Installed models" description="Delete models you no longer use to free disk space.">
+    <Section id="installed-models" icon="cube" title="Installed models" description="Delete models you no longer use to free disk space.">
       {(error || deleteError) && (
-        <div className="mb-3">
+        <div className="mb-4">
           <Notice tone="danger">{deleteError || error}</Notice>
         </div>
       )}
@@ -56,6 +56,7 @@ export function ModelManagementSection() {
         <LoadingRows rows={3} label="Loading installed models" />
       ) : installedModels.length === 0 ? (
         <EmptyState
+          icon="cube"
           title="No models yet"
           description="Download your first model and it will appear here."
           action={
@@ -82,7 +83,7 @@ export function ModelManagementSection() {
               }
             >
               {model.source === 'external' ? (
-                <span className="text-[12px] text-[#627181]">Remove its folder under Other model folders</span>
+                <span className="text-[12.5px] text-[#8a877f]">Remove its folder under Other model folders</span>
               ) : (
                 <Button variant="danger" size="sm" onClick={() => setPendingDelete(model.name)} aria-label={`Delete ${model.name}`}>
                   Delete

@@ -3,7 +3,7 @@ import { getWhopCheckoutUrl } from '../lib/tauri';
 import { openExternalUrl } from '../lib/coding/tauri';
 import { useAppStore } from '../store/appStore';
 import { PLAN_INCLUDES, PLAN_LABEL, checkoutTierFor, parseTier, type PlanTier } from '../lib/licenseState';
-import { Button, CheckIcon, Notice, errorMessage } from './settings/SettingsKit';
+import { Button, CheckIcon, IconTile, Notice, errorMessage } from './settings/SettingsKit';
 import { SUPPORT_EMAIL } from './LicenseActivation';
 import { openSettingsTab } from './UpgradeModal';
 
@@ -36,17 +36,20 @@ export function WhopPaywall({ tier, feature, children }: WhopPaywallProps) {
   };
 
   return (
-    <div className="w-full max-w-[480px] text-left">
-      <h2 className="font-display text-[28px] leading-[1.1] tracking-display text-[#eef3f8]">
+    <div className="panel-warm w-full max-w-[520px] p-6 text-left sm:p-7">
+      <IconTile name="lock" size="lg" />
+      <h2 className="mt-5 font-display text-[30px] leading-[1.1] tracking-display text-[#faf9f5]">
         {feature} is part of the {PLAN_LABEL[plan]} plan
       </h2>
-      <p className="mt-3 text-[13px] leading-relaxed text-[#8d9cac]">
+      <p className="mt-3 text-[14px] leading-relaxed text-[#a09d96]">
         You’re on the {PLAN_LABEL[parseTier(licenseTier)]} plan. {PLAN_LABEL[plan]} adds:
       </p>
-      <ul className="mt-3 space-y-1.5">
+      <ul className="mt-4 space-y-2">
         {PLAN_INCLUDES[plan].map((line) => (
-          <li key={line} className="flex items-start gap-2 text-[13px] text-[#d6dfe9]">
-            <CheckIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#5fd3b3]" />
+          <li key={line} className="flex items-start gap-2.5 text-[13.5px] text-[#e8e4dc]">
+            <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[rgba(122,192,144,0.15)]">
+              <CheckIcon className="h-3 w-3 text-[#7ac090]" />
+            </span>
             {line}
           </li>
         ))}

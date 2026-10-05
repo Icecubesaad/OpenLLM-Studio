@@ -106,6 +106,7 @@ function TeamConnectionSection() {
   return (
     <Section
       id="team-connection"
+      icon="server"
       title="Team host"
       description="Connect to a shared host to use your team’s GPU and shared models. Chats and agent runs then go through that machine."
       action={connected ? <StatusPill tone="ok">Connected</StatusPill> : <StatusPill>Not connected</StatusPill>}
@@ -113,7 +114,10 @@ function TeamConnectionSection() {
       {connected ? (
         <SettingsGroup>
           <SettingsRow title="Connected to" description="Disconnect to go back to models on this computer.">
-            <span className="max-w-[320px] truncate font-mono text-[12px] text-[#d6dfe9]" title={teamConnection?.host}>
+            <span
+              className="max-w-[320px] truncate rounded-lg bg-[rgba(250,249,245,0.05)] px-2.5 py-1.5 font-mono text-[12px] text-[#e8e4dc]"
+              title={teamConnection?.host}
+            >
               {teamConnection?.host}
             </span>
             <Button onClick={() => void handleDisconnect()} loading={busy === 'disconnect'}>
@@ -125,18 +129,37 @@ function TeamConnectionSection() {
         <div>
           <div className="grid gap-4 md:grid-cols-2">
             <Field label="Host address" htmlFor="team-host" error={hostError} hint="From your admin, for example http://192.168.1.20:9876.">
-              <TextInput id="team-host" value={host} onChange={(e) => setHost(e.target.value)} placeholder="http://192.168.1.20:9876" spellCheck={false} aria-invalid={hostError ? true : undefined} />
+              <TextInput
+                id="team-host"
+                value={host}
+                onChange={(e) => setHost(e.target.value)}
+                placeholder="http://192.168.1.20:9876"
+                spellCheck={false}
+                aria-invalid={hostError ? true : undefined}
+              />
             </Field>
             <Field label="Access token" htmlFor="team-token" hint="Shown to the admin when they start the host.">
-              <SecretInput id="team-token" value={token} onChange={(e) => setToken(e.target.value)} placeholder="Paste your team token" revealLabel="Show token" className="w-full" />
+              <SecretInput
+                id="team-token"
+                value={token}
+                onChange={(e) => setToken(e.target.value)}
+                placeholder="Paste your team token"
+                revealLabel="Show token"
+                className="w-full"
+              />
             </Field>
           </div>
           <div className="mt-4 flex flex-wrap items-center gap-3">
-            <Button variant="primary" onClick={() => void handleConnect()} disabled={!host.trim() || !token.trim() || Boolean(hostError)} loading={busy === 'connect'}>
+            <Button
+              variant="primary"
+              onClick={() => void handleConnect()}
+              disabled={!host.trim() || !token.trim() || Boolean(hostError)}
+              loading={busy === 'connect'}
+            >
               {busy === 'connect' ? 'Connecting…' : 'Connect'}
             </Button>
             {busy === 'connect' && showOrb && (
-              <span className="inline-flex items-center gap-2 text-[12px] text-[#8d9cac]" role="status">
+              <span className="inline-flex items-center gap-2 text-[13px] text-[#a09d96]" role="status">
                 <ThinkingOrb state="connecting" size={20} />
                 Reaching the host…
               </span>
@@ -145,7 +168,7 @@ function TeamConnectionSection() {
         </div>
       )}
       {error && (
-        <div className="mt-3">
+        <div className="mt-4">
           <Notice tone="danger" title={connected ? 'Disconnect failed' : 'Couldn’t connect to the host'}>
             {error}
           </Notice>
@@ -168,6 +191,7 @@ function TeamPolicySection({ enforcement, onChange }: { enforcement: Enforcement
   return (
     <Section
       id="team-policy"
+      icon="shield"
       title="Team policy"
       description="Rules your admin applies to every member’s app. Sync to pick up the latest."
       action={
@@ -190,12 +214,29 @@ function TeamPolicySection({ enforcement, onChange }: { enforcement: Enforcement
           )}
         </SettingsRow>
         <SettingsRow title="Shared model host" description="Where your team wants model requests to go.">
-          <span className="font-mono text-[12px] text-[#d6dfe9]">{enforcement?.modelHost || 'Not set'}</span>
+          {enforcement?.modelHost ? (
+            <span
+              className="max-w-[320px] truncate rounded-lg bg-[rgba(250,249,245,0.05)] px-2.5 py-1.5 font-mono text-[12px] text-[#e8e4dc]"
+              title={enforcement.modelHost}
+            >
+              {enforcement.modelHost}
+            </span>
+          ) : (
+            <StatusPill>Not set</StatusPill>
+          )}
         </SettingsRow>
         <SettingsRow title="Turned off by your admin" description="Features your admin disabled for everyone.">
-          <span className="max-w-[320px] text-right text-[12px] text-[#d6dfe9]">
-            {disabled.length ? disabled.map((f) => FEATURE_NAMES[f] ?? f).join(', ') : 'Nothing'}
-          </span>
+          {disabled.length ? (
+            <span className="flex max-w-[360px] flex-wrap justify-end gap-1.5">
+              {disabled.map((f) => (
+                <StatusPill key={f} tone="warn" dot={false}>
+                  {FEATURE_NAMES[f] ?? f}
+                </StatusPill>
+              ))}
+            </span>
+          ) : (
+            <StatusPill tone="ok">Nothing</StatusPill>
+          )}
         </SettingsRow>
       </SettingsGroup>
     </Section>
@@ -266,42 +307,45 @@ function DataComplianceSection() {
   };
 
   return (
-    <Section
-      id="data-compliance"
-      title="Data and compliance"
-      description="Take your data with you, or hand an auditor a record of who can access what. Everything is generated from this computer."
-    >
-      {message && (
-        <div className="mb-3">
-          <Notice tone={message.tone}>{message.text}</Notice>
-        </div>
-      )}
-      <SettingsGroup>
-        <SettingsRow title="Export your data" description="Conversations, agent sessions, settings and audit events for one user, as JSON." stack>
-          <div className="flex flex-wrap items-end gap-2">
-            <Field label="User ID" htmlFor="export-user" hint="The email or ID this person appears under in the audit log." className="min-w-[240px] flex-1">
-              <TextInput id="export-user" value={userId} onChange={(e) => setUserId(e.target.value)} placeholder="you@company.com" spellCheck={false} />
-            </Field>
-            <div className="pb-[26px]">
-              <Button onClick={() => void handleExportData()} disabled={!userId.trim()} loading={exporting === 'data'}>
-                Download export
-              </Button>
-            </div>
+    <>
+      <Section
+        id="data-compliance"
+        icon="clipboard"
+        title="Data and compliance"
+        description="Take your data with you, or hand an auditor a record of who can access what. Everything is generated from this computer."
+      >
+        {message && (
+          <div className="mb-4">
+            <Notice tone={message.tone}>{message.text}</Notice>
           </div>
-        </SettingsRow>
-      </SettingsGroup>
+        )}
+        <SettingsGroup>
+          <SettingsRow title="Export your data" description="Conversations, agent sessions, settings and audit events for one user, as JSON." stack>
+            <div className="flex flex-wrap items-start gap-2">
+              <Field label="User ID" htmlFor="export-user" hint="The email or ID this person appears under in the audit log." className="min-w-[240px] flex-1">
+                <TextInput id="export-user" value={userId} onChange={(e) => setUserId(e.target.value)} placeholder="you@company.com" spellCheck={false} />
+              </Field>
+              <div className="mt-[26px]">
+                <Button onClick={() => void handleExportData()} disabled={!userId.trim()} loading={exporting === 'data'}>
+                  Download export
+                </Button>
+              </div>
+            </div>
+          </SettingsRow>
+        </SettingsGroup>
 
-      <div className="mt-4">
-        <PlanGate feature="compliance_export">
-          <SettingsGroup>
-            <SettingsRow title="Access control report" description="Who has which role and what they can reach, as JSON for your auditors.">
-              <Button onClick={() => void handleAccessReport()} loading={exporting === 'access'}>
-                Download report
-              </Button>
-            </SettingsRow>
-          </SettingsGroup>
-        </PlanGate>
-      </div>
+        <div className="mt-4">
+          <PlanGate feature="compliance_export">
+            <SettingsGroup>
+              <SettingsRow title="Access control report" description="Who has which role and what they can reach, as JSON for your auditors.">
+                <Button onClick={() => void handleAccessReport()} loading={exporting === 'access'}>
+                  Download report
+                </Button>
+              </SettingsRow>
+            </SettingsGroup>
+          </PlanGate>
+        </div>
+      </Section>
 
       <div className="mt-6">
         <DangerZone
@@ -324,44 +368,38 @@ function DataComplianceSection() {
         onConfirm={() => void handleErase()}
         onCancel={() => !erasing && setConfirmErase(false)}
       />
-    </Section>
+    </>
   );
 }
 
 // ─── Tab ────────────────────────────────────────────────────────────────────
 
-export function TeamEnterpriseTab({
-  enforcement,
-  onEnforcementChange,
-}: {
-  enforcement: Enforcement | null;
-  onEnforcementChange: (e: Enforcement) => void;
-}) {
+export function TeamEnterpriseTab({ enforcement, onEnforcementChange }: { enforcement: Enforcement | null; onEnforcementChange: (e: Enforcement) => void }) {
   return (
     <div>
       <PageHeader
         title="Team & Enterprise"
         description="Your plan and license, connecting to a team host, and the admin controls for regulated or managed deployments."
       />
-      <Section id="plan" title="Plan and license" description="What you’re licensed for, and how to activate or renew.">
+      <section id="plan" aria-label="Plan and license">
         <LicenseActivation />
-      </Section>
-      <div className="mt-10">
+      </section>
+      <div className="mt-6">
         <TeamConnectionSection />
       </div>
-      <div className="mt-10">
+      <div className="mt-6">
         <TeamPolicySection enforcement={enforcement} onChange={onEnforcementChange} />
       </div>
-      <div className="mt-10">
+      <div className="mt-6">
         <AirGapSection />
       </div>
-      <div className="mt-10">
+      <div className="mt-6">
         <SsoSection />
       </div>
-      <div className="mt-10">
+      <div className="mt-6">
         <ItAdminSection />
       </div>
-      <div className="mt-10">
+      <div className="mt-6">
         <DataComplianceSection />
       </div>
     </div>

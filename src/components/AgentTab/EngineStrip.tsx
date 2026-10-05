@@ -70,59 +70,48 @@ export function EngineStrip({ modelId, isLocal, usedTokens, budget, running = fa
   const identity = useMemo(() => parseModelIdentity(modelId), [modelId]);
   const tps = useRecentSpeed(modelId, running);
   const pct = budget > 0 ? Math.min(100, Math.max(0, (usedTokens / budget) * 100)) : 0;
-  const tone = pct >= 85 ? 'text-[#e07070]' : pct >= 70 ? 'text-[#e6d25a]' : 'text-[#8d9cac]';
-  const bar = pct >= 85 ? 'bg-[#e07070]' : pct >= 70 ? 'bg-[#e6d25a]' : 'bg-[#f7a41d]';
+  const tone = pct >= 85 ? 'text-[#e07070]' : pct >= 70 ? 'text-[#d4a843]' : 'text-[#a09d96]';
+  const bar = pct >= 85 ? 'bg-[#e07070]' : pct >= 70 ? 'bg-[#d4a843]' : 'bg-[#C15F3C]';
   if (!identity.name) return null;
 
-  const divider = <span aria-hidden="true" className="h-3 w-px shrink-0 bg-[rgba(214,228,243,0.12)]" />;
+  const chip = 'inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[rgba(250,249,245,0.05)] px-2.5 py-1';
 
   return (
     <div
       data-testid="engine-strip"
-      className="flex min-w-0 items-center gap-x-2.5 overflow-hidden whitespace-nowrap font-mono text-[11px] tabular-nums text-[#627181]"
+      className="flex min-w-0 items-center gap-x-1.5 overflow-hidden whitespace-nowrap text-[12px] tabular-nums text-[#a09d96]"
     >
-      <span className="flex min-w-0 items-center gap-1.5">
+      <span className="inline-flex min-w-0 items-center gap-1.5 rounded-full bg-[rgba(250,249,245,0.05)] px-2.5 py-1">
         {isLocal && (
           <span
-            className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#5fd3b3]"
+            className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#7ac090] shadow-[0_0_6px_rgba(122,192,144,0.7)]"
             title="Runs on this machine"
             aria-label="Runs on this machine"
             role="img"
           />
         )}
-        <span className="truncate text-[#d6dfe9]" title={modelId}>
+        <span className="truncate font-mono text-[11.5px] text-[#e8e4dc]" title={modelId}>
           {identity.name}
         </span>
       </span>
-      {identity.quant && (
-        <>
-          {divider}
-          <span className="shrink-0">{identity.quant}</span>
-        </>
-      )}
+      {identity.quant && <span className={`${chip} font-mono text-[11.5px]`}>{identity.quant}</span>}
       {tps !== null && (
-        <>
-          {divider}
-          <span className="shrink-0" title="Average speed over recent turns">
-            {tps >= 100 ? Math.round(tps) : tps.toFixed(1)} tok/s
-          </span>
-        </>
+        <span className={chip} title="Average speed over recent turns">
+          {tps >= 100 ? Math.round(tps) : tps.toFixed(1)} tok/s
+        </span>
       )}
       {budget > 0 && (
-        <>
-          {divider}
-          <span
-            className={`flex shrink-0 items-center gap-1.5 ${tone}`}
-            title={`Context: about ${usedTokens.toLocaleString()} of ${budget.toLocaleString()} tokens (estimate)`}
-          >
-            <span aria-hidden="true" className="h-[3px] w-8 overflow-hidden rounded-full bg-[rgba(214,228,243,0.10)]">
-              <span className={`block h-full rounded-full ${bar}`} style={{ width: `${Math.max(2, pct)}%` }} />
-            </span>
-            <span>
-              {formatTokens(usedTokens)} / {formatTokens(budget)}
-            </span>
+        <span
+          className={`${chip} ${tone}`}
+          title={`Context: about ${usedTokens.toLocaleString()} of ${budget.toLocaleString()} tokens (estimate)`}
+        >
+          <span aria-hidden="true" className="h-1 w-9 overflow-hidden rounded-full bg-[rgba(250,249,245,0.12)]">
+            <span className={`block h-full rounded-full ${bar}`} style={{ width: `${Math.max(2, pct)}%` }} />
           </span>
-        </>
+          <span>
+            {formatTokens(usedTokens)} / {formatTokens(budget)}
+          </span>
+        </span>
       )}
     </div>
   );

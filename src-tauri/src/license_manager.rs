@@ -1,10 +1,17 @@
 use crate::db::open_native_connection;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::{DateTime, Datelike, Utc};
+use ed25519_dalek::{Signature, VerifyingKey};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::sync::RwLock;
+
+/// Public half of the licence-signing key (base64, 32 bytes), baked in at build
+/// time with `OPENLLM_LICENSE_PUBKEY`. Licence keys are Ed25519-signed tokens, so
+/// a build without this key cannot activate paid tiers (it stays on Free).
+const BUILT_IN_LICENSE_PUBKEY: Option<&str> = option_env!("OPENLLM_LICENSE_PUBKEY");
 
 // ---------------------------------------------------------------------------
 // Types
@@ -110,6 +117,22 @@ pub struct LicenseInfo {
     pub seat_limit: u32,
 }
 
+/// Payload signed inside a licence key: `PRO-<payload>.<signature>` where both
+/// parts are base64url and the signature covers the raw payload bytes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LicenseClaims {
+    pub v: u8,
+    pub tier: LicenseTier,
+    pub seats: u32,
+    #[serde(default)]
+    pub email: Option<String>,
+    pub iat: i64,
+    #[serde(default)]
+    pub exp: Option<i64>,
+    #[serde(default)]
+    pub id: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 struct CachedLicense {
     info: LicenseInfo,
@@ -123,6 +146,23 @@ struct CachedLicense {
 pub struct LicenseManager {
     db_path: PathBuf,
     license: RwLock<Option<CachedLicense>>,
+    verifying_key_override: Option<VerifyingKey>,
+}
+
+fn free_license(activated_at: i64) -> LicenseInfo {
+    LicenseInfo {
+        tier: LicenseTier::Free,
+        email: None,
+        activated_at,
+        expires_at: None,
+        offline_until: None,
+        seat_limit: 1,
+    }
+}
+
+fn invalid_key_format() -> String {
+    "That doesn't look like an OpenLLM Studio licence key. Paste the whole key, starting with PRO-, TEAM- or ENT-."
+        .to_string()
 }
 
 impl LicenseManager {
@@ -130,238 +170,162 @@ impl LicenseManager {
         Self {
             db_path,
             license: RwLock::new(None),
+            verifying_key_override: None,
         }
     }
 
-    /// Load license from the database into the in-memory cache.
-    /// Called at startup and after every activation.
+    #[cfg(test)]
+    pub fn with_verifying_key(mut self, key: VerifyingKey) -> Self {
+        self.verifying_key_override = Some(key);
+        self
+    }
+
+    /// The key licence tokens must be signed with. Debug builds may override it
+    /// with `OPENLLM_LICENSE_PUBKEY` so licences can be tried out locally;
+    /// release builds only trust the key compiled in.
+    fn verifying_key(&self) -> Result<VerifyingKey, String> {
+        if let Some(key) = self.verifying_key_override {
+            return Ok(key);
+        }
+        let runtime = if cfg!(debug_assertions) {
+            std::env::var("OPENLLM_LICENSE_PUBKEY").ok()
+        } else {
+            None
+        };
+        let raw = runtime
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| BUILT_IN_LICENSE_PUBKEY.map(str::to_string))
+            .ok_or_else(|| {
+                "This build can't verify licence keys. Install the official release, then activate your key again."
+                    .to_string()
+            })?;
+        let malformed = || "The licence verification key built into this app is malformed.".to_string();
+        let bytes = URL_SAFE_NO_PAD
+            .decode(raw.trim().trim_end_matches('='))
+            .or_else(|_| {
+                base64::engine::general_purpose::STANDARD.decode(raw.trim())
+            })
+            .map_err(|_| malformed())?;
+        let arr: [u8; 32] = bytes.try_into().map_err(|_| malformed())?;
+        VerifyingKey::from_bytes(&arr).map_err(|_| malformed())
+    }
+
+    /// Verify a licence key's signature and shape. Expiry is only enforced
+    /// when `enforce_expiry` is set so an expired licence can still be shown
+    /// to the user as "expired" rather than "invalid".
+    fn verify_token_inner(&self, token: &str, enforce_expiry: bool) -> Result<LicenseClaims, String> {
+        let token: String = token.split_whitespace().collect();
+        let (prefix, body) = token.split_once('-').ok_or_else(invalid_key_format)?;
+        let expected_tier = match prefix.to_ascii_lowercase().as_str() {
+            "pro" => LicenseTier::Pro,
+            "team" => LicenseTier::Team,
+            "ent" => LicenseTier::Enterprise,
+            _ => return Err(invalid_key_format()),
+        };
+        let (payload_b64, sig_b64) = body.split_once('.').ok_or_else(invalid_key_format)?;
+        let payload = URL_SAFE_NO_PAD.decode(payload_b64).map_err(|_| invalid_key_format())?;
+        let sig_bytes = URL_SAFE_NO_PAD.decode(sig_b64).map_err(|_| invalid_key_format())?;
+        let signature = Signature::from_slice(&sig_bytes).map_err(|_| invalid_key_format())?;
+
+        self.verifying_key()?
+            .verify_strict(&payload, &signature)
+            .map_err(|_| "This licence key isn't valid. Check that you copied the whole key.".to_string())?;
+
+        let claims: LicenseClaims = serde_json::from_slice(&payload).map_err(|_| invalid_key_format())?;
+        if claims.v != 1 || claims.tier == LicenseTier::Free || claims.seats == 0 {
+            return Err(invalid_key_format());
+        }
+        if claims.tier != expected_tier {
+            return Err("This licence key's plan doesn't match its prefix. Request a new key.".to_string());
+        }
+        if enforce_expiry {
+            if let Some(exp) = claims.exp {
+                if Utc::now().timestamp() > exp {
+                    let when = DateTime::<Utc>::from_timestamp(exp, 0)
+                        .map(|d| d.format("%Y-%m-%d").to_string())
+                        .unwrap_or_default();
+                    return Err(format!("This licence expired on {when}. Renew it to keep your plan."));
+                }
+            }
+        }
+        Ok(claims)
+    }
+
+    /// Verify a licence key (signature, plan, expiry).
+    pub fn verify_token(&self, token: &str) -> Result<LicenseClaims, String> {
+        self.verify_token_inner(token, true)
+    }
+
+    /// Load the licence from the database into the in-memory cache. The tier,
+    /// seats and expiry always come from the signed token stored with the row,
+    /// never from the plain columns, so editing the SQLite file can't unlock a
+    /// plan. Called at startup and after every activation.
     pub fn load_from_db(&self) -> Result<Option<LicenseInfo>, String> {
         let conn = open_native_connection(&self.db_path).map_err(|e| format!("DB error: {e}"))?;
-        // First try licenses_v2 (the new table), fall back to licenses (old table)
-        let result = conn
+        let row: Option<(i64, Option<String>)> = conn
             .query_row(
-                "SELECT key_hash, tier, email, license_type, activated_at, expires_at, offline_until, seat_limit, metadata
-                 FROM licenses_v2 ORDER BY id DESC LIMIT 1",
+                "SELECT activated_at, metadata FROM licenses_v2 ORDER BY id DESC LIMIT 1",
                 [],
-                |row| {
-                    let tier_str: String = row.get(1)?;
-                    let tier = match tier_str.as_str() {
-                        "pro" => LicenseTier::Pro,
-                        "team" => LicenseTier::Team,
-                        "enterprise" => LicenseTier::Enterprise,
-                        _ => LicenseTier::Free,
-                    };
-                    Ok(LicenseInfo {
-                        tier,
-                        email: row.get(2)?,
-                        activated_at: row.get(4)?,
-                        expires_at: row.get(5)?,
-                        offline_until: row.get(6)?,
-                        seat_limit: row.get::<_, Option<i32>>(7)?.unwrap_or(1) as u32,
-                    })
-                },
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .ok();
 
-        // If no v2 license, check old licenses table for backward compat
-        let info = result.or_else(|| {
-            conn.query_row(
-                "SELECT key_hash, license_type, expiration_date, created_at FROM licenses ORDER BY id DESC LIMIT 1",
-                [],
-                |row| {
-                    let license_type: String = row.get(1)?;
-                    let tier = if license_type == "lifetime" {
-                        LicenseTier::Pro
-                    } else {
-                        LicenseTier::Free
-                    };
-                    Ok(LicenseInfo {
-                        tier,
-                        email: None,
-                        activated_at: row.get(3)?,
-                        expires_at: row.get(2)?,
-                        offline_until: None,
-                        seat_limit: 1,
-                    })
-                },
-            ).ok()
-        });
-
-        let info = info.unwrap_or(LicenseInfo {
-            tier: LicenseTier::Free,
-            email: None,
-            activated_at: Utc::now().timestamp(),
-            expires_at: None,
-            offline_until: None,
-            seat_limit: 1,
-        });
-
-        // Check offline grace period expiry
-        let info = if let Some(offline_until) = info.offline_until {
-            if Utc::now().timestamp() > offline_until {
-                // Grace period expired, revert to Free
-                LicenseInfo {
-                    tier: LicenseTier::Free,
-                    ..info
+        let now = Utc::now().timestamp();
+        let info = match row {
+            None => free_license(now),
+            Some((activated_at, metadata)) => {
+                let token = metadata
+                    .and_then(|m| serde_json::from_str::<serde_json::Value>(&m).ok())
+                    .and_then(|v| v.get("token").and_then(|t| t.as_str()).map(String::from));
+                match token.map(|t| self.verify_token_inner(&t, false)) {
+                    Some(Ok(claims)) => {
+                        let expired = claims.exp.map(|e| now > e).unwrap_or(false);
+                        LicenseInfo {
+                            tier: if expired { LicenseTier::Free } else { claims.tier },
+                            email: claims.email,
+                            activated_at,
+                            expires_at: claims.exp,
+                            offline_until: None,
+                            seat_limit: if expired { 1 } else { claims.seats },
+                        }
+                    }
+                    Some(Err(reason)) => {
+                        eprintln!("[LicenseManager] stored licence rejected: {reason}");
+                        free_license(activated_at)
+                    }
+                    None => {
+                        eprintln!("[LicenseManager] stored licence has no signed key; using Free");
+                        free_license(activated_at)
+                    }
                 }
-            } else {
-                info
             }
-        } else {
-            info
-        };
-
-        // Check subscription expiry
-        let info = if let Some(expires_at) = info.expires_at {
-            if Utc::now().timestamp() > expires_at {
-                LicenseInfo {
-                    tier: LicenseTier::Free,
-                    ..info
-                }
-            } else {
-                info
-            }
-        } else {
-            info
         };
 
         *self.license.write().unwrap() = Some(CachedLicense {
             info: info.clone(),
             last_validated: Utc::now(),
         });
-
         Ok(Some(info))
     }
 
-    /// Refresh license — reload from local database and optionally validate
-    /// against the Whop API. Called on app launch and every 24 hours.
+    /// Re-read and re-verify the stored licence. Signed keys carry their own
+    /// expiry, so no network round trip is needed.
     pub async fn refresh_license(&self) -> Result<LicenseTier, String> {
         let cached = self.load_from_db()?;
-        let tier = cached.as_ref().map(|l| l.tier).unwrap_or(LicenseTier::Free);
-        Ok(tier)
+        Ok(cached.as_ref().map(|l| l.tier).unwrap_or(LicenseTier::Free))
     }
 
-    /// Validate a license key against the Whop API.
-    /// Returns the validated LicenseInfo or an error.
-    /// Falls back to local validation if Whop API is unreachable (offline grace).
-    pub async fn validate_with_whop(&self, key: &str) -> Result<LicenseInfo, String> {
-        let whop_api_url = std::env::var("WHOP_API_URL")
-            .unwrap_or_else(|_| "https://api.whop.com/v5".to_string());
-        let whop_api_key = std::env::var("WHOP_API_KEY")
-            .unwrap_or_default();
-
-        // If no API key configured, fall back to local prefix validation
-        if whop_api_key.is_empty() {
-            eprintln!("[LicenseManager] No WHOP_API_KEY set, using local validation");
-            return self.local_validate(key).await;
-        }
-
-        let client = reqwest::Client::new();
-        let resp = client
-            .get(format!("{}/licenses/{}", whop_api_url, key))
-            .header("Authorization", format!("Bearer {}", whop_api_key))
-            .header("Accept", "application/json")
-            .timeout(std::time::Duration::from_secs(10))
-            .send()
-            .await;
-
-        match resp {
-            Ok(r) if r.status().is_success() => {
-                let body: serde_json::Value = r.json().await
-                    .map_err(|e| format!("Failed to parse Whop response: {e}"))?;
-                let status = body.get("status").and_then(|s| s.as_str()).unwrap_or("inactive");
-                if status != "active" {
-                    return Err(format!("License is not active (status: {status})"));
-                }
-                let tier_str = body.get("metadata")
-                    .and_then(|m| m.get("tier"))
-                    .and_then(|t| t.as_str())
-                    .unwrap_or("free");
-                let tier = match tier_str {
-                    "pro" => LicenseTier::Pro,
-                    "team" => LicenseTier::Team,
-                    "enterprise" => LicenseTier::Enterprise,
-                    _ => LicenseTier::Free,
-                };
-                let email = body.get("user").and_then(|u| u.get("email")).and_then(|e| e.as_str()).map(String::from);
-                let expires_at = body.get("expires_at").and_then(|e| e.as_i64());
-                let seat_limit = body.get("metadata")
-                    .and_then(|m| m.get("seat_limit"))
-                    .and_then(|s| s.as_u64())
-                    .unwrap_or(1) as u32;
-                let now = Utc::now().timestamp();
-                let info = LicenseInfo {
-                    tier,
-                    email,
-                    activated_at: now,
-                    expires_at,
-                    offline_until: Some(now + 14 * 24 * 60 * 60),
-                    seat_limit,
-                };
-                let key_hash = hex::encode(Sha256::digest(key.as_bytes()));
-                self.store_license(&key_hash, &info)?;
-                *self.license.write().unwrap() = Some(CachedLicense {
-                    info: info.clone(),
-                    last_validated: Utc::now(),
-                });
-                Ok(info)
-            }
-            Ok(r) => {
-                // Non-success status from Whop — fall back to local if offline grace is valid
-                eprintln!("[LicenseManager] Whop API returned {}, using local fallback", r.status());
-                self.local_validate(key).await
-            }
-            Err(e) => {
-                eprintln!("[LicenseManager] Whop API unreachable: {e}, using local fallback");
-                self.local_validate(key).await
-            }
-        }
-    }
-
-    /// Local validation (prefix-based, offline fallback).
-    /// This is the fallback when Whop API is unreachable or unconfigured.
-    pub async fn local_validate(&self, key: &str) -> Result<LicenseInfo, String> {
-        let key = key.trim();
-        if key.len() < 8 {
-            return Err("Invalid license key format".to_string());
-        }
-
-        let tier = if key.starts_with("ENT-") || key.starts_with("ent-") {
-            LicenseTier::Enterprise
-        } else if key.starts_with("TEAM-") || key.starts_with("team-") {
-            LicenseTier::Team
-        } else if key.starts_with("PRO-") || key.starts_with("pro-") {
-            LicenseTier::Pro
-        } else {
-            return Err(
-                "Invalid license key. Expected format: PRO-xxx, TEAM-xxx, or ENT-xxx".to_string(),
-            );
-        };
-
-        let key_hash = hex::encode(Sha256::digest(key.as_bytes()));
-        let now = Utc::now().timestamp();
-        let offline_until = now + 14 * 24 * 60 * 60; // 14-day offline grace
-
-        let info = LicenseInfo {
-            tier,
-            email: None,
-            activated_at: now,
-            expires_at: None,
-            offline_until: Some(offline_until),
-            seat_limit: match tier {
-                LicenseTier::Enterprise => 9999,
-                LicenseTier::Team => 25,
-                _ => 1,
-            },
-        };
-
-        self.store_license(&key_hash, &info)?;
-
+    /// Remove the stored licence and return to the Free plan.
+    pub fn deactivate(&self) -> Result<LicenseInfo, String> {
+        let conn = open_native_connection(&self.db_path).map_err(|e| format!("DB error: {e}"))?;
+        ensure_license_tables(&conn)?;
+        conn.execute("DELETE FROM licenses_v2", [])
+            .map_err(|e| format!("DB error: {e}"))?;
+        let info = free_license(Utc::now().timestamp());
         *self.license.write().unwrap() = Some(CachedLicense {
             info: info.clone(),
             last_validated: Utc::now(),
         });
-
         Ok(info)
     }
 
@@ -377,38 +341,32 @@ impl LicenseManager {
         }
     }
 
-    /// Periodic validation task — called from app startup.
-    /// Validates against Whop if needed, falls back to local cache.
+    /// Periodic validation — re-verifies the stored licence (cheap, offline).
     pub async fn maybe_validate(&self) -> Result<LicenseTier, String> {
-        if self.needs_validation() {
-            if let Some(info) = self.current_license() {
-                // Try to get the stored key hash and re-validate
-                let conn = rusqlite::Connection::open(&self.db_path)
-                    .map_err(|e| format!("DB error: {e}"))?;
-                let key_hash: Option<String> = conn.query_row(
-                    "SELECT key_hash FROM licenses_v2 ORDER BY id DESC LIMIT 1",
-                    [],
-                    |row| row.get(0),
-                ).ok();
-                if let Some(_hash) = key_hash {
-                    // We have the hash but not the raw key — can't re-validate remotely.
-                    // Just update last_validated timestamp.
-                    let mut guard = self.license.write().unwrap();
-                    if let Some(ref mut cached) = *guard {
-                        cached.last_validated = Utc::now();
-                    }
-                    return Ok(info.tier);
-                }
-            }
-        }
         self.refresh_license().await
     }
 
-    /// Activate a license key. Validates against Whop API if configured,
-    /// falls back to local prefix validation if offline or unconfigured.
+    /// Activate a licence key: verify its signature, plan and expiry, then
+    /// store it. Invalid, tampered or expired keys are rejected with a message
+    /// the user can act on.
     pub async fn activate(&self, key: &str) -> Result<LicenseInfo, String> {
-        // Try Whop validation first; falls back to local on failure
-        self.validate_with_whop(key).await
+        let token: String = key.split_whitespace().collect();
+        let claims = self.verify_token(&token)?;
+        let info = LicenseInfo {
+            tier: claims.tier,
+            email: claims.email.clone(),
+            activated_at: Utc::now().timestamp(),
+            expires_at: claims.exp,
+            offline_until: None,
+            seat_limit: claims.seats,
+        };
+        let key_hash = hex::encode(Sha256::digest(token.as_bytes()));
+        self.store_license(&key_hash, &info, &token)?;
+        *self.license.write().unwrap() = Some(CachedLicense {
+            info: info.clone(),
+            last_validated: Utc::now(),
+        });
+        Ok(info)
     }
 
     /// Handle deep link activation (openllm-studio://activate?license_key=xxx).
@@ -422,23 +380,29 @@ impl LicenseManager {
         self.activate(&key).await
     }
 
-    /// Return current cached tier (no I/O, fast path).
+    /// Return current cached tier (no I/O, fast path). A licence that expires
+    /// while the app is running drops to Free without a restart.
     pub fn current_tier(&self) -> LicenseTier {
-        self.license
-            .read()
-            .unwrap()
-            .as_ref()
-            .map(|c| c.info.tier)
-            .unwrap_or(LicenseTier::Free)
+        self.current_license().map(|i| i.tier).unwrap_or(LicenseTier::Free)
     }
 
-    /// Return full license info if available.
+    /// Return full license info if available, with expiry applied.
     pub fn current_license(&self) -> Option<LicenseInfo> {
-        self.license
+        let mut info = self
+            .license
             .read()
             .unwrap()
             .as_ref()
-            .map(|c| c.info.clone())
+            .map(|c| c.info.clone())?;
+        if info.tier != LicenseTier::Free {
+            if let Some(exp) = info.expires_at {
+                if Utc::now().timestamp() > exp {
+                    info.tier = LicenseTier::Free;
+                    info.seat_limit = 1;
+                }
+            }
+        }
+        Some(info)
     }
 
     /// Whether subscription gating is enforced. The app ships fully free
@@ -550,6 +514,7 @@ impl LicenseManager {
             Feature::ProxySupport,
             Feature::AutoUpdateControl,
             Feature::CustomReportTemplates,
+            Feature::ClusterMode,
         ];
 
         all_features
@@ -586,8 +551,9 @@ impl LicenseManager {
         .ok()
     }
 
-    fn store_license(&self, key_hash: &str, info: &LicenseInfo) -> Result<(), String> {
+    fn store_license(&self, key_hash: &str, info: &LicenseInfo, token: &str) -> Result<(), String> {
         let conn = open_native_connection(&self.db_path).map_err(|e| format!("DB error: {e}"))?;
+        ensure_license_tables(&conn)?;
 
         // Clear old license entries
         conn.execute("DELETE FROM licenses_v2", [])
@@ -602,7 +568,7 @@ impl LicenseManager {
 
         conn.execute(
             "INSERT INTO licenses_v2 (key_hash, tier, email, license_type, activated_at, expires_at, offline_until, seat_limit, metadata)
-             VALUES (?1, ?2, ?3, 'subscription', ?4, ?5, ?6, ?7, '{}')",
+             VALUES (?1, ?2, ?3, 'subscription', ?4, ?5, ?6, ?7, ?8)",
             rusqlite::params![
                 key_hash,
                 tier_str,
@@ -611,6 +577,7 @@ impl LicenseManager {
                 info.expires_at,
                 info.offline_until,
                 info.seat_limit as i32,
+                serde_json::json!({ "token": token }).to_string(),
             ],
         )
         .map_err(|e| format!("DB error: {e}"))?;
@@ -735,9 +702,75 @@ fn get_month_start() -> i64 {
     naive.and_utc().timestamp()
 }
 
+/// Helpers for issuing signed licence keys in tests (the signing key is a fixed
+/// throwaway; production builds only know the public half).
+#[cfg(test)]
+pub mod test_support {
+    use super::*;
+    use ed25519_dalek::{Signer, SigningKey};
+
+    pub fn signing_key() -> SigningKey {
+        SigningKey::from_bytes(&[7u8; 32])
+    }
+
+    pub fn manager(db_path: PathBuf) -> LicenseManager {
+        LicenseManager::new(db_path).with_verifying_key(signing_key().verifying_key())
+    }
+
+    pub fn issue_with(key: &SigningKey, tier: LicenseTier, seats: u32, exp: Option<i64>) -> String {
+        let claims = LicenseClaims {
+            v: 1,
+            tier,
+            seats,
+            email: Some("buyer@example.com".to_string()),
+            iat: Utc::now().timestamp(),
+            exp,
+            id: Some("lic_test".to_string()),
+        };
+        let payload = serde_json::to_vec(&claims).unwrap();
+        let sig = key.sign(&payload);
+        let prefix = match tier {
+            LicenseTier::Pro => "PRO",
+            LicenseTier::Team => "TEAM",
+            _ => "ENT",
+        };
+        format!(
+            "{prefix}-{}.{}",
+            URL_SAFE_NO_PAD.encode(&payload),
+            URL_SAFE_NO_PAD.encode(sig.to_bytes())
+        )
+    }
+
+    pub fn issue(tier: LicenseTier, seats: u32) -> String {
+        issue_with(&signing_key(), tier, seats, None)
+    }
+
+    /// Signed key for the old placeholder strings used across the gating tests
+    /// (`PRO-test-…`, `TEAM-test-…`, `ENT-test-…`).
+    pub fn token(legacy_key: &str) -> String {
+        let lower = legacy_key.to_ascii_lowercase();
+        if lower.starts_with("ent") {
+            issue(LicenseTier::Enterprise, 9999)
+        } else if lower.starts_with("team") {
+            issue(LicenseTier::Team, 25)
+        } else {
+            issue(LicenseTier::Pro, 1)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::test_support::*;
     use super::*;
+    use tempfile::NamedTempFile;
+
+    fn db() -> NamedTempFile {
+        let tmp = NamedTempFile::new().unwrap();
+        let conn = Connection::open(tmp.path()).unwrap();
+        ensure_license_tables(&conn).unwrap();
+        tmp
+    }
 
     #[test]
     fn semantic_search_is_included_in_pro_team_enterprise() {
@@ -750,5 +783,133 @@ mod tests {
     fn semantic_search_is_not_included_in_free_hobby_tier() {
         // The Free tier is the only hobby/free tier in this codebase.
         assert!(!LicenseTier::Free.features().contains(&Feature::SemanticSearch));
+    }
+
+    #[tokio::test]
+    async fn signed_key_activates_and_survives_reload() {
+        let tmp = db();
+        let m = manager(tmp.path().to_path_buf());
+        let info = m.activate(&issue(LicenseTier::Team, 25)).await.unwrap();
+        assert_eq!(info.tier, LicenseTier::Team);
+        assert_eq!(info.seat_limit, 25);
+        assert_eq!(info.email.as_deref(), Some("buyer@example.com"));
+
+        let fresh = manager(tmp.path().to_path_buf());
+        let loaded = fresh.load_from_db().unwrap().unwrap();
+        assert_eq!(loaded.tier, LicenseTier::Team);
+        assert_eq!(loaded.seat_limit, 25);
+    }
+
+    #[tokio::test]
+    async fn unsigned_prefix_keys_are_rejected() {
+        let tmp = db();
+        let m = manager(tmp.path().to_path_buf());
+        for key in ["PRO-test-00000000", "ENT-anything-at-all", "TEAM-12345678", "hello", ""] {
+            assert!(m.activate(key).await.is_err(), "{key} must not activate");
+        }
+        assert_eq!(m.current_tier(), LicenseTier::Free);
+    }
+
+    #[tokio::test]
+    async fn tampered_or_foreign_signed_keys_are_rejected() {
+        let tmp = db();
+        let m = manager(tmp.path().to_path_buf());
+
+        // Signed by someone else.
+        let stranger = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
+        let forged = issue_with(&stranger, LicenseTier::Enterprise, 9999, None);
+        assert!(m.activate(&forged).await.is_err());
+
+        // Payload edited after signing (Pro -> Enterprise with the Pro signature).
+        let pro = issue(LicenseTier::Pro, 1);
+        let (_, body) = pro.split_once('-').unwrap();
+        let (_, sig) = body.split_once('.').unwrap();
+        let evil_claims = LicenseClaims {
+            v: 1,
+            tier: LicenseTier::Pro,
+            seats: 5000,
+            email: None,
+            iat: 0,
+            exp: None,
+            id: None,
+        };
+        let evil = format!("PRO-{}.{}", URL_SAFE_NO_PAD.encode(serde_json::to_vec(&evil_claims).unwrap()), sig);
+        assert!(m.activate(&evil).await.is_err());
+
+        // Prefix swapped to claim a different plan.
+        let swapped = pro.replacen("PRO-", "ENT-", 1);
+        assert!(m.activate(&swapped).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn expired_key_is_rejected_with_the_date() {
+        let tmp = db();
+        let m = manager(tmp.path().to_path_buf());
+        let expired = issue_with(&signing_key(), LicenseTier::Pro, 1, Some(Utc::now().timestamp() - 86_400));
+        let err = m.activate(&expired).await.unwrap_err();
+        assert!(err.contains("expired"), "got: {err}");
+    }
+
+    #[tokio::test]
+    async fn pasted_key_with_line_breaks_still_activates() {
+        let tmp = db();
+        let m = manager(tmp.path().to_path_buf());
+        let key = issue(LicenseTier::Pro, 1);
+        let wrapped = format!("  {}\n{} \r\n", &key[..20], &key[20..]);
+        assert!(m.activate(&wrapped).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn editing_the_database_cannot_unlock_a_plan() {
+        let tmp = db();
+        let m = manager(tmp.path().to_path_buf());
+        m.activate(&issue(LicenseTier::Pro, 1)).await.unwrap();
+
+        let conn = Connection::open(tmp.path()).unwrap();
+        conn.execute("UPDATE licenses_v2 SET tier='enterprise', seat_limit=9999, expires_at=NULL", [])
+            .unwrap();
+        let reloaded = manager(tmp.path().to_path_buf()).load_from_db().unwrap().unwrap();
+        assert_eq!(reloaded.tier, LicenseTier::Pro);
+        assert_eq!(reloaded.seat_limit, 1);
+
+        // A row with no signed key at all (e.g. hand-inserted) is Free.
+        conn.execute("UPDATE licenses_v2 SET metadata='{}'", []).unwrap();
+        let reloaded = manager(tmp.path().to_path_buf()).load_from_db().unwrap().unwrap();
+        assert_eq!(reloaded.tier, LicenseTier::Free);
+    }
+
+    #[tokio::test]
+    async fn licence_that_expires_while_running_drops_to_free() {
+        let tmp = db();
+        let m = manager(tmp.path().to_path_buf());
+        m.activate(&issue(LicenseTier::Team, 10)).await.unwrap();
+        // Simulate the clock passing the expiry: cached info now carries a past expiry.
+        {
+            let mut guard = m.license.write().unwrap();
+            guard.as_mut().unwrap().info.expires_at = Some(Utc::now().timestamp() - 5);
+        }
+        assert_eq!(m.current_tier(), LicenseTier::Free);
+        assert_eq!(m.max_seats(), Some(1));
+    }
+
+    #[tokio::test]
+    async fn deactivate_returns_to_free_and_forgets_the_key() {
+        let tmp = db();
+        let m = manager(tmp.path().to_path_buf());
+        m.activate(&issue(LicenseTier::Enterprise, 100)).await.unwrap();
+        assert_eq!(m.current_tier(), LicenseTier::Enterprise);
+
+        let info = m.deactivate().unwrap();
+        assert_eq!(info.tier, LicenseTier::Free);
+        assert_eq!(m.current_tier(), LicenseTier::Free);
+        assert_eq!(manager(tmp.path().to_path_buf()).load_from_db().unwrap().unwrap().tier, LicenseTier::Free);
+    }
+
+    #[test]
+    fn feature_flags_report_cluster_mode() {
+        let tmp = db();
+        let m = manager(tmp.path().to_path_buf());
+        m.load_from_db().unwrap();
+        assert_eq!(m.get_feature_flags().get("cluster_mode"), Some(&false));
     }
 }

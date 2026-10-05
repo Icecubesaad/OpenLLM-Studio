@@ -302,7 +302,7 @@ function App() {
   const onLanding = safePage === 'landing';
 
   return (
-    <div className="h-full overflow-hidden bg-[#0b1118]">
+    <div className="h-full overflow-hidden bg-[#141413]">
       <ToastContainer toasts={toasts} onRemove={removeToast} />
       {/* P1-3: surfaces the upgrade modal when a Rust gate error fires. */}
       <UpgradeModal />
@@ -325,7 +325,7 @@ function App() {
           {/* The title-bar logo toggle also collapses the page rail. */}
           <div
             className={`shrink-0 transition-[width] duration-200 ${appSidebarOpen ? '' : 'overflow-hidden'}`}
-            style={{ width: appSidebarOpen ? 64 : 0 }}
+            style={{ width: appSidebarOpen ? RAIL_WIDTH : 0 }}
           >
             <SideNav currentPage={safePage} onNavigate={setCurrentPage} updateAvailable={Boolean(releaseUpdate)} />
           </div>
@@ -386,6 +386,8 @@ function App() {
   );
 }
 
+const RAIL_WIDTH = 72;
+
 const PAGE_LABELS: Record<Page, string> = {
   landing: 'Home',
   coding: 'the agent',
@@ -436,8 +438,8 @@ function DbVitalsDetails({ vitals }: { vitals: DbVitals }) {
     <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1">
       {rows.map(([label, value]) => (
         <div key={label} className="contents">
-          <dt className="text-[#627181]">{label}</dt>
-          <dd className="text-right text-[#d6dfe9]">{value}</dd>
+          <dt className="text-[#a09d96]">{label}</dt>
+          <dd className="text-right text-[#e8e4dc]">{value}</dd>
         </div>
       ))}
     </dl>
@@ -448,11 +450,11 @@ function PageLoader() {
   // Route chunks load in well under a second; only show the loader if one
   // actually takes a moment.
   const visible = useDelayedFlag(true, 250);
-  if (!visible) return <div className="h-full bg-[#0b1118]" />;
+  if (!visible) return <div className="h-full bg-[#141413]" />;
   return (
-    <div className="flex h-full items-center justify-center bg-[#0b1118]">
-      <div className="flex items-center gap-3 text-[13px] text-[#8d9cac]" role="status">
-        <BrandMark size={22} spinning />
+    <div className="flex h-full items-center justify-center bg-[#141413]">
+      <div className="flex items-center gap-3 rounded-full border border-[rgba(250,249,245,0.08)] bg-[rgba(250,249,245,0.04)] py-2 pl-3 pr-5 text-[13px] text-[#a09d96]" role="status">
+        <BrandMark size={24} spinning />
         Loading…
       </div>
     </div>
@@ -508,7 +510,7 @@ function SideNav({
 
   const showTip = (label: string, el: HTMLElement) => {
     const r = el.getBoundingClientRect();
-    setTip({ label, x: r.right + 10, y: r.top + r.height / 2 });
+    setTip({ label, x: r.right + 12, y: r.top + r.height / 2 });
   };
 
   const renderItem = (item: NavItem) => {
@@ -521,6 +523,7 @@ function SideNav({
         key={item.id}
         type="button"
         onClick={() => {
+          setTip(null);
           onNavigate(item.id);
           // Do NOT auto-open the most recent project here: that resurrected
           // "deleted" projects from localStorage. The workspace is restored
@@ -529,19 +532,21 @@ function SideNav({
         }}
         onMouseEnter={(e) => showTip(accessibleName, e.currentTarget)}
         onMouseLeave={() => setTip(null)}
-        onFocus={(e) => showTip(accessibleName, e.currentTarget)}
+        // A mouse click leaves focus behind; only keyboard focus earns a tooltip.
+        onFocus={(e) => { if (e.currentTarget.matches(':focus-visible')) showTip(accessibleName, e.currentTarget); }}
         onBlur={() => setTip(null)}
         data-testid={`nav-${item.id}`}
         aria-label={accessibleName}
         aria-current={active ? 'page' : undefined}
-        className={`relative mx-auto flex h-10 w-10 items-center justify-center rounded-[10px] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d] ${
-          active ? 'bg-[#1c2733] text-[#f7a41d]' : 'text-[#8d9cac] hover:bg-[#151e27] hover:text-[#eef3f8]'
+        className={`relative mx-auto flex h-11 w-11 items-center justify-center rounded-2xl border transition-[background-color,color,border-color,box-shadow] duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] ${
+          active
+            ? 'border-[rgba(193,95,60,0.32)] bg-[linear-gradient(180deg,rgba(193,95,60,0.26)_0%,rgba(193,95,60,0.13)_100%)] text-[#d47a5a] shadow-[inset_0_1px_0_rgba(250,249,245,0.08),0_8px_20px_-10px_rgba(193,95,60,0.7)]'
+            : 'border-transparent text-[#a09d96] hover:bg-[rgba(250,249,245,0.06)] hover:text-[#faf9f5]'
         }`}
       >
-        {active && <span aria-hidden="true" className="absolute -left-[11px] top-2 bottom-2 w-[3px] rounded-r-full bg-[#f7a41d]" />}
         {item.icon}
         {hasUpdate && (
-          <span aria-hidden="true" className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-[#f7a41d] ring-2 ring-[#101820]" />
+          <span aria-hidden="true" className="absolute right-1.5 top-1.5 h-2.5 w-2.5 rounded-full bg-[#C15F3C] ring-2 ring-[#1a1a18]" />
         )}
       </button>
     );
@@ -550,18 +555,18 @@ function SideNav({
   return (
     <nav
       aria-label="Main"
-      className="relative flex h-full w-16 flex-col items-stretch border-r border-[rgba(214,228,243,0.07)] bg-[#101820] py-3"
+      className="relative flex h-full w-[72px] flex-col items-stretch bg-[linear-gradient(180deg,#1c1b19_0%,#171716_100%)] py-4 shadow-[1px_0_0_rgba(250,249,245,0.06),10px_0_30px_-16px_rgba(0,0,0,0.6)]"
     >
-      <div className="flex flex-col items-stretch gap-1.5">{TOP_ITEMS.map(renderItem)}</div>
+      <div className="flex flex-col items-stretch gap-2">{TOP_ITEMS.map(renderItem)}</div>
       <div className="flex-1" />
-      <div className="flex flex-col items-stretch gap-1.5">{BOTTOM_ITEMS.map(renderItem)}</div>
+      <div className="flex flex-col items-stretch gap-2">{BOTTOM_ITEMS.map(renderItem)}</div>
       {/* Portaled so the collapsing rail wrapper can never clip it. */}
       {tip &&
         createPortal(
           <div
             role="tooltip"
             style={{ left: tip.x, top: tip.y }}
-            className="pointer-events-none fixed z-[200] -translate-y-1/2 whitespace-nowrap rounded-md border border-[rgba(214,228,243,0.12)] bg-[#1c2733] px-2 py-1 text-[12px] font-medium text-[#eef3f8] shadow-[0_6px_18px_rgba(0,0,0,0.4)]"
+            className="menu-surface pointer-events-none fixed z-[200] -translate-y-1/2 whitespace-nowrap rounded-xl px-3 py-1.5 text-[13px] font-medium text-[#faf9f5]"
           >
             {tip.label}
           </div>,

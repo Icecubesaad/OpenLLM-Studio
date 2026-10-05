@@ -3,7 +3,7 @@ import { getExternalModelPaths, addExternalModelPath, removeExternalModelPath, l
 import { openFolderDialog } from '../lib/coding/tauri';
 import type { ExternalModelPath } from '../lib/types';
 import { useAppStore } from '../store/appStore';
-import { Button, LoadingRows, Notice, Section, SettingsGroup, SettingsRow, StatusPill, errorMessage } from './settings/SettingsKit';
+import { Button, EmptyState, LoadingRows, Notice, Section, SettingsGroup, SettingsRow, StatusPill, errorMessage } from './settings/SettingsKit';
 
 interface ExternalModelsSectionProps {
   dbPath: string;
@@ -80,6 +80,7 @@ export function ExternalModelsSection({ dbPath }: ExternalModelsSectionProps) {
   return (
     <Section
       id="external-models"
+      icon="folder"
       title="Other model folders"
       description="Studio scans these folders for .gguf files and lists them with your downloads. Removing a folder here never deletes the files."
       action={
@@ -89,7 +90,7 @@ export function ExternalModelsSection({ dbPath }: ExternalModelsSectionProps) {
       }
     >
       {error && (
-        <div className="mb-3">
+        <div className="mb-4">
           <Notice tone="danger">{error}</Notice>
         </div>
       )}
@@ -97,7 +98,9 @@ export function ExternalModelsSection({ dbPath }: ExternalModelsSectionProps) {
         <LoadingRows rows={2} label="Loading model folders" />
       ) : paths.length === 0 ? (
         <SettingsGroup>
-          <SettingsRow
+          <EmptyState
+            compact
+            icon="folder"
             title="No extra folders yet"
             description="Already have models from LM Studio, Ollama exports or a download folder? Add that folder and they show up here."
           />

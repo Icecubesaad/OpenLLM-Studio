@@ -44,6 +44,7 @@ rand = "0.8"
 dirs = "5"
 urlencoding = "2"
 ed25519-dalek = { version = "2.1", features = ["rand_core"] }
+base64 = "0.22"
 sha2 = "0.10"
 hex = "0.4"
 zip = "2"

@@ -45,11 +45,12 @@ export function ModelStorageSection({ dbPath }: ModelStorageSectionProps) {
   return (
     <Section
       id="model-storage"
+      icon="download"
       title="Download location"
       description="Where new models are saved. Models you already have stay where they are — Studio doesn’t move them, and they keep working."
     >
       {loadError && (
-        <div className="mb-3">
+        <div className="mb-4">
           <Notice
             tone="danger"
             title="Couldn’t read the download location"
@@ -65,7 +66,7 @@ export function ModelStorageSection({ dbPath }: ModelStorageSectionProps) {
       )}
       <SettingsGroup>
         <SettingsRow title="Models folder" description="Pick a drive with plenty of free space — models are several gigabytes each.">
-          <span className="max-w-[320px] truncate font-mono text-[12px] text-[#d6dfe9]" title={currentPath}>
+          <span className="max-w-[320px] truncate rounded-lg bg-[rgba(250,249,245,0.05)] px-2.5 py-1.5 font-mono text-[12px] text-[#e8e4dc]" title={currentPath}>
             {isLoading ? 'Loading…' : currentPath || 'Not set'}
           </span>
           <Button onClick={() => void handleChangeLocation()} disabled={isLoading} loading={save.saving}>

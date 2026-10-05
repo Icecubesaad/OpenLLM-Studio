@@ -61,19 +61,19 @@ function CodeBlock({
   };
 
   return (
-    <div data-testid="code-block" className="group my-3 overflow-hidden rounded-[10px] border border-[rgba(214,228,243,0.10)] bg-[#070b10] text-left">
-      <div className="flex items-center justify-between border-b border-[rgba(214,228,243,0.07)] bg-[#0d141b] py-1.5 pl-3 pr-1.5">
-        <span className="font-mono text-[11px] text-[#8d9cac]">{language}</span>
+    <div data-testid="code-block" className="group my-3 overflow-hidden rounded-[10px] border border-[rgba(250,249,245,0.10)] bg-[#0e0e0d] text-left">
+      <div className="flex items-center justify-between border-b border-[rgba(250,249,245,0.07)] bg-[#0d141b] py-1.5 pl-3 pr-1.5">
+        <span className="font-mono text-[11px] text-[#a09d96]">{language}</span>
         <button
           type="button"
           data-testid="code-copy-button"
           onClick={handleCopy}
-          className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[12px] font-medium text-[#8d9cac] transition-colors hover:bg-[rgba(214,228,243,0.07)] hover:text-[#eef3f8] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
+          className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[12px] font-medium text-[#a09d96] transition-colors hover:bg-[rgba(250,249,245,0.07)] hover:text-[#faf9f5] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
           title="Copy code"
           aria-label={copied ? 'Code copied' : 'Copy code'}
         >
           {copied ? (
-            <svg className="h-3.5 w-3.5 text-[#5fd3b3]" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <svg className="h-3.5 w-3.5 text-[#7ac090]" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M5 13l4 4L19 7" />
             </svg>
           ) : (
@@ -85,7 +85,7 @@ function CodeBlock({
           <span>{copied ? 'Copied' : 'Copy'}</span>
         </button>
       </div>
-      <pre className="overflow-x-auto p-4 font-mono text-[13px] leading-relaxed text-[#d6dfe9]">
+      <pre className="overflow-x-auto p-4 font-mono text-[13px] leading-relaxed text-[#e8e4dc]">
         <code className={className}>{children}</code>
       </pre>
     </div>
@@ -96,19 +96,19 @@ export function MarkdownMessage({ content, streaming = false, className }: Markd
   return (
     <Streamdown
       className={cn(
-        'prose prose-sm prose-invert max-w-none text-[15px] leading-[1.7] text-[#d6dfe9]',
+        'prose prose-sm prose-invert max-w-none text-[15px] leading-[1.7] text-[#e8e4dc]',
         '[&>:first-child]:mt-0 [&>:last-child]:mb-0 [&_p]:my-3 [&_ul]:my-3 [&_ol]:my-3 [&_li]:my-1',
         '[&_h1]:text-xl [&_h1]:font-semibold [&_h2]:text-lg [&_h2]:font-semibold [&_h3]:text-base [&_h3]:font-semibold',
         // No typography plugin is installed, and preflight strips list markers.
-        '[&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_li]:marker:text-[#627181]',
+        '[&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_li]:marker:text-[#6c6a64]',
         // Streamdown tables use shadcn tokens this app does not define; map them to the palette.
-        '[&_[data-streamdown=table-wrapper]]:border-[rgba(214,228,243,0.10)] [&_[data-streamdown=table-wrapper]]:bg-[#101820] [&_[data-streamdown=table-wrapper]>div:last-child]:border-[rgba(214,228,243,0.10)] [&_[data-streamdown=table-wrapper]>div:last-child]:bg-[#0b1118]',
-        '[&_[data-streamdown=table]]:divide-[rgba(214,228,243,0.07)] [&_[data-streamdown=table-body]]:divide-[rgba(214,228,243,0.07)] [&_[data-streamdown=table-row]]:border-[rgba(214,228,243,0.07)] [&_[data-streamdown=table-header]]:bg-[#151e27]',
-        '[&_[data-streamdown=table-wrapper]_button]:text-[#8d9cac] hover:[&_[data-streamdown=table-wrapper]_button]:text-[#eef3f8]',
-        '[&_a]:text-[#ffc15e] [&_a]:no-underline hover:[&_a]:underline',
-        '[&_blockquote]:border-l-2 [&_blockquote]:border-[#f7a41d] [&_blockquote]:pl-3 [&_blockquote]:text-[#8d9cac]',
-        '[&_:not(pre)>code]:rounded-md [&_:not(pre)>code]:border [&_:not(pre)>code]:border-[rgba(214,228,243,0.10)] [&_:not(pre)>code]:bg-[#070b10] [&_:not(pre)>code]:px-1.5 [&_:not(pre)>code]:py-0.5 [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-[12.5px] [&_:not(pre)>code]:text-[#ffc15e] [&_:not(pre)>code]:before:content-[\'\'] [&_:not(pre)>code]:after:content-[\'\']',
-        streaming && 'after:ml-1 after:inline-block after:h-4 after:w-1.5 after:animate-pulse after:rounded-sm after:bg-[#f7a41d] after:align-middle',
+        '[&_[data-streamdown=table-wrapper]]:border-[rgba(250,249,245,0.10)] [&_[data-streamdown=table-wrapper]]:bg-[#1a1a18] [&_[data-streamdown=table-wrapper]>div:last-child]:border-[rgba(250,249,245,0.10)] [&_[data-streamdown=table-wrapper]>div:last-child]:bg-[#141413]',
+        '[&_[data-streamdown=table]]:divide-[rgba(250,249,245,0.07)] [&_[data-streamdown=table-body]]:divide-[rgba(250,249,245,0.07)] [&_[data-streamdown=table-row]]:border-[rgba(250,249,245,0.07)] [&_[data-streamdown=table-header]]:bg-[#1f1e1b]',
+        '[&_[data-streamdown=table-wrapper]_button]:text-[#a09d96] hover:[&_[data-streamdown=table-wrapper]_button]:text-[#faf9f5]',
+        '[&_a]:text-[#D47A5A] [&_a]:no-underline hover:[&_a]:underline',
+        '[&_blockquote]:border-l-2 [&_blockquote]:border-[#C15F3C] [&_blockquote]:pl-3 [&_blockquote]:text-[#a09d96]',
+        '[&_:not(pre)>code]:rounded-md [&_:not(pre)>code]:border [&_:not(pre)>code]:border-[rgba(250,249,245,0.10)] [&_:not(pre)>code]:bg-[#0e0e0d] [&_:not(pre)>code]:px-1.5 [&_:not(pre)>code]:py-0.5 [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-[12.5px] [&_:not(pre)>code]:text-[#D47A5A] [&_:not(pre)>code]:before:content-[\'\'] [&_:not(pre)>code]:after:content-[\'\']',
+        streaming && 'after:ml-1 after:inline-block after:h-4 after:w-1.5 after:animate-pulse after:rounded-sm after:bg-[#C15F3C] after:align-middle',
         className,
       )}
       components={{

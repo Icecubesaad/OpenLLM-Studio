@@ -158,7 +158,7 @@ export function TeamSessions() {
         <div className="mb-5">
           <Panel>
             {agentSessions.length === 0 ? (
-              <p className="text-[13px] text-[#8d9cac]">There are no agent sessions on this computer yet. Start one in the agent tab, then come back to share it.</p>
+              <p className="text-[13px] text-[#a09d96]">There are no agent sessions on this computer yet. Start one in the agent tab, then come back to share it.</p>
             ) : (
               <div className="grid gap-4 md:grid-cols-2">
                 <Field label="Session" htmlFor="share-session">
@@ -213,8 +213,8 @@ export function TeamSessions() {
           <Panel>
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0">
-                <h2 className="text-[14px] font-semibold text-[#eef3f8]">{details.title}</h2>
-                <p className="mt-0.5 text-[12px] tabular-nums text-[#8d9cac]">
+                <h2 className="text-[14px] font-semibold text-[#faf9f5]">{details.title}</h2>
+                <p className="mt-0.5 text-[12px] tabular-nums text-[#a09d96]">
                   {details.messages?.length ?? 0} messages, {details.toolCalls?.length ?? 0} tool calls
                   {details.checkpointRef ? ` · checkpoint ${details.checkpointRef.slice(0, 8)}` : ''}
                 </p>

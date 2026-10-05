@@ -5,12 +5,14 @@ import { BackupSection } from '../BackupSection';
 import {
   Button,
   Field,
+  Notice,
   PageHeader,
   SaveStatus,
   Section,
   SettingsGroup,
   SettingsRow,
   TextInput,
+  errorMessage,
   useSaveState,
 } from './SettingsKit';
 
@@ -35,14 +37,14 @@ export function GeneralTab() {
         setProfile(next);
         setProfileBase(next);
       })
-      .catch((e) => !cancelled && setProfileLoadError(String(e)));
+      .catch((e) => !cancelled && setProfileLoadError(errorMessage(e)));
     loadProxySettings()
       .then((p) => {
         if (cancelled) return;
         setProxy(p);
         setProxyBase(p);
       })
-      .catch((e) => !cancelled && setProxyLoadError(String(e)));
+      .catch((e) => !cancelled && setProxyLoadError(errorMessage(e)));
     return () => {
       cancelled = true;
     };
@@ -97,8 +99,14 @@ export function GeneralTab() {
     <div>
       <PageHeader title="General" description="Your profile, how Studio reaches the internet, and backups of your data." />
 
-      <Section id="profile" title="Profile" description="Shown in the app and attached to exports from this computer.">
-        {profileLoadError && <p className="mb-2 text-[12px] text-[#e07070]">Couldn’t load your saved profile: {profileLoadError}</p>}
+      <Section id="profile" icon="user" title="Profile" description="Shown in the app and attached to exports from this computer.">
+        {profileLoadError && (
+          <div className="mb-4">
+            <Notice tone="warn" title="Couldn’t load your saved profile">
+              {profileLoadError} You can still enter it again below.
+            </Notice>
+          </div>
+        )}
         <SettingsGroup>
           <SettingsRow title="Name" labelFor="profile-name" description="How you appear in Studio.">
             <TextInput
@@ -123,14 +131,14 @@ export function GeneralTab() {
                 aria-describedby={emailError ? 'profile-email-error' : undefined}
               />
               {emailError && (
-                <p id="profile-email-error" role="alert" className="mt-1.5 text-[12px] text-[#e07070]">
+                <p id="profile-email-error" role="alert" className="mt-1.5 text-[12.5px] text-[#ec8a86]">
                   {emailError}
                 </p>
               )}
             </div>
           </SettingsRow>
         </SettingsGroup>
-        <div className="mt-3 flex flex-wrap items-center gap-3">
+        <div className="mt-4 flex flex-wrap items-center gap-3">
           <Button variant="primary" onClick={() => void saveProfile()} disabled={!profileDirty || Boolean(emailError)} loading={profileSave.saving}>
             Save profile
           </Button>
@@ -140,10 +148,17 @@ export function GeneralTab() {
 
       <Section
         id="proxy"
+        icon="globe"
         title="Network proxy"
         description="Only needed on company or school networks that route web traffic through a proxy. Leave blank otherwise."
       >
-        {proxyLoadError && <p className="mb-2 text-[12px] text-[#e07070]">Couldn’t load your saved proxy settings: {proxyLoadError}</p>}
+        {proxyLoadError && (
+          <div className="mb-4">
+            <Notice tone="warn" title="Couldn’t load your saved proxy settings">
+              {proxyLoadError}
+            </Notice>
+          </div>
+        )}
         <div className="grid gap-4 md:grid-cols-2">
           <Field label="HTTP proxy" htmlFor="proxy-http" error={proxyErrors.httpProxy}>
             <TextInput id="proxy-http" value={proxy.httpProxy} onChange={(e) => setProxy((p) => ({ ...p, httpProxy: e.target.value }))} placeholder="http://proxy:8080" spellCheck={false} aria-invalid={proxyErrors.httpProxy ? true : undefined} />
@@ -166,7 +181,7 @@ export function GeneralTab() {
         </div>
       </Section>
 
-      <div className="mt-10">
+      <div className="mt-6">
         <BackupSection />
       </div>
     </div>

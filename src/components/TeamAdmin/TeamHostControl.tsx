@@ -293,30 +293,30 @@ export function TeamHostControl({
         {teamHostStatus.running && (
           <div className="mt-4">
             <Panel>
-              <p className="text-[13px] font-semibold text-[#eef3f8]">How members connect</p>
-              <p className="mt-1 text-[12px] leading-relaxed text-[#8d9cac]">
-                The host listens on port <span className="font-mono tabular-nums text-[#d6dfe9]">{teamHostStatus.port}</span> on all network interfaces. Members enter
-                <span className="font-mono text-[#d6dfe9]"> http://&lt;this computer’s IP&gt;:{teamHostStatus.port}</span> and the token below under Settings → Team &amp; Enterprise.
+              <p className="text-[13px] font-semibold text-[#faf9f5]">How members connect</p>
+              <p className="mt-1 text-[12px] leading-relaxed text-[#a09d96]">
+                The host listens on port <span className="font-mono tabular-nums text-[#e8e4dc]">{teamHostStatus.port}</span> on all network interfaces. Members enter
+                <span className="font-mono text-[#e8e4dc]"> http://&lt;this computer’s IP&gt;:{teamHostStatus.port}</span> and the token below under Settings → Team &amp; Enterprise.
               </p>
               {token ? (
                 <div className="mt-3">
                   <div className="flex flex-wrap items-center gap-2">
-                    <code className="min-w-0 flex-1 break-all rounded-md bg-[#070b10] px-3 py-2 font-mono text-[12px] text-[#ffc15e] select-all">{token}</code>
+                    <code className="min-w-0 flex-1 break-all rounded-md bg-[#0e0e0d] px-3 py-2 font-mono text-[12px] text-[#D47A5A] select-all">{token}</code>
                     <Button size="sm" onClick={() => void copyToken()}>
                       {copied ? 'Copied' : 'Copy token'}
                     </Button>
                   </div>
-                  <p className="mt-2 text-[12px] text-[#8d9cac]">Studio only shows the token right after you start the host. Copy it now.</p>
+                  <p className="mt-2 text-[12px] text-[#a09d96]">Studio only shows the token right after you start the host. Copy it now.</p>
                 </div>
               ) : (
-                <p className="mt-3 text-[12px] text-[#8d9cac]">
+                <p className="mt-3 text-[12px] text-[#a09d96]">
                   The token was shown when this host started. If you need a new one, stop and start the host again.
                 </p>
               )}
             </Panel>
           </div>
         )}
-        <p className="mt-3 text-[12px] text-[#627181]">To use someone else’s host from this computer, connect under Settings → Team &amp; Enterprise.</p>
+        <p className="mt-3 text-[12px] text-[#6c6a64]">To use someone else’s host from this computer, connect under Settings → Team &amp; Enterprise.</p>
       </Section>
 
       <Section
