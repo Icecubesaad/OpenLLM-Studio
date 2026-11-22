@@ -23,6 +23,7 @@ impl HfClient {
                 .no_proxy()
                 .connect_timeout(Duration::from_secs(8))
                 .timeout(Duration::from_secs(20))
+                .redirect(crate::egress::egress_checked_redirect_policy())
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new()),
             token,
@@ -41,6 +42,8 @@ impl HfClient {
             urlencoding::encode(query),
             skip
         );
+
+        crate::egress::ensure_egress_allowed(&url)?;
 
         let mut request = self.client.get(&url);
         if let Some(token) = &self.token {
@@ -119,6 +122,8 @@ impl HfClient {
             limit
         );
 
+        crate::egress::ensure_egress_allowed(&url)?;
+
         let mut request = self.client.get(&url);
         if let Some(token) = &self.token {
             request = request.header("Authorization", format!("Bearer {}", token));
@@ -189,6 +194,8 @@ impl HfClient {
     pub async fn get_model_files(&self, repo_id: &str) -> Result<Vec<HfModelFile>, AppError> {
         let url = format!("https://huggingface.co/api/models/{}/tree/main?recursive=1", repo_id);
 
+        crate::egress::ensure_egress_allowed(&url)?;
+
         let mut request = self.client.get(&url);
         if let Some(token) = &self.token {
             request = request.header("Authorization", format!("Bearer {}", token));
@@ -255,6 +262,8 @@ impl HfClient {
 
     pub async fn get_model_details(&self, repo_id: &str) -> Result<HfModelDetails, AppError> {
         let url = format!("https://huggingface.co/api/models/{}", repo_id);
+
+        crate::egress::ensure_egress_allowed(&url)?;
 
         let mut request = self.client.get(&url);
         if let Some(token) = &self.token {
@@ -362,12 +371,13 @@ impl HfClient {
     /// Validate HuggingFace token
     pub async fn validate_token(&self, token: &str) -> Result<String, AppError> {
         println!("[HF] Starting token validation...");
-        println!("[HF] Token length: {}", token.len());
-        println!("[HF] Token prefix: {}...", &token[..token.len().min(10)]);
-        
+        // Never log the token — not even a prefix — it is a credential.
+
         let url = "https://huggingface.co/api/whoami-v2";
         println!("[HF] Sending request to: {}", url);
-        
+
+        crate::egress::ensure_egress_allowed(url)?;
+
         let response = match self
             .client
             .get(url)
@@ -398,7 +408,8 @@ impl HfClient {
         // Get response body for better error messages
         let response_text = match response.text().await {
             Ok(text) => {
-                println!("[HF] Response body: {}", text);
+                // Log size only — response bodies can echo credentials/PII.
+                println!("[HF] Response body length: {} bytes", text.len());
                 text
             }
             Err(e) => {
@@ -426,8 +437,8 @@ impl HfClient {
         if !status.is_success() {
             println!("[HF] Request failed with status: {}", status);
             return Err(AppError::HfError(format!(
-                "Token validation failed with status: {}. Response: {}",
-                status, response_text
+                "Token validation failed with status: {}",
+                status
             )));
         }
 
@@ -443,8 +454,8 @@ impl HfClient {
             }
         };
         
-        println!("[HF] JSON data: {:?}", data);
-        
+        // Do not log the raw JSON payload — it can contain account details.
+
         // Try multiple fields for username
         let username = data["name"]
             .as_str()
@@ -466,6 +477,12 @@ impl HfClient {
         Ok(username)
     }
 
+    /// Build the canonical GGUF download URL for a repo/file pair. Exposed so
+    /// the egress gate can be tested against the exact URL downloads use.
+    pub fn download_url(repo_id: &str, filename: &str) -> String {
+        format!("https://huggingface.co/{}/resolve/main/{}", repo_id, filename)
+    }
+
     /// Download a model file from HuggingFace
     pub async fn download_model(
         &self,
@@ -475,10 +492,9 @@ impl HfClient {
         app_handle: tauri::AppHandle,
         cancel_token: CancellationToken,
     ) -> Result<PathBuf, AppError> {
-        let url = format!(
-            "https://huggingface.co/{}/resolve/main/{}",
-            repo_id, filename
-        );
+        let url = Self::download_url(repo_id, filename);
+        // Consult the persisted policy when the app path is available.
+        crate::egress::ensure_egress_allowed_app(&app_handle, &url)?;
 
         // Put temp file in the model store directory (same drive as final dest)
         // to avoid cross-drive rename failures on Windows. Include model_name
@@ -490,6 +506,7 @@ impl HfClient {
             .no_proxy()
             .connect_timeout(Duration::from_secs(15))
             .tcp_keepalive(Some(Duration::from_secs(30)))
+            .redirect(crate::egress::egress_checked_redirect_policy())
             .build()?;
 
         let mut downloaded: u64 = 0;
@@ -734,7 +751,8 @@ impl HfClient {
         let final_path = model_dir.join(filename);
         
         // Rename (same-directory, so no cross-drive issue). Fall back to copy+delete.
-        println!("[HF] Moving file to: {}", final_path.display());
+        // Log only the filename — absolute paths leak the user's account name.
+        println!("[HF] Installing model file: {}", filename);
         if let Err(e) = tokio::fs::rename(&temp_path, &final_path).await {
             println!("[HF] Rename failed ({}), falling back to copy+delete", e);
             if let Err(copy_err) = tokio::fs::copy(&temp_path, &final_path).await {
@@ -755,6 +773,77 @@ impl HfClient {
         }
         println!("[HF] File moved successfully");
 
+        // Supply-chain notary: verify the GGUF before it can be loaded.
+        // A Deny quarantines the file and fails the download; with no signed
+        // sidecar the dev flow emits a Warn and proceeds with an unverified
+        // hash badge. Hashes are computed on a blocking thread for multi-GB files.
+        let notary_path = final_path.clone();
+        let decision = match tokio::task::spawn_blocking(move || {
+            crate::notary::verify_before_load(&notary_path, None)
+        })
+        .await
+        {
+            Ok(result) => result,
+            Err(error) => {
+                let _ = tokio::fs::remove_file(&final_path).await;
+                return Err(AppError::RuntimeError(format!(
+                    "Notary verification task failed for model: {error}"
+                )));
+            }
+        };
+
+        let (sha256, notary_verified) = match decision {
+            Ok(crate::notary::NotaryDecision::Deny { reason }) => {
+                let _ = tokio::fs::remove_file(&final_path).await;
+                let _ = tokio::fs::remove_file(crate::notary::record_sidecar_path(&final_path)).await;
+                let _ = app_handle.emit(
+                    "hf-download-status",
+                    HfDownloadStatus {
+                        model_name: model_name.to_string(),
+                        status: "Verification failed".to_string(),
+                    },
+                );
+                return Err(AppError::RuntimeError(format!(
+                    "Notary verification denied model load: {reason}"
+                )));
+            }
+            Ok(crate::notary::NotaryDecision::Warn { reason }) => {
+                println!("[HF] notary verification: WARN (proceeding): {reason}");
+                let hash = tokio::task::spawn_blocking({
+                    let observed_path = final_path.clone();
+                    move || crate::notary::observe_file(&observed_path, "huggingface")
+                })
+                .await;
+                let hash = match hash {
+                    Ok(Ok(hash)) => Some(hash),
+                    Ok(Err(error)) => {
+                        println!("[HF] notary hash skipped: {}", error);
+                        None
+                    }
+                    Err(error) => {
+                        println!("[HF] notary hash task failed: {}", error);
+                        None
+                    }
+                };
+                (hash, false)
+            }
+            Ok(crate::notary::NotaryDecision::Allow { sha256, trust }) => {
+                crate::notary::mark_verified(
+                    &final_path.to_string_lossy(),
+                    &sha256,
+                    "huggingface",
+                );
+                println!("[HF] notary verification: ALLOW (trust: {trust})");
+                (Some(sha256), true)
+            }
+            Err(error) => {
+                let _ = tokio::fs::remove_file(&final_path).await;
+                return Err(AppError::RuntimeError(format!(
+                    "Notary verification failed for model: {error}"
+                )));
+            }
+        };
+
         let manifest = LocalModelManifest {
             name: model_name.to_string(),
             file_name: filename.to_string(),
@@ -763,6 +852,8 @@ impl HfClient {
             modified_at: chrono::Utc::now().to_rfc3339(),
             source_repo: Some(repo_id.to_string()),
             source_filename: Some(filename.to_string()),
+            sha256,
+            notary_verified,
         };
         model_store::write_manifest(&model_dir, &manifest)?;
 

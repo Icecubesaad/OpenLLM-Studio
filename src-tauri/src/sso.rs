@@ -1,11 +1,39 @@
+use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::RwLock;
 use std::collections::HashMap;
 
+/// All SSO network I/O uses a bounded timeout so a slow or hostile IdP cannot
+/// hang the UI thread (the discovery call is blocking).
+const SSO_HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn blocking_http_client() -> Result<reqwest::blocking::Client, String> {
+    reqwest::blocking::Client::builder()
+        .timeout(SSO_HTTP_TIMEOUT)
+        .redirect(crate::egress::egress_checked_redirect_policy())
+        .build()
+        .map_err(|e| format!("Failed to build SSO HTTP client: {e}"))
+}
+
+fn async_http_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(SSO_HTTP_TIMEOUT)
+        .redirect(crate::egress::egress_checked_redirect_policy())
+        .build()
+        .map_err(|e| format!("Failed to build SSO HTTP client: {e}"))
+}
+
+/// Every SSO network hop is gated by the process-wide egress policy. Redirects
+/// are re-gated by the clients' redirect policy above.
+fn egress_gate(target: &str) -> Result<(), String> {
+    crate::egress::ensure_egress_allowed(target)
+        .map_err(|error| format!("SSO egress denied: {error}"))
+}
+
 /// SSO provider configuration stored in enterprise_config.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SsoConfig {
     pub provider_type: String, // "oidc" or "saml"
     pub provider_name: String, // "Okta", "Azure AD", "Google Workspace", etc.
@@ -20,6 +48,67 @@ pub struct SsoConfig {
     pub enforce_sso: bool,
 }
 
+/// Validate an SSO configuration before it is persisted or used.
+///
+/// In release builds the issuer must be HTTPS (a local HTTP IdP is tolerated
+/// in debug builds for development). The redirect URI must be a valid
+/// http(s) callback; when `OPENLLM_SSO_REDIRECT_URI` is configured it must
+/// match exactly, and otherwise release builds only allow HTTPS or a loopback
+/// callback.
+pub fn validate_sso_config(config: &SsoConfig) -> Result<(), String> {
+    validate_sso_config_with_expected(config, None)
+}
+
+/// Same validation as `validate_sso_config`, with an explicit expected callback
+/// so callers and tests can enforce an exact redirect_uri match.
+pub fn validate_sso_config_with_expected(
+    config: &SsoConfig,
+    expected_redirect_uri: Option<&str>,
+) -> Result<(), String> {
+    if !matches!(config.provider_type.as_str(), "oidc" | "saml") {
+        return Err(format!(
+            "Unsupported SSO provider type: {}",
+            config.provider_type
+        ));
+    }
+
+    let issuer = reqwest::Url::parse(&config.issuer_url)
+        .map_err(|e| format!("Invalid issuer_url: {e}"))?;
+    if issuer.host_str().is_none() {
+        return Err("issuer_url must include a host".to_string());
+    }
+    if !cfg!(debug_assertions) && issuer.scheme() != "https" {
+        return Err("issuer_url must use HTTPS in release builds".to_string());
+    }
+
+    let redirect =
+        reqwest::Url::parse(&config.redirect_uri).map_err(|e| format!("Invalid redirect_uri: {e}"))?;
+    if !matches!(redirect.scheme(), "http" | "https") || redirect.host_str().is_none() {
+        return Err("redirect_uri must be an http(s) URL with a host".to_string());
+    }
+    let normalize = |value: &str| value.trim().trim_end_matches('/').to_ascii_lowercase();
+    if let Some(expected) = expected_redirect_uri {
+        if normalize(&config.redirect_uri) != normalize(expected) {
+            return Err(format!(
+                "redirect_uri must match the configured callback '{expected}'"
+            ));
+        }
+    } else if !cfg!(debug_assertions) {
+        let host = redirect.host_str().unwrap_or("").to_ascii_lowercase();
+        let loopback = matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]");
+        if redirect.scheme() != "https" && !loopback {
+            return Err(
+                "redirect_uri must use HTTPS (or a loopback callback) in release builds".to_string(),
+            );
+        }
+    }
+
+    if config.client_id.trim().is_empty() {
+        return Err("client_id must not be empty".to_string());
+    }
+    Ok(())
+}
+
 /// OIDC discovery document fields we need.
 #[derive(Debug, Deserialize)]
 struct OidcDiscovery {
@@ -27,6 +116,23 @@ struct OidcDiscovery {
     token_endpoint: String,
     userinfo_endpoint: String,
     jwks_uri: String,
+}
+
+/// JWKS document published at the provider's `jwks_uri`.
+#[derive(Debug, Deserialize)]
+struct JwkSet {
+    keys: Vec<Jwk>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Jwk {
+    kid: Option<String>,
+    kty: String,
+    #[serde(default)]
+    alg: Option<String>,
+    /// RSA modulus and exponent, base64url-encoded (RFC 7518).
+    n: String,
+    e: String,
 }
 
 /// OIDC token exchange response.
@@ -72,38 +178,124 @@ pub struct SsoSession {
 pub struct SsoManager {
     config: RwLock<Option<SsoConfig>>,
     session: RwLock<Option<SsoSession>>,
+    /// One-time `state` issued by `begin_oidc_auth`; the callback must echo it
+    /// back verbatim before any session is created (CSRF / login-forgery guard).
+    pending_state: RwLock<Option<String>>,
     db_path: std::path::PathBuf,
 }
 
 impl SsoManager {
     pub fn new(db_path: std::path::PathBuf) -> Self {
-        // Load cached session from DB on startup
+        // Load cached session and persisted SSO config on startup.
         let session = Self::load_session_from_db(&db_path).ok().flatten();
+        let config = Self::load_config_from_db(&db_path).ok().flatten();
         Self {
-            config: RwLock::new(None),
+            config: RwLock::new(config),
             session: RwLock::new(session),
+            pending_state: RwLock::new(None),
             db_path,
         }
     }
 
-    /// Configure the SSO provider.
-    pub fn set_config(&self, config: SsoConfig) {
-        *self.config.write().unwrap() = Some(config);
+    /// Consume the pending OIDC `state`, returning it only when `returned`
+    /// matches exactly. Called before any token exchange or session creation.
+    fn consume_pending_state(&self, returned: &str) -> Result<(), String> {
+        let expected = self
+            .pending_state
+            .write()
+            .map_err(|_| "SSO pending-state lock is poisoned".to_string())?
+            .take()
+            .ok_or_else(|| "OIDC state missing: call begin_oidc_auth first".to_string())?;
+        if expected.is_empty() || returned.is_empty() || expected != returned {
+            return Err("OIDC state mismatch; rejecting callback".to_string());
+        }
+        Ok(())
     }
 
-    /// Get the current SSO configuration.
+    fn ensure_config_table(conn: &Connection) -> Result<(), String> {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS sso_config (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                config_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+             );",
+        )
+        .map_err(|e| format!("DB error: {e}"))
+    }
+
+    fn persist_config(&self, config: &SsoConfig) -> Result<(), String> {
+        let conn = Connection::open(&self.db_path).map_err(|e| format!("DB error: {e}"))?;
+        Self::ensure_config_table(&conn)?;
+        let json = serde_json::to_string(config)
+            .map_err(|e| format!("Failed to serialize SSO config: {e}"))?;
+        conn.execute(
+            "INSERT OR REPLACE INTO sso_config (id, config_json, updated_at) VALUES (1, ?1, ?2)",
+            rusqlite::params![json, chrono::Utc::now().to_rfc3339()],
+        )
+        .map(|_| ())
+        .map_err(|e| format!("DB error: {e}"))
+    }
+
+    fn load_config_from_db(db_path: &Path) -> Result<Option<SsoConfig>, String> {
+        let conn = Connection::open(db_path).map_err(|e| format!("DB error: {e}"))?;
+        Self::ensure_config_table(&conn)?;
+        let json: Option<String> = conn
+            .query_row("SELECT config_json FROM sso_config WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .ok();
+        match json {
+            Some(json) => serde_json::from_str(&json)
+                .map(Some)
+                .map_err(|e| format!("Failed to deserialize SSO config: {e}")),
+            None => Ok(None),
+        }
+    }
+
+    /// Configure the SSO provider and persist it for the next launch.
+    pub fn set_config(&self, config: SsoConfig) -> Result<(), String> {
+        self.persist_config(&config)?;
+        *self
+            .config
+            .write()
+            .map_err(|_| "SSO config lock is poisoned".to_string())? = Some(config);
+        Ok(())
+    }
+
+    /// Get the current SSO configuration. A poisoned lock never panics: the
+    /// last written value is recovered and a warning is emitted.
     pub fn get_config(&self) -> Option<SsoConfig> {
-        self.config.read().unwrap().clone()
+        self.config
+            .read()
+            .unwrap_or_else(|poisoned| {
+                tracing::warn!("SSO config lock poisoned; recovering guarded value");
+                poisoned.into_inner()
+            })
+            .clone()
     }
 
     /// Check if SSO is enabled.
     pub fn is_enabled(&self) -> bool {
-        self.config.read().unwrap().is_some()
+        self.config
+            .read()
+            .unwrap_or_else(|poisoned| {
+                tracing::warn!("SSO config lock poisoned; recovering guarded value");
+                poisoned.into_inner()
+            })
+            .is_some()
     }
 
     /// Check if there's a valid cached session (for offline use).
     pub fn has_valid_session(&self) -> bool {
-        if let Some(session) = self.session.read().unwrap().as_ref() {
+        if let Some(session) = self
+            .session
+            .read()
+            .unwrap_or_else(|poisoned| {
+                tracing::warn!("SSO session lock poisoned; recovering guarded value");
+                poisoned.into_inner()
+            })
+            .as_ref()
+        {
             let now = chrono::Utc::now().timestamp();
             // Session is valid for up to 14 days offline
             let offline_limit = 14 * 24 * 60 * 60;
@@ -116,19 +308,33 @@ impl SsoManager {
 
     /// Get the current session.
     pub fn current_session(&self) -> Option<SsoSession> {
-        self.session.read().unwrap().clone()
+        self.session
+            .read()
+            .unwrap_or_else(|poisoned| {
+                tracing::warn!("SSO session lock poisoned; recovering guarded value");
+                poisoned.into_inner()
+            })
+            .clone()
     }
 
     /// Begin OIDC authentication by building the authorization URL.
     pub fn begin_oidc_auth(&self, state: &str) -> Result<String, String> {
-        let config = self.config.read().unwrap().clone()
+        if state.trim().is_empty() {
+            return Err("OIDC state must not be empty".to_string());
+        }
+        let config = self
+            .config
+            .read()
+            .map_err(|_| "SSO config lock is poisoned".to_string())?
+            .clone()
             .ok_or("SSO not configured")?;
         if config.provider_type != "oidc" {
             return Err("Provider type is not OIDC".to_string());
         }
         // Discover endpoints from .well-known/openid-configuration
         let discovery_url = format!("{}/.well-known/openid-configuration", config.issuer_url);
-        let client = reqwest::blocking::Client::new();
+        egress_gate(&discovery_url)?;
+        let client = blocking_http_client()?;
         let discovery: OidcDiscovery = client.get(&discovery_url).send()
             .map_err(|e| format!("OIDC discovery failed: {e}"))?
             .json().map_err(|e| format!("OIDC discovery parse error: {e}"))?;
@@ -142,15 +348,28 @@ impl SsoManager {
             urlencoding::encode(&scopes),
             urlencoding::encode(state),
         );
+        // Remember the exact nonce we put in the authorization URL so the
+        // callback can be matched before a session is ever created.
+        *self
+            .pending_state
+            .write()
+            .map_err(|_| "SSO pending-state lock is poisoned".to_string())? = Some(state.to_string());
         Ok(auth_url)
     }
 
-    /// Complete OIDC authentication with the callback code.
-    pub async fn complete_oidc_auth(&self, code: &str) -> Result<SsoSession, String> {
-        let config = self.config.read().unwrap().clone()
+    /// Complete OIDC authentication with the callback code and `state`.
+    pub async fn complete_oidc_auth(&self, code: &str, state: &str) -> Result<SsoSession, String> {
+        // Fail closed on a missing/mismatched state before any network I/O.
+        self.consume_pending_state(state)?;
+        let config = self
+            .config
+            .read()
+            .map_err(|_| "SSO config lock is poisoned".to_string())?
+            .clone()
             .ok_or("SSO not configured")?;
         let discovery_url = format!("{}/.well-known/openid-configuration", config.issuer_url);
-        let client = reqwest::Client::new();
+        egress_gate(&discovery_url)?;
+        let client = async_http_client()?;
         let discovery: OidcDiscovery = client.get(&discovery_url).send().await
             .map_err(|e| format!("OIDC discovery failed: {e}"))?
             .json().await.map_err(|e| format!("OIDC discovery parse error: {e}"))?;
@@ -165,12 +384,26 @@ impl SsoManager {
         if let Some(ref secret) = config.client_secret {
             form.push(("client_secret", secret.clone()));
         }
+        egress_gate(&discovery.token_endpoint)?;
         let token_resp: OidcTokenResponse = client.post(&discovery.token_endpoint)
             .form(&form).send().await
             .map_err(|e| format!("Token exchange failed: {e}"))?
             .json().await.map_err(|e| format!("Token parse error: {e}"))?;
 
+        // Verify the ID token's RS256 signature against the provider's JWKS
+        // and validate iss/aud/exp before trusting any identity data. The
+        // token came from a confidential, state-bound code exchange, but that
+        // alone is not proof of authorship.
+        verify_id_token_with_jwks(
+            &token_resp.id_token,
+            &discovery.jwks_uri,
+            &config.issuer_url,
+            &config.client_id,
+        )
+        .await?;
+
         // Fetch userinfo
+        egress_gate(&discovery.userinfo_endpoint)?;
         let userinfo: OidcUserInfo = client.get(&discovery.userinfo_endpoint)
             .bearer_auth(&token_resp.access_token).send().await
             .map_err(|e| format!("Userinfo failed: {e}"))?
@@ -189,13 +422,35 @@ impl SsoManager {
             provider_name: config.provider_name,
         };
         self.store_session(&session)?;
-        *self.session.write().unwrap() = Some(session.clone());
+        *self
+            .session
+            .write()
+            .map_err(|_| "SSO session lock is poisoned".to_string())? = Some(session.clone());
         Ok(session)
     }
 
     /// Process a SAML assertion (from the IdP's redirect POST).
+    ///
+    /// The XML parser below cannot verify an XML-DSig signature, so accepting
+    /// its claims would let anyone forge an SSO session. This path is therefore
+    /// disabled in release builds; a local development opt-in exists for
+    /// testing the parser only (`OPENLLM_ALLOW_UNSIGNED_SAML=1` in debug).
     pub fn process_saml_assertion(&self, saml_response_b64: &str) -> Result<SsoSession, String> {
-        let config = self.config.read().unwrap().clone()
+        const UNSIGNED_SAML_ERROR: &str = "SAML signature verification not available; use OIDC";
+        if cfg!(not(debug_assertions))
+            || std::env::var("OPENLLM_ALLOW_UNSIGNED_SAML").ok().as_deref() != Some("1")
+        {
+            return Err(UNSIGNED_SAML_ERROR.to_string());
+        }
+        tracing::warn!(
+            "Processing an UNSIGNED SAML assertion for local development only; \
+             no sso_session is created in release builds"
+        );
+        let config = self
+            .config
+            .read()
+            .map_err(|_| "SSO config lock is poisoned".to_string())?
+            .clone()
             .ok_or("SSO not configured")?;
         let xml_bytes = base64_decode(saml_response_b64)?;
         let assertion = parse_saml_assertion(&xml_bytes)?;
@@ -211,7 +466,10 @@ impl SsoManager {
             provider_name: config.provider_name,
         };
         self.store_session(&session)?;
-        *self.session.write().unwrap() = Some(session.clone());
+        *self
+            .session
+            .write()
+            .map_err(|_| "SSO session lock is poisoned".to_string())? = Some(session.clone());
         Ok(session)
     }
 
@@ -229,7 +487,10 @@ impl SsoManager {
     pub fn sign_out(&self) -> Result<(), String> {
         let conn = Connection::open(&self.db_path).map_err(|e| format!("DB error: {e}"))?;
         conn.execute("DELETE FROM sso_sessions", []).map_err(|e| format!("DB error: {e}"))?;
-        *self.session.write().unwrap() = None;
+        *self
+            .session
+            .write()
+            .map_err(|_| "SSO session lock is poisoned".to_string())? = None;
         Ok(())
     }
 
@@ -292,6 +553,113 @@ impl SsoManager {
         );
         Ok(result.ok())
     }
+}
+
+/// Verify an OIDC ID token end-to-end before any identity data is trusted.
+///
+/// 1. Read `kid`/`alg` from the unverified header (`kid` is only a key selector).
+/// 2. Pin the algorithm to RS256, rejecting `none`/HS256 alg-confusion.
+/// 3. Fetch the provider JWKS from `jwks_uri` and select the key by `kid`.
+/// 4. Verify the RS256 signature and the registered `iss`/`aud`/`exp` claims
+///    with `jsonwebtoken`, then re-check the claims in
+///    [`validate_id_token_claims`] for defence in depth.
+pub async fn verify_id_token_with_jwks(
+    id_token: &str,
+    jwks_uri: &str,
+    issuer: &str,
+    client_id: &str,
+) -> Result<(), String> {
+    let header = decode_header(id_token)
+        .map_err(|e| format!("ID token header parse error: {e}"))?;
+    if header.alg != Algorithm::RS256 {
+        return Err(format!(
+            "Unsupported ID token algorithm '{:?}'; only RS256 is accepted",
+            header.alg
+        ));
+    }
+    let kid = header.kid.ok_or_else(|| {
+        "ID token is missing the kid header; cannot select a JWKS key".to_string()
+    })?;
+
+    egress_gate(jwks_uri)?;
+    let client = async_http_client()?;
+    let jwks: JwkSet = client
+        .get(jwks_uri)
+        .send()
+        .await
+        .map_err(|e| format!("JWKS fetch failed: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("JWKS parse error: {e}"))?;
+
+    let key = jwks
+        .keys
+        .iter()
+        .find(|key| {
+            key.kid.as_deref() == Some(kid.as_str())
+                && key.kty == "RSA"
+                && key.alg.as_deref().unwrap_or("RS256") == "RS256"
+        })
+        .ok_or_else(|| format!("No matching RS256 JWKS key for kid '{kid}'"))?;
+
+    let decoding_key = DecodingKey::from_rsa_components(&key.n, &key.e)
+        .map_err(|e| format!("Invalid RSA key in JWKS: {e}"))?;
+
+    let mut validation = Validation::new(Algorithm::RS256);
+    validation.set_audience(&[client_id]);
+    validation.set_issuer(&[issuer.trim_end_matches('/')]);
+    validation.validate_exp = true;
+
+    decode::<serde_json::Value>(id_token, &decoding_key, &validation)
+        .map_err(|e| format!("ID token signature/claim verification failed: {e}"))?;
+
+    validate_id_token_claims(id_token, issuer, client_id)
+}
+
+/// Validate the audience, issuer and expiry of an OIDC ID token.
+///
+/// The JWT payload is base64url-decoded and its registered claims checked.
+/// This is a claim-only helper (also used by tests); the network-facing OIDC
+/// flow must call [`verify_id_token_with_jwks`] so the RS256 signature is
+/// verified against the provider's JWKS as well.
+pub fn validate_id_token_claims(id_token: &str, issuer: &str, client_id: &str) -> Result<(), String> {
+    let mut parts = id_token.split('.');
+    let header = parts.next().unwrap_or_default();
+    let payload = parts.next().ok_or_else(|| "ID token has no payload".to_string())?;
+    let signature = parts.next().unwrap_or_default();
+    if header.is_empty() || signature.is_empty() || parts.next().is_some() {
+        return Err("Malformed ID token".to_string());
+    }
+    let bytes = base64_decode(payload)?;
+    let claims: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("ID token claims parse error: {e}"))?;
+
+    let normalize_url = |value: &str| value.trim().trim_end_matches('/').to_ascii_lowercase();
+    let token_issuer = claims
+        .get("iss")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "ID token is missing the iss claim".to_string())?;
+    if normalize_url(token_issuer) != normalize_url(issuer) {
+        return Err("ID token issuer does not match the configured issuer".to_string());
+    }
+
+    let audience_ok = match claims.get("aud") {
+        Some(serde_json::Value::String(aud)) => aud == client_id,
+        Some(serde_json::Value::Array(auds)) => auds.iter().any(|a| a.as_str() == Some(client_id)),
+        _ => false,
+    };
+    if !audience_ok {
+        return Err("ID token audience does not include this client_id".to_string());
+    }
+
+    let exp = claims
+        .get("exp")
+        .and_then(|v| v.as_i64())
+        .ok_or_else(|| "ID token is missing the exp claim".to_string())?;
+    if exp <= chrono::Utc::now().timestamp() {
+        return Err("ID token has expired".to_string());
+    }
+    Ok(())
 }
 
 /// Minimal base64 decode for SAML response.
@@ -376,19 +744,21 @@ fn extract_xml_values(xml: &str, tag: &str) -> Vec<String> {
 // ---------------------------------------------------------------------------
 
 /// Configure the SSO provider.
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn configure_sso(
     license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
     sso: tauri::State<'_, SsoManager>,
     config: SsoConfig,
 ) -> Result<(), String> {
     license_manager.require_feature(crate::license_manager::Feature::Sso)?;
-    sso.set_config(config);
+    let expected_redirect = std::env::var("OPENLLM_SSO_REDIRECT_URI").ok();
+    validate_sso_config_with_expected(&config, expected_redirect.as_deref())?;
+    sso.set_config(config)?;
     Ok(())
 }
 
 /// Get the current SSO configuration.
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn get_sso_config(
     license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
     sso: tauri::State<'_, SsoManager>,
@@ -398,7 +768,7 @@ pub fn get_sso_config(
 }
 
 /// Check whether SSO is enabled.
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn is_sso_enabled(
     license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
     sso: tauri::State<'_, SsoManager>,
@@ -408,7 +778,7 @@ pub fn is_sso_enabled(
 }
 
 /// Begin OIDC authentication and return the authorization URL.
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn begin_oidc_auth(
     license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
     sso: tauri::State<'_, SsoManager>,
@@ -418,19 +788,22 @@ pub fn begin_oidc_auth(
     sso.begin_oidc_auth(&state)
 }
 
-/// Complete OIDC authentication with the callback code.
-#[tauri::command]
+/// Complete OIDC authentication with the callback code and the `state` that
+/// `begin_oidc_auth` issued. `state` is a NEW required argument — TS callers
+/// must forward it from the callback URL.
+#[tauri::command(rename_all = "snake_case")]
 pub async fn complete_oidc_auth(
     license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
     sso: tauri::State<'_, SsoManager>,
     code: String,
+    state: String,
 ) -> Result<SsoSession, String> {
     license_manager.require_feature(crate::license_manager::Feature::Sso)?;
-    sso.complete_oidc_auth(&code).await
+    sso.complete_oidc_auth(&code, &state).await
 }
 
 /// Process a SAML response from the IdP.
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn process_saml_response(
     license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
     sso: tauri::State<'_, SsoManager>,
@@ -441,7 +814,7 @@ pub fn process_saml_response(
 }
 
 /// Get the current cached SSO session.
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn get_sso_session(
     license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
     sso: tauri::State<'_, SsoManager>,
@@ -451,7 +824,7 @@ pub fn get_sso_session(
 }
 
 /// Check whether a valid SSO session exists.
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn has_valid_sso_session(
     license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
     sso: tauri::State<'_, SsoManager>,
@@ -461,13 +834,154 @@ pub fn has_valid_sso_session(
 }
 
 /// Sign out and clear the SSO session.
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn sso_sign_out(
     license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
     sso: tauri::State<'_, SsoManager>,
 ) -> Result<(), String> {
     license_manager.require_feature(crate::license_manager::Feature::Sso)?;
     sso.sign_out()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_config() -> SsoConfig {
+        SsoConfig {
+            provider_type: "oidc".to_string(),
+            provider_name: "Okta".to_string(),
+            issuer_url: "https://idp.example.com".to_string(),
+            client_id: "client-123".to_string(),
+            client_secret: Some("super-secret".to_string()),
+            redirect_uri: "https://app.example.com/auth/callback".to_string(),
+            scopes: vec!["openid".to_string(), "email".to_string()],
+            group_tier_mapping: HashMap::new(),
+            enforce_sso: true,
+        }
+    }
+
+    #[test]
+    fn validation_accepts_https_config() {
+        validate_sso_config(&sample_config()).unwrap();
+    }
+
+    #[test]
+    fn validation_rejects_http_issuer_in_release() {
+        let mut config = sample_config();
+        config.issuer_url = "http://idp.example.com".to_string();
+        if cfg!(debug_assertions) {
+            // Local HTTP IdPs remain usable in development builds.
+            assert!(validate_sso_config(&config).is_ok());
+        } else {
+            assert!(validate_sso_config(&config).is_err());
+        }
+    }
+
+    #[test]
+    fn validation_rejects_redirect_mismatch() {
+        let config = sample_config();
+        assert!(
+            validate_sso_config_with_expected(&config, Some("https://app.example.com/other"))
+                .is_err()
+        );
+        assert!(
+            validate_sso_config_with_expected(&config, Some("https://app.example.com/auth/callback/"))
+                .is_ok()
+        );
+        // A non-loopback plain-HTTP callback is unsafe outside development.
+        let mut unsafe_config = sample_config();
+        unsafe_config.redirect_uri = "http://attacker.example.com/callback".to_string();
+        if !cfg!(debug_assertions) {
+            assert!(validate_sso_config(&unsafe_config).is_err());
+        }
+    }
+
+    #[test]
+    fn id_token_claims_validate_issuer_audience_and_expiry() {
+        let payload = serde_json::json!({
+            "iss": "https://idp.example.com",
+            "aud": "client-123",
+            "exp": chrono::Utc::now().timestamp() + 3600,
+        });
+        let encoded = base64::encode(payload.to_string())
+            .replace('+', "-")
+            .replace('/', "_")
+            .trim_end_matches('=')
+            .to_string();
+        let token = format!("header.{encoded}.signature");
+
+        // Trailing slash on the configured issuer is tolerated.
+        validate_id_token_claims(&token, "https://idp.example.com/", "client-123").unwrap();
+        assert!(validate_id_token_claims(&token, "https://evil.example.com", "client-123").is_err());
+        assert!(validate_id_token_claims(&token, "https://idp.example.com", "other-client").is_err());
+
+        let expired = serde_json::json!({
+            "iss": "https://idp.example.com",
+            "aud": ["client-123", "another"],
+            "exp": chrono::Utc::now().timestamp() - 10,
+        });
+        let encoded = base64::encode(expired.to_string())
+            .replace('+', "-")
+            .replace('/', "_")
+            .trim_end_matches('=')
+            .to_string();
+        assert!(validate_id_token_claims(
+            &format!("header.{encoded}.signature"),
+            "https://idp.example.com",
+            "client-123"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn oidc_state_is_single_use_and_must_match() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let manager = SsoManager::new(dir.path().join("sso.db"));
+        assert!(manager.consume_pending_state("x").is_err());
+        *manager
+            .pending_state
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some("expected".to_string());
+        assert!(manager.consume_pending_state("wrong").is_err());
+        // A mismatch consumes the state, so a retry cannot succeed.
+        assert!(manager.consume_pending_state("expected").is_err());
+        *manager
+            .pending_state
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some("expected".to_string());
+        assert!(manager.consume_pending_state("expected").is_ok());
+    }
+
+    #[test]
+    fn unsigned_saml_assertions_are_rejected() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let manager = SsoManager::new(dir.path().join("sso.db"));
+        let result = manager.process_saml_assertion("Zm9v");
+        if !cfg!(debug_assertions)
+            || std::env::var("OPENLLM_ALLOW_UNSIGNED_SAML").ok().as_deref() != Some("1")
+        {
+            assert_eq!(
+                result.unwrap_err(),
+                "SAML signature verification not available; use OIDC"
+            );
+        }
+    }
+
+    #[test]
+    fn config_survives_manager_restart() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("sso.db");
+        let expected = sample_config();
+
+        let manager = SsoManager::new(db_path.clone());
+        manager.set_config(expected.clone()).unwrap();
+        drop(manager);
+
+        let restarted = SsoManager::new(db_path);
+        assert_eq!(restarted.get_config(), Some(expected));
+        assert!(restarted.is_enabled());
+    }
 }
 
 

@@ -14,12 +14,16 @@ describe('App boot flow', () => {
   it('shows hardware information in settings', async () => {
     await navigateTo('settings');
 
-    const hardware = await $('h3*=Hardware Information');
+    const performanceTab = await $('[data-testid="settings-tab-performance"]');
+    await performanceTab.waitForExist({ timeout: 10000 });
+    await performanceTab.click();
+
+    const hardware = await $('//*[@id="hardware"]//h2[contains(., "Your hardware")]');
     await hardware.waitForExist({ timeout: 10000 });
     await expect(hardware).toBeDisplayed();
 
-    const ram = await $('*=SYSTEM RAM');
-    await ram.waitForExist({ timeout: 10000 });
+    const text = await (await $('#hardware')).getText();
+    expect(text).toContain('System memory');
     console.log('Hardware detection rendered in settings');
   });
 });

@@ -4,36 +4,35 @@ import { navigateTo } from './helpers';
 describe('Hardware Detection Tests', () => {
   before(async () => {
     await navigateTo('settings');
+    // The redesigned settings UI moved hardware details into the Performance
+    // tab, under a section titled "Your hardware".
+    const performanceTab = await $('[data-testid="settings-tab-performance"]');
+    await performanceTab.waitForExist({ timeout: 10000 });
+    await performanceTab.click();
+    await browser.pause(500);
   });
 
-  it('should display the Hardware Information section', async () => {
-    const section = await $('h3*=Hardware Information');
+  it('should display the hardware section', async () => {
+    const section = await $('//*[@id="hardware"]//h2[contains(., "Your hardware")]');
     await section.waitForExist({ timeout: 10000 });
     await expect(section).toBeDisplayed();
-    console.log('Hardware Information section found');
+    console.log('Hardware section found');
   });
 
-  it('should detect system RAM', async () => {
-    // The stat-card label renders uppercase via CSS text-transform.
-    const ram = await $('*=SYSTEM RAM');
-    await ram.waitForExist({ timeout: 10000 });
-    const ramText = await ram.getText();
-    console.log('RAM detected:', ramText);
-    expect(ramText).toBeTruthy();
+  it('should detect system memory', async () => {
+    const hardware = await $('#hardware');
+    const text = await hardware.getText();
+    console.log('Hardware summary:', text);
+    expect(text).toContain('System memory');
+    expect(text).toContain('32.0 GB');
   });
 
   it('should detect GPU and VRAM information', async () => {
     // Assert on the mock-backed values, which are unique and deterministic.
-    const gpuValue = await $('*=Mock GPU');
-    await gpuValue.waitForExist({ timeout: 10000 });
-    const gpuText = await gpuValue.getText();
-    console.log('GPU detected:', gpuText);
-    expect(gpuText).toContain('Mock GPU');
-
-    const vramValue = await $('*=16.0 GB');
-    await vramValue.waitForExist({ timeout: 10000 });
-    const vramText = await vramValue.getText();
-    console.log('VRAM detected:', vramText);
-    expect(vramText).toContain('16.0 GB');
+    const hardware = await $('#hardware');
+    const text = await hardware.getText();
+    expect(text).toContain('Mock GPU');
+    expect(text).toContain('16.0 GB');
+    console.log('GPU detected: Mock GPU, VRAM detected: 16.0 GB');
   });
 });

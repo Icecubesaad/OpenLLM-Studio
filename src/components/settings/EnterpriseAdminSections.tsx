@@ -300,7 +300,7 @@ export function SsoSection() {
     setFlowBusy('finish');
     setFlowError(null);
     try {
-      const s = await finishOidc(code.trim());
+      const s = await finishOidc(code.trim(), oidcState.current);
       setSession(s);
       setCode('');
       setAwaitingCode(false);

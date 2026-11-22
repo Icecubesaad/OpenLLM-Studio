@@ -5,9 +5,69 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 
-const D1_QUERY_URL: &str = "https://api.cloudflare.com/client/v4/accounts/760d1df0d4084da63f08748b729501ea/d1/database/51a9d731-58bd-4ba3-aef9-33930e33c506/query";
+/// D1 endpoint template. The account/database identifiers are deployment
+/// configuration, not source-code constants: they come from
+/// `OPENLLM_D1_ACCOUNT_ID` / `OPENLLM_D1_DATABASE_ID` (runtime) with optional
+/// `option_env!` build-time fallbacks. Empty values fail closed.
+pub const D1_QUERY_URL_TEMPLATE: &str =
+    "https://api.cloudflare.com/client/v4/accounts/{account}/d1/database/{database}/query";
+
+/// Non-routable placeholder retained for callers that only need a URL shape
+/// (e.g. egress-policy tests). Real queries never use it — see
+/// [`resolve_d1_query_url`].
+pub const D1_QUERY_URL: &str = "https://api.cloudflare.com/client/v4/accounts/unconfigured/d1/database/unconfigured/query";
 
 const CACHE_TTL_SECS: u64 = 60;
+
+/// Resolve one identifier with runtime-over-compile-time precedence. Empty or
+/// whitespace-only values are treated as unset so the client fails closed.
+fn resolve_identifier(runtime: Option<String>, compile_time: Option<&'static str>) -> Option<String> {
+    runtime
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            compile_time
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        })
+}
+
+/// Build the concrete D1 endpoint, or `None` when either identifier is absent.
+pub fn resolve_d1_query_url() -> Option<String> {
+    let account = resolve_identifier(
+        std::env::var("OPENLLM_D1_ACCOUNT_ID").ok(),
+        option_env!("OPENLLM_D1_ACCOUNT_ID"),
+    )?;
+    let database = resolve_identifier(
+        std::env::var("OPENLLM_D1_DATABASE_ID").ok(),
+        option_env!("OPENLLM_D1_DATABASE_ID"),
+    )?;
+    Some(
+        D1_QUERY_URL_TEMPLATE
+            .replace("{account}", &account)
+            .replace("{database}", &database),
+    )
+}
+
+/// Resolve the D1 token without ever embedding a credential in source.
+/// Runtime `OPENLLM_D1_API_TOKEN` wins, the legacy read-token name is still
+/// honoured for existing deployments, and the optional compile-time value is
+/// the last resort. Returning `None` makes the client fail closed.
+fn resolve_d1_token(
+    runtime: Option<String>,
+    legacy_runtime: Option<String>,
+    compile_time: Option<&'static str>,
+) -> Option<String> {
+    runtime
+        .filter(|value| !value.is_empty())
+        .or_else(|| legacy_runtime.filter(|value| !value.is_empty()))
+        .or_else(|| {
+            compile_time
+                .map(str::to_string)
+                .filter(|value| !value.is_empty())
+        })
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct D1Model {
@@ -66,31 +126,37 @@ fn is_split_gguf_filename(filename: &str) -> bool {
 
 pub struct D1Client {
     client: reqwest::Client,
-    api_token: String,
+    api_token: Option<String>,
+    query_url: Option<String>,
 }
 
 impl D1Client {
     pub fn new() -> Self {
-        // Runtime env var takes priority. Falls back to the dev read token
-        // so D1 works out of the box in both debug and release builds.
-        // For production CI: set OPENLLM_D1_READ_TOKEN at compile time to override.
-        #[cfg(debug_assertions)]
-        let hardcoded_dev_token: Option<String> = Some("OPENLLM_D1_API_TOKEN_NOT_CONFIGURED".to_string());
-        #[cfg(not(debug_assertions))]
-        let hardcoded_dev_token: Option<String> = Some("OPENLLM_D1_API_TOKEN_NOT_CONFIGURED".to_string());
-
-        let token = std::env::var("OPENLLM_D1_READ_TOKEN")
-            .ok()
-            .or(hardcoded_dev_token)
-            .unwrap_or_default();
+        let token = resolve_d1_token(
+            std::env::var("OPENLLM_D1_API_TOKEN").ok(),
+            std::env::var("OPENLLM_D1_READ_TOKEN").ok(),
+            option_env!("OPENLLM_D1_API_TOKEN"),
+        );
         Self {
             client: reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(8))
                 .timeout(Duration::from_secs(20))
+                .redirect(crate::egress::egress_checked_redirect_policy())
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new()),
             api_token: token,
+            query_url: resolve_d1_query_url(),
         }
+    }
+
+    /// Whether a credential was resolved (useful for fail-closed diagnostics).
+    pub fn has_api_token(&self) -> bool {
+        self.api_token.is_some()
+    }
+
+    /// Whether both the token and the account/database identifiers resolved.
+    pub fn is_configured(&self) -> bool {
+        self.api_token.is_some() && self.query_url.is_some()
     }
 
     /// Query D1 for models that fit the user's memory budget.
@@ -388,11 +454,20 @@ impl D1Client {
         &self,
         sql: &str,
     ) -> Result<Vec<T>, AppError> {
-        // If token is empty, gracefully fail rather than leaking credentials
-        if self.api_token.is_empty() {
-            tracing::info!("[D1] No API token configured — D1 queries disabled");
-            return Ok(Vec::new());
-        }
+        // Fail closed when no credential is configured. The model recommender
+        // treats this error as a signal to use its curated offline baseline.
+        let api_token = self.api_token.as_deref().ok_or_else(|| {
+            AppError::RuntimeError(
+                "Cloudflare D1 API token is not configured; set OPENLLM_D1_API_TOKEN at runtime or compile time"
+                    .to_string(),
+            )
+        })?;
+        let query_url = self.query_url.as_deref().ok_or_else(|| {
+            AppError::RuntimeError(
+                "Cloudflare D1 account/database IDs are not configured; set OPENLLM_D1_ACCOUNT_ID and OPENLLM_D1_DATABASE_ID at runtime or compile time"
+                    .to_string(),
+            )
+        })?;
 
         // Check in-memory cache
         {
@@ -417,12 +492,16 @@ impl D1Client {
 
         tracing::info!("[D1] Querying: {}...", &sql[..sql.len().min(120)]);
 
+        // Enforced egress guard. Checked only on a cache miss so cached/offline
+        // recommendations keep working when the network is disabled.
+        crate::egress::ensure_egress_allowed(query_url)?;
+
         let payload = serde_json::json!({ "sql": sql });
 
         let response = self
             .client
-            .post(D1_QUERY_URL)
-            .header("Authorization", format!("Bearer {}", self.api_token))
+            .post(query_url)
+            .header("Authorization", format!("Bearer {}", api_token))
             .header("Content-Type", "application/json")
             .json(&payload)
             .send()
@@ -483,5 +562,120 @@ impl D1Client {
 
         tracing::info!("[D1] Got {} rows", parsed.len());
         Ok(parsed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    static EGRESS_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn token_resolution_precedence() {
+        assert_eq!(
+            resolve_d1_token(
+                Some("runtime".into()),
+                Some("legacy".into()),
+                Some("compile")
+            ),
+            Some("runtime".to_string())
+        );
+        assert_eq!(
+            resolve_d1_token(None, Some("legacy".into()), Some("compile")),
+            Some("legacy".to_string())
+        );
+        assert_eq!(
+            resolve_d1_token(None, None, Some("compile")),
+            Some("compile".to_string())
+        );
+        assert_eq!(resolve_d1_token(None, None, None), None);
+        assert_eq!(resolve_d1_token(Some(String::new()), None, None), None);
+    }
+
+    #[test]
+    fn identifier_resolution_is_runtime_first_and_fails_on_empty() {
+        assert_eq!(
+            resolve_identifier(Some("runtime".into()), Some("compile")),
+            Some("runtime".to_string())
+        );
+        assert_eq!(
+            resolve_identifier(Some("  ".into()), Some("compile")),
+            Some("compile".to_string())
+        );
+        assert_eq!(resolve_identifier(None, Some("")), None);
+        assert_eq!(resolve_identifier(Some(String::new()), None), None);
+        assert_eq!(resolve_identifier(None, None), None);
+    }
+
+    #[test]
+    fn query_url_template_contains_no_hardcoded_identifiers() {
+        let url = D1_QUERY_URL_TEMPLATE
+            .replace("{account}", "acct")
+            .replace("{database}", "db");
+        assert_eq!(
+            url,
+            "https://api.cloudflare.com/client/v4/accounts/acct/d1/database/db/query"
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_token_fails_closed_without_network() {
+        let client = D1Client {
+            client: reqwest::Client::new(),
+            api_token: None,
+            query_url: Some(D1_QUERY_URL.to_string()),
+        };
+        let error = client
+            .query::<D1Model>("SELECT 1")
+            .await
+            .expect_err("missing token must fail closed");
+        assert!(
+            error.to_string().contains("not configured"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_identifiers_fail_closed_without_network() {
+        let client = D1Client {
+            client: reqwest::Client::new(),
+            api_token: Some("unit-test-token".into()),
+            query_url: None,
+        };
+        assert!(!client.is_configured());
+        let error = client
+            .query::<D1Model>("SELECT 1")
+            .await
+            .expect_err("missing account/database IDs must fail closed");
+        assert!(
+            error.to_string().contains("not configured"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn denied_egress_blocks_d1_query_before_network() {
+        let _guard = EGRESS_LOCK.lock().unwrap();
+        crate::egress::set_egress_policy(crate::egress::EgressPolicy {
+            enabled: true,
+            allowlist: Vec::new(),
+            deny_all: true,
+        });
+        let client = D1Client {
+            client: reqwest::Client::new(),
+            api_token: Some("unit-test-token".into()),
+            query_url: Some(D1_QUERY_URL.to_string()),
+        };
+        let error = client
+            .query::<D1Model>("SELECT 1")
+            .await
+            .expect_err("D1 query must be blocked by the egress policy");
+        assert!(
+            error.to_string().contains("Egress"),
+            "unexpected error: {error}"
+        );
+        crate::egress::set_egress_policy(crate::egress::EgressPolicy::default());
     }
 }

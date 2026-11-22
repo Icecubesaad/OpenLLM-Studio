@@ -12,6 +12,16 @@ use crate::team_host::{
 // TeamClient — manages connection to a team host
 // ---------------------------------------------------------------------------
 
+/// Build a client whose redirects are re-gated by the egress policy. The initial
+/// URL of every call below is gated separately; this closes the 302-to-denied-
+/// host gap that `Client::new()`'s default redirect behaviour would leave open.
+fn gated_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .redirect(crate::egress::egress_checked_redirect_policy())
+        .build()
+        .map_err(|e| format!("Failed to create HTTP client: {e}"))
+}
+
 pub struct TeamClient {
     host: RwLock<Option<String>>,
     token: RwLock<Option<String>>,
@@ -122,9 +132,11 @@ impl TeamClient {
     /// Fetch available models from the team host.
     pub async fn fetch_models(&self) -> Result<Vec<SharedModel>, String> {
         let (host, token) = self.connection_info().ok_or("Not connected to a team")?;
-        let client = reqwest::Client::new();
+        let url = format!("{host}/v1/models");
+        crate::egress::ensure_egress_allowed(&url).map_err(|e| e.to_string())?;
+        let client = gated_client()?;
         let resp = client
-            .get(format!("{host}/v1/models"))
+            .get(&url)
             .header("Authorization", format!("Bearer {token}"))
             .send()
             .await
@@ -137,9 +149,11 @@ impl TeamClient {
     /// Fetch shared sessions from the team host.
     pub async fn fetch_shared_sessions(&self) -> Result<Vec<SharedSession>, String> {
         let (host, token) = self.connection_info().ok_or("Not connected to a team")?;
-        let client = reqwest::Client::new();
+        let url = format!("{host}/v1/sessions");
+        crate::egress::ensure_egress_allowed(&url).map_err(|e| e.to_string())?;
+        let client = gated_client()?;
         let resp = client
-            .get(format!("{host}/v1/sessions"))
+            .get(&url)
             .header("Authorization", format!("Bearer {token}"))
             .send()
             .await
@@ -152,9 +166,11 @@ impl TeamClient {
     /// Fetch team config (enforced settings) from the team host.
     pub async fn fetch_team_config(&self) -> Result<TeamConfigResponse, String> {
         let (host, token) = self.connection_info().ok_or("Not connected to a team")?;
-        let client = reqwest::Client::new();
+        let url = format!("{host}/v1/config");
+        crate::egress::ensure_egress_allowed(&url).map_err(|e| e.to_string())?;
+        let client = gated_client()?;
         let resp = client
-            .get(format!("{host}/v1/config"))
+            .get(&url)
             .header("Authorization", format!("Bearer {token}"))
             .send()
             .await
@@ -167,9 +183,11 @@ impl TeamClient {
     /// Validate the connection token against the team host.
     pub async fn validate_connection(&self) -> Result<bool, String> {
         let (host, token) = self.connection_info().ok_or("Not connected to a team")?;
-        let client = reqwest::Client::new();
+        let url = format!("{host}/v1/validate_token");
+        crate::egress::ensure_egress_allowed(&url).map_err(|e| e.to_string())?;
+        let client = gated_client()?;
         let resp = client
-            .post(format!("{host}/v1/validate_token"))
+            .post(&url)
             .json(&serde_json::json!({ "token": token }))
             .send()
             .await
@@ -188,9 +206,11 @@ impl TeamClient {
         title: &str,
     ) -> Result<SharedSession, String> {
         let (host, token) = self.connection_info().ok_or("Not connected to a team")?;
-        let client = reqwest::Client::new();
+        let url = format!("{host}/v1/sessions/share");
+        crate::egress::ensure_egress_allowed(&url).map_err(|e| e.to_string())?;
+        let client = gated_client()?;
         let resp = client
-            .post(format!("{host}/v1/sessions/share"))
+            .post(&url)
             .header("Authorization", format!("Bearer {token}"))
             .json(&serde_json::json!({
                 "session_id": session_id,
@@ -207,9 +227,11 @@ impl TeamClient {
     /// Fetch usage report from the team host (IT admin only).
     pub async fn fetch_usage_report(&self) -> Result<UsageReport, String> {
         let (host, token) = self.connection_info().ok_or("Not connected to a team")?;
-        let client = reqwest::Client::new();
+        let url = format!("{host}/v1/usage");
+        crate::egress::ensure_egress_allowed(&url).map_err(|e| e.to_string())?;
+        let client = gated_client()?;
         let resp = client
-            .get(format!("{host}/v1/usage"))
+            .get(&url)
             .header("Authorization", format!("Bearer {token}"))
             .send()
             .await

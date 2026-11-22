@@ -16,6 +16,13 @@ pub struct LocalModelManifest {
     pub modified_at: String,
     pub source_repo: Option<String>,
     pub source_filename: Option<String>,
+    /// SHA-256 of the model file recorded by the supply-chain notary.
+    /// `default` keeps manifests written before Notary existed readable.
+    #[serde(default)]
+    pub sha256: Option<String>,
+    /// Whether a notary signature was verified for this artifact.
+    #[serde(default)]
+    pub notary_verified: bool,
 }
 
 pub fn models_root_for_app(app_handle: &tauri::AppHandle) -> Result<PathBuf, AppError> {

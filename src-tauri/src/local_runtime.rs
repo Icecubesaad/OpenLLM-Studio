@@ -202,6 +202,13 @@ fn resolve_spec_config(
     (None, false)
 }
 
+/// Gate every cloud-provider / remote-host request against the enforced egress
+/// policy before opening a socket. Local llama-server traffic is intentionally
+/// not gated here: it never leaves the device.
+fn egress_gate(target: &str) -> Result<(), AppError> {
+    crate::egress::ensure_egress_allowed(target)
+}
+
 /// L2.3: parse the `llama-server --version` output into a short version string.
 /// Sample: "version: 1.2.3 (or equivalently commit 4f5e6d7)" or "build: b4567".
 fn parse_runtime_version(stdout: &str) -> Option<String> {
@@ -371,6 +378,9 @@ impl RuntimeManager {
             }
         };
 
+        if egress_gate(&url).is_err() {
+            return false;
+        }
         let timeout = std::time::Duration::from_secs(5);
         let mut request = self.client.get(&url);
         if let Some(key) = api_key {
@@ -401,6 +411,7 @@ impl RuntimeManager {
             }
         };
 
+        egress_gate(&url)?;
         let timeout = std::time::Duration::from_secs(5);
         let mut request = self.client.get(&url);
         if let Some(key) = api_key {
@@ -621,6 +632,29 @@ impl RuntimeManager {
             }
         };
 
+        // P3 — Model & Runtime Notary: verify the artifact before spawning
+        // llama-server. A signed record that fails verification is a hard stop;
+        // an unsigned artifact only warns so existing downloads/dev flow work.
+        match crate::notary::verify_before_load(&model_path, None) {
+            Ok(crate::notary::NotaryDecision::Deny { reason }) => {
+                return Err(AppError::RuntimeError(format!(
+                    "Refusing to load '{}': supply-chain verification failed: {reason}",
+                    model_name
+                )));
+            }
+            Ok(crate::notary::NotaryDecision::Warn { reason }) => {
+                eprintln!("[NOTARY] WARN loading '{}' without a verified signed record: {reason}", model_name);
+            }
+            Ok(crate::notary::NotaryDecision::Allow { trust, .. }) => {
+                eprintln!("[NOTARY] '{}' verified (trust: {trust})", model_name);
+            }
+            Err(error) => {
+                // Verification is best-effort when the artifact cannot be read
+                // at all; the existing spawn path will produce the real error.
+                eprintln!("[NOTARY] pre-load verification unavailable for '{}': {error}", model_name);
+            }
+        }
+
         // Use canonical spawn params derived from hardware detection.
         // Both chat and coding agent share these so the runtime is never
         // restarted when switching between modes.
@@ -745,6 +779,11 @@ impl RuntimeManager {
     ) -> Result<crate::models::ChatCompletionResult, AppError> {
         // Clear stale metrics before this generation
         *self.last_metrics.lock().await = None;
+        // Cloud / remote-provider traffic must pass the enforced egress gate.
+        // The local llama-server endpoint (is_local) stays on this device.
+        if !is_local {
+            egress_gate(&format!("{}/v1/chat/completions", base_url.trim_end_matches('/')))?;
+        }
         // Build the request body, conditionally including tools.
         // GLM-style providers (e.g. the Console backend behind 9router) reject
         // temperatures with more than 2 decimal places ([1210]). Quantize to 2
@@ -1427,9 +1466,11 @@ ws ::= [ \t\n]*"#
             }
         }
 
+        let claude_url = "https://api.anthropic.com/v1/messages";
+        egress_gate(claude_url)?;
         let request_builder = self
             .client
-            .post("https://api.anthropic.com/v1/messages")
+            .post(claude_url)
             .json(&body)
             .header("x-api-key", api_key)
             .header("anthropic-version", "2023-06-01")

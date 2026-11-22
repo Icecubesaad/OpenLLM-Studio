@@ -6,34 +6,33 @@ describe('Model Operations Tests', () => {
     await navigateTo('library');
   });
 
-  it('should display the My Library tab', async () => {
-    const myLibraryTab = await $('button*=My Library');
+  it('should display the My library tab', async () => {
+    const myLibraryTab = await $('#library-tab-my-library');
     await myLibraryTab.waitForExist({ timeout: 10000 });
     await myLibraryTab.click();
     await browser.pause(1000);
 
-    // The mock backend reports one installed model, so the library should
-    // show it (or at minimum the tab content mounts without crashing).
-    const tabActive = await myLibraryTab.getAttribute('class');
-    console.log('My Library tab active class present:', tabActive);
-    expect(tabActive).toBeTruthy();
+    expect(await myLibraryTab.getAttribute('aria-selected')).toBe('true');
+    const panel = await $('#library-panel-my-library');
+    await expect(panel).toBeDisplayed();
+    console.log('My library tab active');
   });
 
   it('should switch to Search tab and back without losing state', async () => {
-    const searchTab = await $('button*=Search');
+    const searchTab = await $('#library-tab-search');
     await searchTab.waitForExist({ timeout: 10000 });
     await searchTab.click();
     await browser.pause(1000);
 
-    const searchInput = await $('input[placeholder*="Search"]');
+    const searchInput = await $('input[aria-label="Search Hugging Face models"]');
     const searchExists = await searchInput.isExisting();
     console.log('Search tab rendered:', searchExists);
+    expect(searchExists).toBe(true);
 
-    const myLibraryTab = await $('button*=My Library');
+    const myLibraryTab = await $('#library-tab-my-library');
     await myLibraryTab.click();
     await browser.pause(1000);
-    const back = await myLibraryTab.isDisplayed();
-    console.log('Returned to My Library:', back);
-    expect(back).toBe(true);
+    expect(await myLibraryTab.getAttribute('aria-selected')).toBe('true');
+    console.log('Returned to My library');
   });
 });

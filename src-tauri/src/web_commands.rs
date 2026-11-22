@@ -46,9 +46,15 @@ pub async fn web_fetch(url: String, max_chars: Option<u32>) -> Result<String, St
         return Err("URL must start with http:// or https://".to_string());
     }
 
+    // Enforced egress guard: fail before any network call when blocked.
+    if let Err(e) = crate::egress::ensure_egress_allowed(&url) {
+        return Err(e.to_string());
+    }
+
     let client = reqwest::Client::builder()
         .user_agent("OpenLLM-Studio/0.2")
         .timeout(std::time::Duration::from_secs(15))
+        .redirect(crate::egress::egress_checked_redirect_policy())
         .build()
         .map_err(|e| format!("Failed to create HTTP client: {}", e))?;
 
@@ -77,26 +83,47 @@ pub async fn web_fetch(url: String, max_chars: Option<u32>) -> Result<String, St
     // Trim whitespace
     let trimmed = markdown.trim().to_string();
 
-    // Apply max_chars limit (truncate intelligently)
-    let limit = max_chars.unwrap_or(8000) as usize;
-    if trimmed.len() > limit {
-        let truncated = &trimmed[..limit];
-        // Find last newline to avoid cutting mid-word
-        if let Some(last_nl) = truncated.rfind('\n') {
-            let cut = &trimmed[..last_nl];
-            return Ok(format!(
-                "{}...\n\n[Content truncated at {} characters]",
-                cut, limit
-            ));
-        }
-        return Ok(format!(
-            "{}...\n\n[Content truncated at {} characters]",
-            &trimmed[..limit.saturating_sub(50)],
-            limit
-        ));
+    // Apply max_chars limit (truncate intelligently, never mid-codepoint).
+    Ok(truncate_markdown(&trimmed, max_chars.unwrap_or(8000) as usize))
+}
+
+/// Truncate converted markdown without slicing through a multibyte character.
+///
+/// `max_chars` is interpreted as a character count (the UI label says
+/// "characters"), and every byte offset is obtained from `char_indices()` so a
+/// renderer-supplied small limit can never panic on a UTF-8 boundary.
+pub fn truncate_markdown(trimmed: &str, limit: usize) -> String {
+    if trimmed.chars().count() <= limit {
+        return trimmed.to_string();
     }
 
-    Ok(trimmed)
+    // Byte offset after exactly `limit` chars — always a valid char boundary.
+    let byte_at = |chars: usize| {
+        trimmed
+            .char_indices()
+            .nth(chars)
+            .map(|(byte_index, _)| byte_index)
+            .unwrap_or(trimmed.len())
+    };
+
+    let head = &trimmed[..byte_at(limit)];
+    if let Some(last_nl) = head.rfind('\n') {
+        // `last_nl` is the byte index of a single-byte '\n', so `..last_nl`
+        // is also a valid boundary.
+        format!(
+            "{}...\n\n[Content truncated at {} characters]",
+            &trimmed[..last_nl], limit
+        )
+    } else {
+        // Step back ~50 chars to avoid a mid-word cut, but for small limits
+        // keep the requested amount instead of collapsing to an empty string.
+        let keep = if limit > 50 { limit - 50 } else { limit };
+        format!(
+            "{}...\n\n[Content truncated at {} characters]",
+            &trimmed[..byte_at(keep)],
+            limit
+        )
+    }
 }
 
 /// Simple HTML tag stripping for non-content elements.
@@ -108,9 +135,20 @@ fn strip_non_content(html: &str) -> String {
     result.to_string()
 }
 
+/// Provider endpoint checked by the egress guard before any search request.
+fn provider_base_url(provider: WebSearchProvider) -> &'static str {
+    match provider {
+        WebSearchProvider::Brave => "https://api.search.brave.com",
+        WebSearchProvider::Tavily => "https://api.tavily.com",
+        WebSearchProvider::TinyFish => "https://api.search.tinyfish.ai",
+        WebSearchProvider::Firecrawl => "https://api.firecrawl.dev",
+    }
+}
+
 fn build_search_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
+        .redirect(crate::egress::egress_checked_redirect_policy())
         .build()
         .map_err(|e| format!("Failed to create HTTP client: {}", e))
 }
@@ -182,6 +220,11 @@ pub async fn web_search(
             "{} API key is not configured. Set it in Settings > API Keys.",
             provider.as_str()
         ));
+    }
+
+    // Enforced egress guard: check the provider endpoint before any request.
+    if let Err(e) = crate::egress::ensure_egress_allowed(provider_base_url(provider)) {
+        return Err(e.to_string());
     }
 
     let client = build_search_client()?;
@@ -501,4 +544,38 @@ async fn search_firecrawl(
         .map_err(|e| format!("Failed to parse Firecrawl response: {}", e))?;
 
     Ok(parse_provider_results(&body, query))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncation_never_splits_a_multibyte_character() {
+        // Each '界' is 3 bytes. Byte slicing at 1/2/4 would panic or corrupt.
+        let text = "界界界界界界界界界界界界";
+        for limit in [1usize, 2, 4, 7, 11] {
+            let out = truncate_markdown(text, limit);
+            let head = out.split("...\n\n").next().unwrap();
+            assert_eq!(
+                head.chars().count(),
+                limit,
+                "limit {limit} should keep {limit} chars, got {head:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn truncation_cuts_at_last_newline_without_panicking_on_multibyte_text() {
+        let text = "第一行很长的内容\n第二行内容";
+        let out = truncate_markdown(text, 10);
+        assert!(out.contains("[Content truncated at 10 characters]"));
+        assert!(out.starts_with("第一行很长的内容..."), "{out:?}");
+    }
+
+    #[test]
+    fn truncation_leaves_short_text_untouched() {
+        let text = "短文本止";
+        assert_eq!(truncate_markdown(text, 100), text);
+    }
 }

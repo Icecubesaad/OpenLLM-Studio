@@ -6,7 +6,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 pub const DATABASE_FILE_NAME: &str = "openllm_studio.db";
-pub const LATEST_SCHEMA_VERSION: i32 = 24;
+pub const LATEST_SCHEMA_VERSION: i32 = 25;
 
 /// Build the one database path owned by the native runtime.
 pub fn canonical_database_path(app_data_dir: impl AsRef<Path>) -> PathBuf {
@@ -272,13 +272,29 @@ pub fn ensure_complete_schema(conn: &Connection) -> Result<(), String> {
     )?;
     crate::team_host::ensure_team_schema(conn)?;
 
+    // Full PROVE receipt schema (migrations 013 + 040) so a fresh database is
+    // audit-ready on first boot: `audit_logger` selects and inserts all 17
+    // canonical columns on every read/write. The extra `immutable` column is
+    // retained for legacy readers that still expect it.
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS audit_events (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             event_type TEXT NOT NULL,
+            severity TEXT NOT NULL DEFAULT 'info',
             user_id TEXT,
+            session_id TEXT,
+            conversation_id TEXT,
             details TEXT NOT NULL,
-            timestamp INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+            ip_address TEXT,
+            timestamp TEXT NOT NULL DEFAULT '',
+            integrity_hash TEXT,
+            prev_hash TEXT,
+            receipt_sig TEXT,
+            chain_index INTEGER,
+            correlation_id TEXT,
+            actor_id TEXT,
+            tool_name TEXT,
+            decision TEXT,
             immutable INTEGER NOT NULL DEFAULT 1
         );
 
@@ -310,12 +326,26 @@ pub fn ensure_complete_schema(conn: &Connection) -> Result<(), String> {
 
     for (table, columns) in [
         (
+            // Match migrations 013 + 040 exactly so a partial/legacy table is
+            // repaired to the full canonical schema. See feature_migrations.rs.
             "audit_events",
             vec![
                 ("event_type", "TEXT NOT NULL DEFAULT ''"),
+                ("severity", "TEXT NOT NULL DEFAULT 'info'"),
                 ("user_id", "TEXT"),
+                ("session_id", "TEXT"),
+                ("conversation_id", "TEXT"),
                 ("details", "TEXT NOT NULL DEFAULT ''"),
-                ("timestamp", "INTEGER NOT NULL DEFAULT 0"),
+                ("ip_address", "TEXT"),
+                ("timestamp", "TEXT NOT NULL DEFAULT ''"),
+                ("integrity_hash", "TEXT"),
+                ("prev_hash", "TEXT"),
+                ("receipt_sig", "TEXT"),
+                ("chain_index", "INTEGER"),
+                ("correlation_id", "TEXT"),
+                ("actor_id", "TEXT"),
+                ("tool_name", "TEXT"),
+                ("decision", "TEXT"),
                 ("immutable", "INTEGER NOT NULL DEFAULT 1"),
             ],
         ),
@@ -351,8 +381,13 @@ pub fn ensure_complete_schema(conn: &Connection) -> Result<(), String> {
 
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_audit_event_type ON audit_events(event_type);
+         CREATE INDEX IF NOT EXISTS idx_audit_severity ON audit_events(severity);
          CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit_events(timestamp);
          CREATE INDEX IF NOT EXISTS idx_audit_user ON audit_events(user_id);
+         CREATE INDEX IF NOT EXISTS idx_audit_session ON audit_events(session_id);
+         CREATE INDEX IF NOT EXISTS idx_audit_conversation ON audit_events(conversation_id);
+         CREATE INDEX IF NOT EXISTS idx_audit_chain_index ON audit_events(chain_index);
+         CREATE INDEX IF NOT EXISTS idx_audit_correlation ON audit_events(correlation_id);
          CREATE INDEX IF NOT EXISTS idx_usage_user ON usage_metrics(user_id);
          CREATE INDEX IF NOT EXISTS idx_usage_model ON usage_metrics(model_name);
          CREATE INDEX IF NOT EXISTS idx_usage_created ON usage_metrics(created_at);

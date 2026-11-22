@@ -10,6 +10,8 @@ pub struct LogRedirectGuards {
 
 const MAX_LOG_SIZE: u64 = 10 * 1024 * 1024; // 10MB
 const MAX_LOG_FILES: usize = 5;
+const MAX_CRASH_REPORTS: usize = 10;
+const CRASH_REPORT_MAX_AGE_SECS: u64 = 30 * 24 * 60 * 60;
 
 fn rotate_logs(logs_dir: &Path) -> Result<(), String> {
     let log_path = logs_dir.join("openllm-studio.log");
@@ -39,7 +41,9 @@ pub fn get_crash_log(
     app: tauri::AppHandle,
     max_lines: Option<usize>,
 ) -> Result<String, String> {
-    collect_crash_log(&app, max_lines.unwrap_or(200))
+    let collected = collect_crash_log(&app, max_lines.unwrap_or(200))?;
+    // The renderer-facing diagnostics view must never receive raw credentials.
+    Ok(sanitize_crash_log(&collected))
 }
 
 fn collect_crash_log(app: &tauri::AppHandle, max: usize) -> Result<String, String> {
@@ -77,12 +81,55 @@ fn collect_crash_log(app: &tauri::AppHandle, max: usize) -> Result<String, Strin
     Ok(tail.into_iter().rev().collect::<Vec<_>>().join("\n"))
 }
 
-/// Scrub likely secrets (API keys, bearer tokens, passwords) out of a crash
-/// log before it is persisted or uploaded. Mirrors the TS `redactSecrets`
-/// helper so the payload that leaves the machine never carries credentials.
+/// Retain only the newest 10 crash reports and drop reports older than 30 days.
+/// Best-effort by design: a cleanup failure must never block app startup.
+fn cleanup_crash_reports(reports_dir: &Path) -> Result<(), String> {
+    if !reports_dir.is_dir() {
+        return Ok(());
+    }
+    let mut reports: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    for entry in fs::read_dir(reports_dir)
+        .map_err(|e| format!("Failed to read crash reports directory: {e}"))?
+    {
+        let entry = entry.map_err(|e| format!("Failed to read crash report entry: {e}"))?;
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with("crash-") || !name.ends_with(".json") {
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        reports.push((modified, entry.path()));
+    }
+    reports.sort_by(|a, b| b.0.cmp(&a.0));
+    let cutoff = std::time::SystemTime::now()
+        .checked_sub(std::time::Duration::from_secs(CRASH_REPORT_MAX_AGE_SECS))
+        .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+    for (index, (modified, path)) in reports.into_iter().enumerate() {
+        if index >= MAX_CRASH_REPORTS || modified < cutoff {
+            let _ = fs::remove_file(&path);
+        }
+    }
+    Ok(())
+}
+
+/// Scrub secrets **and** PHI/PII (SSN, MRN, long digit sequences, emails) out
+/// of a crash log before it is persisted or uploaded. Mirrors the TS
+/// `redactSecrets` helper so the payload that leaves the machine never carries
+/// credentials or patient/subject identifiers. Applied at read time
+/// (`get_crash_log`) and again at write time (`write_sanitized_report`).
 pub fn sanitize_crash_log(text: &str) -> String {
     let mut result = text.to_string();
     let patterns: &[(&str, &str)] = &[
+        // Email addresses (before long-digit rules, which cannot match them).
+        (r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", "[REDACTED_EMAIL]"),
+        // US Social Security numbers: 123-45-6789.
+        (r"\b\d{3}-\d{2}-\d{4}\b", "[REDACTED_SSN]"),
+        // Medical record numbers: "MRN: 884219", "MRN #A-12345", etc.
+        (r"(?i)(\bmrn\b|\bmedical record (?:number|no\.?))\s*[:#]?\s*[A-Za-z0-9-]{4,}", "$1: [REDACTED_MRN]"),
+        // Long digit sequences (account/phone/record IDs with 9+ digits).
+        (r"\b\d{9,}\b", "[REDACTED_NUMBER]"),
         // OpenAI-style keys: sk- followed by 20+ base64 chars
         (r"sk-[A-Za-z0-9_-]{20,}", "sk-[REDACTED]"),
         // Bearer / Authorization headers
@@ -102,6 +149,14 @@ pub fn sanitize_crash_log(text: &str) -> String {
         result = re.replace_all(&result, *replacement).to_string();
     }
     result
+}
+
+/// Serialize a crash report and scrub the *entire* payload one final time
+/// before it hits disk. `context` and any other free-form caller field can
+/// carry PHI/PII even when the captured log lines were already sanitized.
+fn write_sanitized_report(path: &Path, payload: &serde_json::Value) -> std::io::Result<()> {
+    let serialized = serde_json::to_string_pretty(payload).unwrap_or_default();
+    std::fs::write(path, sanitize_crash_log(&serialized))
 }
 
 #[derive(serde::Serialize)]
@@ -134,12 +189,15 @@ pub async fn report_crash(
         Ok(log) => log,
         Err(_) => String::new(),
     };
+    // Sanitize at capture time as well as at write time below: the context is
+    // renderer-supplied and must never reach disk (or the sink) unredacted.
     let sanitized = sanitize_crash_log(&body);
+    let sanitized_context = sanitize_crash_log(&context.unwrap_or_default());
 
     // Prefer an explicit env var; fall back to the enterprise_config key/value
     // store (same table team settings use), then disabled.
+    let db_path = app.path().app_data_dir().ok().map(|d| d.join("openllm_studio.db"));
     let sink_url = std::env::var("OPENLLM_CRASH_REPORT_URL").ok().filter(|s| !s.is_empty()).or_else(|| {
-        let db_path = app.path().app_data_dir().ok().map(|d| d.join("openllm_studio.db"));
         db_path.as_ref().and_then(|p| {
             rusqlite::Connection::open(p).ok().and_then(|conn| {
                 conn.query_row(
@@ -163,23 +221,37 @@ pub async fn report_crash(
         "platform": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "timestamp": chrono::Utc::now().to_rfc3339(),
-        "context": context.unwrap_or_default(),
+        "context": sanitized_context,
         "log": sanitized,
     });
 
-    let written = std::fs::write(&file_path, serde_json::to_string_pretty(&payload).unwrap_or_default()).is_ok();
+    // Final write-time scrub of the whole payload (defence in depth: any
+    // future field added above is covered without another call-site change).
+    let written = write_sanitized_report(&file_path, &payload).is_ok();
 
     let mut uploaded = false;
     let mut error: Option<String> = None;
     if let Some(url) = sink_url {
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(10))
-            .build()
-            .map_err(|e| e.to_string())?;
-        match client.post(&url).json(&payload).send().await {
-            Ok(resp) if resp.status().is_success() => uploaded = true,
-            Ok(resp) => error = Some(format!("Sink responded {}", resp.status())),
-            Err(e) => error = Some(e.to_string()),
+        // Enforced egress guard: honour the persisted policy when available.
+        // Upload is best-effort — a denial is reported but never fails the
+        // local crash-report write.
+        match crate::egress::ensure_egress_allowed_for(db_path.as_deref(), &url) {
+            Ok(()) => {
+                let client = reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(10))
+                    .redirect(crate::egress::egress_checked_redirect_policy())
+                    .build()
+                    .map_err(|e| e.to_string())?;
+                match client.post(&url).json(&payload).send().await {
+                    Ok(resp) if resp.status().is_success() => uploaded = true,
+                    Ok(resp) => error = Some(format!("Sink responded {}", resp.status())),
+                    Err(e) => error = Some(e.to_string()),
+                }
+            }
+            Err(e) => {
+                tracing::warn!("[app_logging] crash report upload blocked by egress policy");
+                error = Some(e.to_string());
+            }
         }
     }
 
@@ -211,9 +283,74 @@ mod tests {
     }
 
     #[test]
+    fn sanitize_redacts_phi_and_pii() {
+        let dirty = concat!(
+            "patient jane.doe@example.com called from 555-123-4567\n",
+            "ssn 123-45-6789 mrn: 884219\n",
+            "account 9876543210 and medical record no. A-998877\n",
+        );
+        let clean = sanitize_crash_log(dirty);
+        assert!(!clean.contains("jane.doe@example.com"));
+        assert!(!clean.contains("123-45-6789"));
+        assert!(!clean.contains("884219"));
+        assert!(!clean.contains("9876543210"));
+        assert!(!clean.contains("A-998877"));
+        assert!(clean.contains("[REDACTED_EMAIL]"));
+        assert!(clean.contains("[REDACTED_SSN]"));
+        assert!(clean.contains("[REDACTED_MRN]"));
+        assert!(clean.contains("[REDACTED_NUMBER]"));
+    }
+
+    #[test]
+    fn write_time_sanitization_scrubs_context_field() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("crash-sanitized.json");
+        let payload = serde_json::json!({
+            "report_id": "r1",
+            "context": "Patient MRN: 884219, jane.doe@example.com",
+            "log": "INFO agent step 3 completed",
+        });
+        write_sanitized_report(&path, &payload).unwrap();
+        let on_disk = std::fs::read_to_string(&path).unwrap();
+        assert!(!on_disk.contains("884219"));
+        assert!(!on_disk.contains("jane.doe@example.com"));
+        assert!(on_disk.contains("[REDACTED_MRN]"));
+        assert!(on_disk.contains("[REDACTED_EMAIL]"));
+        // Normal diagnostics remain readable.
+        assert!(on_disk.contains("agent step 3 completed"));
+    }
+
+    #[test]
     fn sanitize_keeps_innocuous_logs() {
         let log = "INFO agent step 3 completed in 42ms\n";
         assert_eq!(sanitize_crash_log(log), log);
+    }
+
+    #[test]
+    fn sanitize_redacts_api_key_string() {
+        let key = "sk-proj-A1B2C3D4E5F6G7H8I9J0K1L2";
+        let log = format!("provider request failed with api_key={key} while loading model");
+        let cleaned = sanitize_crash_log(&log);
+        assert!(!cleaned.contains(key));
+        assert!(cleaned.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn crash_report_retention_keeps_newest_ten() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for i in 0..14 {
+            std::fs::write(dir.path().join(format!("crash-{i}.json")), "{}").unwrap();
+        }
+        std::fs::write(dir.path().join("keep-me.txt"), "keep").unwrap();
+
+        cleanup_crash_reports(dir.path()).unwrap();
+        let reports: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("crash-"))
+            .collect();
+        assert_eq!(reports.len(), MAX_CRASH_REPORTS);
+        assert!(dir.path().join("keep-me.txt").exists());
     }
 }
 
@@ -223,6 +360,9 @@ pub fn init_logging(app_data_dir: &Path) -> Result<(LogRedirectGuards, PathBuf),
         .map_err(|e| format!("Failed to create logs directory: {}", e))?;
 
     rotate_logs(&logs_dir)?;
+
+    // Bound crash-report storage on startup; failures are non-fatal.
+    let _ = cleanup_crash_reports(&app_data_dir.join("crash-reports"));
 
     let log_path = logs_dir.join("openllm-studio.log");
     let stdout_file = OpenOptions::new()

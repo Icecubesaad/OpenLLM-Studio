@@ -99,6 +99,11 @@ pub struct McpManager {
 }
 
 impl McpManager {
+    /// Database path used by the command boundary for governance checks.
+    pub fn db_path(&self) -> &Path {
+        &self.db_path
+    }
+
     pub fn new(db_path: PathBuf) -> Self {
         Self {
             servers: Arc::new(RwLock::new(HashMap::new())),
@@ -1079,6 +1084,7 @@ mod tests {
             url: String::new(),
             env: HashMap::new(),
             marketplace_id: Some("filesystem".to_string()),
+            ..Default::default()
         }
     }
 
@@ -1458,6 +1464,7 @@ mod tests {
                     url: String::new(),
                     env: HashMap::new(),
                     marketplace_id: None,
+                    ..Default::default()
                 },
                 transport: McpTransport::from_stdio_for_test(transport, Duration::from_secs(1)),
                 tools: Vec::new(),
@@ -1525,6 +1532,7 @@ mod tests {
                     url: String::new(),
                     env: HashMap::new(),
                     marketplace_id: None,
+                    ..Default::default()
                 },
                 transport: McpTransport::from_stdio_for_test(transport, Duration::from_secs(1)),
                 tools: Vec::new(),

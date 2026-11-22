@@ -1,10 +1,127 @@
 use crate::mcp::config;
+use crate::mcp::config::McpServerConfig;
 use crate::mcp::manager::{
     decode_namespace_component, namespace_tool_name, try_namespace_tool_name, McpManager,
     McpStartResult,
 };
 use crate::permissions::Permission;
 use crate::policy::WorkspaceState;
+use std::path::Path;
+use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard};
+
+/// Serializes "governance validation -> manager start/test" against every
+/// in-process MCP config mutation (`mcp_save_config` and
+/// `mcp_import_from_claude_cursor` take the same gate). `McpManager` re-reads
+/// the merged config from disk inside its own operation lock, so holding this
+/// gate across that call closes the renderer-controlled TOCTOU window between
+/// validating one config and starting from another.
+static MCP_CONFIG_GATE: AsyncMutex<()> = AsyncMutex::const_new(());
+
+struct GovernedConfigGuard {
+    _gate: AsyncMutexGuard<'static, ()>,
+    config: crate::mcp::config::McpConfig,
+}
+
+/// Load and governance-validate the merged config, keeping the config gate
+/// held until the caller has finished the manager operation.
+async fn governed_config_for_operation(
+    db_path: &Path,
+    root: Option<&str>,
+) -> Result<GovernedConfigGuard, String> {
+    let gate = MCP_CONFIG_GATE.lock().await;
+    let config = config::load_merged_config(root)?;
+    enforce_mcp_governance(db_path, &config.servers)?;
+    Ok(GovernedConfigGuard {
+        _gate: gate,
+        config,
+    })
+}
+
+/// Detect an out-of-band config swap that happened after validation but before
+/// the manager's own disk reload. The gate covers in-process writers; this
+/// check additionally catches a config replaced by another process.
+fn config_unchanged_since_validation(
+    db_path: &Path,
+    root: Option<&str>,
+    validated: &crate::mcp::config::McpConfig,
+) -> Result<(), String> {
+    let current = config::load_merged_config(root)?;
+    if current.servers != validated.servers {
+        return Err(
+            "MCP config changed between governance validation and server start; \
+             refusing to run unverified servers"
+                .to_string(),
+        );
+    }
+    enforce_mcp_governance(db_path, &current.servers)
+}
+
+/// `npx -y` downloads and executes whatever the registry currently serves.
+/// Under governance that is only acceptable with an exact version and a
+/// checksum recorded alongside the server entry.
+fn is_unpinned_fetch(command: &str, args: &[String]) -> bool {
+    let base = Path::new(command)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(command)
+        .to_ascii_lowercase();
+    let is_npx = matches!(base.as_str(), "npx" | "npx.cmd" | "npx.exe");
+    is_npx && args.iter().any(|arg| arg == "-y" || arg == "--yes")
+}
+
+/// Pure validation of governed MCP registry entries. Standalone installs never
+/// call this function; governed installs fail closed on any unapproved or
+/// unpinned server.
+fn validate_governed_servers(servers: &[McpServerConfig]) -> Result<(), String> {
+    for server in servers {
+        if !server.approved {
+            return Err(format!(
+                "MCP server '{}' is not approved by an administrator; an owner/admin must review it before it can start.",
+                server.name
+            ));
+        }
+        if server.approved_by.as_deref().unwrap_or("").trim().is_empty()
+            || server
+                .approved_at
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .is_empty()
+        {
+            return Err(format!(
+                "MCP server '{}' is missing approval metadata (approved_by / approved_at).",
+                server.name
+            ));
+        }
+        if is_unpinned_fetch(&server.command, &server.args)
+            && (server.version_pin.as_deref().unwrap_or("").trim().is_empty()
+                || server.sha256.as_deref().unwrap_or("").trim().is_empty())
+        {
+            return Err(format!(
+                "MCP server '{}' uses 'npx -y' without a version_pin and sha256; pin and verify the package under governance.",
+                server.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Governance gate shared by MCP start and config-save commands.
+fn enforce_mcp_governance(db_path: &Path, servers: &[McpServerConfig]) -> Result<(), String> {
+    use crate::team_host::rbac as rbac;
+
+    let conn = rbac::open_governance_db(db_path)?;
+    if !rbac::governance_configured(&conn) {
+        // Dev / standalone behaviour is deliberately unchanged.
+        return Ok(());
+    }
+    // The actor is resolved from the signed licence / SSO session inside rbac;
+    // a renderer-supplied email claim is never trusted under governance.
+    let actor = rbac::resolve_authoritative_claim(&conn);
+    rbac::require_permission(&conn, &actor, rbac::Permission::PolicyWrite)
+        .map_err(|e| e.to_string())?;
+    validate_governed_servers(servers)
+}
 
 #[tauri::command]
 pub async fn mcp_list_servers(
@@ -25,7 +142,20 @@ pub async fn mcp_start_all(
     let _transition = workspace_state.lock_transition().await;
     let root = workspace_state.get()?;
     let root = root.to_string_lossy().into_owned();
-    Ok(manager.start_all(Some(&root)).await)
+    let governed = governed_config_for_operation(manager.db_path(), Some(&root)).await?;
+    let result = manager.start_all(Some(&root)).await;
+    if let Err(error) = config_unchanged_since_validation(
+        manager.db_path(),
+        Some(&root),
+        &governed.config,
+    ) {
+        // Roll back anything this call started from the swapped config.
+        for name in &result.started {
+            let _ = manager.stop_server(name, Some(&root)).await;
+        }
+        return Err(error);
+    }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -57,7 +187,17 @@ pub async fn mcp_start_server(
     }
     let root = workspace_state.get()?;
     let root = root.to_string_lossy().into_owned();
-    manager.start_one(&name, Some(&root)).await
+    let governed = governed_config_for_operation(manager.db_path(), Some(&root)).await?;
+    let result = manager.start_one(&name, Some(&root)).await;
+    if let Err(error) = config_unchanged_since_validation(
+        manager.db_path(),
+        Some(&root),
+        &governed.config,
+    ) {
+        let _ = manager.stop_server(&name, Some(&root)).await;
+        return Err(error);
+    }
+    result
 }
 
 #[tauri::command]
@@ -69,7 +209,19 @@ pub async fn mcp_test_connection(
     let _transition = workspace_state.lock_transition().await;
     let root = workspace_state.get()?;
     let root = root.to_string_lossy().into_owned();
-    manager.test_connection(&name, Some(&root)).await
+    // A connection test spawns/probes the configured server, so it is a start
+    // path for governance purposes and must be gated like start_one.
+    let governed = governed_config_for_operation(manager.db_path(), Some(&root)).await?;
+    let result = manager.test_connection(&name, Some(&root)).await;
+    if let Err(error) = config_unchanged_since_validation(
+        manager.db_path(),
+        Some(&root),
+        &governed.config,
+    ) {
+        let _ = manager.stop_server(&name, Some(&root)).await;
+        return Err(error);
+    }
+    result
 }
 
 #[tauri::command]
@@ -273,6 +425,9 @@ pub async fn mcp_import_from_claude_cursor(
     workspace_state: tauri::State<'_, WorkspaceState>,
 ) -> Result<Vec<String>, String> {
     let _transition = workspace_state.lock_transition().await;
+    // Same gate as the start/test paths: a config import must not race a
+    // validation that is about to start servers.
+    let _config_guard = MCP_CONFIG_GATE.lock().await;
     let workspace_root = workspace_state.require_exact_workspace(&workspace_root)?;
     config::import_from_claude_cursor(&source_path, &workspace_root)
 }
@@ -299,11 +454,15 @@ pub async fn mcp_get_project_overrides(
 
 #[tauri::command]
 pub async fn mcp_save_config(
+    manager: tauri::State<'_, McpManager>,
     config: crate::mcp::config::McpConfig,
     workspace_root: Option<String>,
     workspace_state: tauri::State<'_, WorkspaceState>,
 ) -> Result<(), String> {
     let _transition = workspace_state.lock_transition().await;
+    // Hold the config gate across the write so no validated start path can
+    // reload a different config between its check and the manager operation.
+    let _config_guard = MCP_CONFIG_GATE.lock().await;
     let workspace_root = match workspace_root {
         Some(root) => Some(
             workspace_state
@@ -320,6 +479,7 @@ pub async fn mcp_save_config(
             None
         }
     };
+    enforce_mcp_governance(manager.db_path(), &config.servers)?;
     config::save_config(&config, workspace_root.as_deref())
 }
 
@@ -340,6 +500,104 @@ fn validate_optional_workspace(
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    fn governed_server() -> McpServerConfig {
+        McpServerConfig {
+            name: "approved-server".to_string(),
+            transport: "stdio".to_string(),
+            command: "npx".to_string(),
+            args: vec!["-y".to_string(), "@scope/pkg@1.2.3".to_string()],
+            approved: true,
+            approved_by: Some("admin@example.com".to_string()),
+            approved_at: Some("2026-11-22T00:00:00Z".to_string()),
+            version_pin: Some("@scope/pkg@1.2.3".to_string()),
+            sha256: Some("a".repeat(64)),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn governed_registry_accepts_approved_and_pinned_server() {
+        assert!(validate_governed_servers(&[governed_server()]).is_ok());
+    }
+
+    #[test]
+    fn connection_test_governance_gate_rejects_unapproved_server() {
+        // `mcp_test_connection` now runs the same gate as the start paths.
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("gov.db");
+        let conn = crate::team_host::rbac::open_governance_db(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS user_profile (id INTEGER PRIMARY KEY, email TEXT);
+             CREATE TABLE IF NOT EXISTS team_members (
+                 email TEXT, role TEXT, status TEXT, joined_at INTEGER
+             );
+             CREATE TABLE IF NOT EXISTS licenses_v2 (
+                 email TEXT, metadata TEXT, expires_at INTEGER,
+                 activated_at INTEGER, seat_limit INTEGER
+             );
+             CREATE TABLE IF NOT EXISTS sso_sessions (email TEXT, expires_at INTEGER);",
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE team_identity SET owner_email = 'owner@example.com' WHERE id = 1",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO team_members (email, role, status, joined_at)
+             VALUES ('owner@example.com', 'admin', 'active', 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO user_profile (id, email) VALUES (1, 'owner@example.com')",
+            [],
+        )
+        .unwrap();
+
+        assert!(enforce_mcp_governance(&db, &[governed_server()]).is_ok());
+        let mut unapproved = governed_server();
+        unapproved.approved = false;
+        let error = enforce_mcp_governance(&db, &[unapproved]).unwrap_err();
+        assert!(error.contains("not approved"), "{error}");
+    }
+
+    #[test]
+    fn governed_registry_rejects_unapproved_server() {
+        let mut server = governed_server();
+        server.approved = false;
+        let error = validate_governed_servers(&[server]).unwrap_err();
+        assert!(error.contains("not approved"), "{error}");
+    }
+
+    #[test]
+    fn governed_registry_rejects_approval_without_metadata() {
+        let mut server = governed_server();
+        server.approved_by = None;
+        let error = validate_governed_servers(&[server]).unwrap_err();
+        assert!(error.contains("approval metadata"), "{error}");
+    }
+
+    #[test]
+    fn governed_registry_rejects_unpinned_npx_fetch() {
+        let mut server = governed_server();
+        server.version_pin = None;
+        let error = validate_governed_servers(&[server]).unwrap_err();
+        assert!(error.contains("npx -y"), "{error}");
+
+        let mut server = governed_server();
+        server.sha256 = None;
+        assert!(validate_governed_servers(&[server]).is_err());
+    }
+
+    #[test]
+    fn npx_without_yes_flag_is_not_a_fetch_command() {
+        let mut server = governed_server();
+        server.args = vec!["@scope/pkg@1.2.3".to_string()];
+        assert!(is_unpinned_fetch(&server.command, &server.args) == false);
+        assert!(validate_governed_servers(&[server]).is_ok());
+    }
 
     #[test]
     fn raw_mcp_permission_does_not_fall_back_to_bare_tool_name() {

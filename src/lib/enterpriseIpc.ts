@@ -150,8 +150,8 @@ export async function loadSsoSession(): Promise<SsoSessionView | null> {
   return normalizeSession(await invoke<unknown>('get_sso_session'));
 }
 
-export async function finishOidc(code: string): Promise<SsoSessionView | null> {
-  return normalizeSession(await invoke<unknown>('complete_oidc_auth', { code }));
+export async function finishOidc(code: string, state: string): Promise<SsoSessionView | null> {
+  return normalizeSession(await invoke<unknown>('complete_oidc_auth', { code, state }));
 }
 
 export async function startOidc(state: string): Promise<string> {
@@ -304,4 +304,492 @@ export function isValidHttpUrl(value: string): boolean {
 
 export function isLikelyEmail(value: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+}
+
+// ---------------------------------------------------------------------------
+// ADOPT pillar adapters.
+//
+// These commands are also wrapped in `lib/tauri.ts` (which calls the real Tauri
+// bridge). The adapters here go through the shim so they work in browser dev
+// mode and normalise snake_case Rust structs to camelCase views. Inputs are
+// sent in both key styles by `toWire`.
+// ---------------------------------------------------------------------------
+
+/** `invoke` expects a record of arguments; `toWire` is typed as unknown. */
+function wireArgs(value: unknown): Record<string, unknown> {
+  return toWire(value) as Record<string, unknown>;
+}
+
+export type RbacRoleView = 'owner' | 'admin' | 'member' | 'viewer';
+
+export interface PermissionView {
+  role: RbacRoleView;
+  permissions: string[];
+  actor: { email: string; role: RbacRoleView; source: string } | null;
+  enforceSso: boolean;
+}
+
+export interface RbacPolicyView {
+  ownerEmail: string | null;
+  enforceSso: boolean;
+  matrix: Array<{ role: RbacRoleView; permissions: string[] }>;
+}
+
+export interface SsoEnforcementView {
+  enforced: boolean;
+  hasValidSession: boolean;
+  satisfied: boolean;
+  reason: string;
+}
+
+export interface EgressPolicyView {
+  enabled: boolean;
+  allowlist: string[];
+  denyAll: boolean;
+}
+
+export interface GatewayKeyCreatedView {
+  id: string;
+  name: string;
+  /** Returned exactly once; never persisted or listed again. */
+  key: string;
+  scopes: string[];
+  tokenBudget: number | null;
+  rateLimitPerMin: number | null;
+  createdAt: string;
+}
+
+export interface GatewayKeyInfoView {
+  id: string;
+  name: string;
+  keyPrefix: string;
+  scopes: string[];
+  tokenBudget: number | null;
+  tokensUsed: number;
+  rateLimitPerMin: number | null;
+  createdAt: string;
+  revokedAt: string | null;
+}
+
+export interface GatewayUsageView {
+  totalTokensUsed: number;
+  keys: Array<{ id: string; name: string; tokensUsed: number; tokenBudget: number | null }>;
+}
+
+function normalizePermission(raw: unknown): PermissionView {
+  const r = fromWire<Partial<PermissionView>>(raw ?? {});
+  return {
+    role: r.role ?? 'viewer',
+    permissions: Array.isArray(r.permissions) ? r.permissions : [],
+    actor: r.actor ?? null,
+    enforceSso: Boolean(r.enforceSso),
+  };
+}
+
+function normalizeEgress(raw: unknown): EgressPolicyView {
+  const r = fromWire<Partial<EgressPolicyView>>(raw ?? {});
+  return {
+    enabled: Boolean(r.enabled),
+    allowlist: Array.isArray(r.allowlist) ? r.allowlist : [],
+    denyAll: Boolean(r.denyAll),
+  };
+}
+
+export async function loadMyPermissions(claimedEmail?: string | null): Promise<PermissionView> {
+  return normalizePermission(await invoke<unknown>('rbac_my_permissions', { claimed_email: claimedEmail ?? null }));
+}
+
+export async function setOwnerEmail(email: string, claimedEmail?: string | null): Promise<void> {
+  await invoke('rbac_set_owner_email', wireArgs({ email, claimedEmail: claimedEmail ?? null }));
+}
+
+export async function setEnforceSso(enforce: boolean, claimedEmail?: string | null): Promise<void> {
+  await invoke('rbac_enforce_sso', wireArgs({ enforce, claimedEmail: claimedEmail ?? null }));
+}
+
+export async function loadRbacPolicy(): Promise<RbacPolicyView> {
+  const r = fromWire<Partial<RbacPolicyView>>((await invoke<unknown>('rbac_get_policy')) ?? {});
+  return {
+    ownerEmail: r.ownerEmail ?? null,
+    enforceSso: Boolean(r.enforceSso),
+    matrix: Array.isArray(r.matrix) ? r.matrix : [],
+  };
+}
+
+export async function loadSsoEnforcement(claimedEmail?: string | null): Promise<SsoEnforcementView> {
+  const r = fromWire<Partial<SsoEnforcementView>>(
+    (await invoke<unknown>('check_sso_enforcement', { claimed_email: claimedEmail ?? null })) ?? {},
+  );
+  return {
+    enforced: Boolean(r.enforced),
+    hasValidSession: Boolean(r.hasValidSession),
+    satisfied: Boolean(r.satisfied),
+    reason: r.reason ?? '',
+  };
+}
+
+export async function createGatewayKey(input: {
+  name: string;
+  scopes?: string[] | null;
+  tokenBudget?: number | null;
+  rateLimitPerMin?: number | null;
+  claimedEmail?: string | null;
+}): Promise<GatewayKeyCreatedView> {
+  return fromWire<GatewayKeyCreatedView>(
+    await invoke<unknown>('gateway_create_client_key', wireArgs({
+      name: input.name,
+      scopes: input.scopes ?? null,
+      tokenBudget: input.tokenBudget ?? null,
+      rateLimitPerMin: input.rateLimitPerMin ?? null,
+      claimedEmail: input.claimedEmail ?? null,
+    })),
+  );
+}
+
+export async function listGatewayKeys(claimedEmail?: string | null): Promise<GatewayKeyInfoView[]> {
+  const raw = await invoke<unknown>('gateway_list_client_keys', { claimed_email: claimedEmail ?? null });
+  const rows = Array.isArray(raw) ? raw : [];
+  return rows.map((row) => {
+    const r = fromWire<Partial<GatewayKeyInfoView>>(row);
+    return {
+      id: r.id ?? '',
+      name: r.name ?? '',
+      keyPrefix: r.keyPrefix ?? '',
+      scopes: Array.isArray(r.scopes) ? r.scopes : [],
+      tokenBudget: r.tokenBudget ?? null,
+      tokensUsed: typeof r.tokensUsed === 'number' ? r.tokensUsed : 0,
+      rateLimitPerMin: r.rateLimitPerMin ?? null,
+      createdAt: r.createdAt ?? '',
+      revokedAt: r.revokedAt ?? null,
+    };
+  });
+}
+
+export async function revokeGatewayKey(id: string, claimedEmail?: string | null): Promise<void> {
+  await invoke('gateway_revoke_client_key', wireArgs({ id, claimedEmail: claimedEmail ?? null }));
+}
+
+export async function loadGatewayUsage(claimedEmail?: string | null): Promise<GatewayUsageView> {
+  const r = fromWire<Partial<GatewayUsageView>>(
+    (await invoke<unknown>('gateway_usage', { claimed_email: claimedEmail ?? null })) ?? {},
+  );
+  return {
+    totalTokensUsed: typeof r.totalTokensUsed === 'number' ? r.totalTokensUsed : 0,
+    keys: Array.isArray(r.keys) ? r.keys : [],
+  };
+}
+
+export async function loadEgressSnapshot(): Promise<EgressPolicyView> {
+  return normalizeEgress(await invoke<unknown>('egress_snapshot'));
+}
+
+export async function saveEgressPolicy(policy: EgressPolicyView): Promise<void> {
+  await invoke('set_egress_policy', wireArgs({ policy: toWire(policy) }));
+}
+
+export async function isEgressAllowed(url: string): Promise<boolean> {
+  return Boolean(await invoke<unknown>('check_egress_allowed', { url }));
+}
+
+export type FleetTaskStatusView = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+
+export interface FleetTaskView {
+  id: string;
+  title: string;
+  prompt: string;
+  status: FleetTaskStatusView;
+  assignedNode: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  result: string | null;
+  error: string | null;
+  attempts: number;
+  maxAttempts: number;
+}
+
+export interface FleetTaskStatsView {
+  queued: number;
+  running: number;
+  completed: number;
+  failed: number;
+  cancelled: number;
+  total: number;
+}
+
+function normalizeFleetTask(raw: unknown): FleetTaskView {
+  const r = fromWire<Partial<FleetTaskView>>(raw ?? {});
+  return {
+    id: r.id ?? '',
+    title: r.title ?? '',
+    prompt: r.prompt ?? '',
+    status: r.status ?? 'queued',
+    assignedNode: r.assignedNode ?? null,
+    createdBy: r.createdBy ?? '',
+    createdAt: r.createdAt ?? '',
+    updatedAt: r.updatedAt ?? '',
+    result: r.result ?? null,
+    error: r.error ?? null,
+    attempts: typeof r.attempts === 'number' ? r.attempts : 0,
+    maxAttempts: typeof r.maxAttempts === 'number' ? r.maxAttempts : 3,
+  };
+}
+
+export async function fleetList(status: string | null = null, limit: number | null = null): Promise<FleetTaskView[]> {
+  const raw = await invoke<unknown>('fleet_list_tasks', { status, limit });
+  return (Array.isArray(raw) ? raw : []).map(normalizeFleetTask);
+}
+
+export async function fleetStats(): Promise<FleetTaskStatsView> {
+  const r = fromWire<Partial<FleetTaskStatsView>>((await invoke<unknown>('fleet_task_stats')) ?? {});
+  return {
+    queued: r.queued ?? 0,
+    running: r.running ?? 0,
+    completed: r.completed ?? 0,
+    failed: r.failed ?? 0,
+    cancelled: r.cancelled ?? 0,
+    total: r.total ?? 0,
+  };
+}
+
+export async function fleetCreate(input: {
+  title: string;
+  prompt: string;
+  createdBy: string;
+  maxAttempts?: number | null;
+}): Promise<FleetTaskView> {
+  return normalizeFleetTask(await invoke<unknown>('fleet_create_task', wireArgs({
+    title: input.title,
+    prompt: input.prompt,
+    createdBy: input.createdBy,
+    maxAttempts: input.maxAttempts ?? null,
+  })));
+}
+
+export async function fleetClaim(node: string, actor: string): Promise<FleetTaskView | null> {
+  const raw = await invoke<unknown>('fleet_claim_task', wireArgs({ node, actor }));
+  return raw ? normalizeFleetTask(raw) : null;
+}
+
+export async function fleetComplete(id: string, result: string, actor: string): Promise<FleetTaskView> {
+  return normalizeFleetTask(await invoke<unknown>('fleet_complete_task', wireArgs({ id, result, actor })));
+}
+
+export async function fleetFail(id: string, error: string, actor: string): Promise<FleetTaskView> {
+  return normalizeFleetTask(await invoke<unknown>('fleet_fail_task', wireArgs({ id, error, actor })));
+}
+
+export async function fleetCancel(id: string, actor: string): Promise<FleetTaskView> {
+  return normalizeFleetTask(await invoke<unknown>('fleet_cancel_task', wireArgs({ id, actor })));
+}
+
+// ---------------------------------------------------------------------------
+// OPERATE / ADOPT: GPU capacity pool (O3) and vertical starter kits (A5).
+// ---------------------------------------------------------------------------
+
+export interface PoolNodeView {
+  id: string;
+  name: string;
+  vramGb: number;
+  modelHashes: string[];
+  healthy: boolean;
+  lastSeen: string;
+}
+
+export interface PoolJobView {
+  id: string;
+  kind: string;
+  modelHash: string;
+  estimatedVram: number;
+  nodeId: string;
+  status: string;
+  tokens: number;
+  seconds: number;
+  department: string | null;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface DepartmentChargebackView {
+  department: string;
+  tokens: number;
+  seconds: number;
+  events: number;
+}
+
+export interface PoolStatsView {
+  nodeCount: number;
+  healthyNodes: number;
+  totalVramGb: number;
+  scheduledJobs: number;
+  usageEvents: number;
+  totalTokens: number;
+  totalSeconds: number;
+  chargeback: DepartmentChargebackView[];
+}
+
+function normalizePoolNode(raw: unknown): PoolNodeView {
+  const r = fromWire<Partial<PoolNodeView>>(raw ?? {});
+  return {
+    id: r.id ?? '',
+    name: r.name ?? '',
+    vramGb: typeof r.vramGb === 'number' ? r.vramGb : 0,
+    modelHashes: Array.isArray(r.modelHashes) ? r.modelHashes : [],
+    healthy: Boolean(r.healthy),
+    lastSeen: r.lastSeen ?? '',
+  };
+}
+
+function normalizePoolJob(raw: unknown): PoolJobView {
+  const r = fromWire<Partial<PoolJobView>>(raw ?? {});
+  return {
+    id: r.id ?? '',
+    kind: r.kind ?? '',
+    modelHash: r.modelHash ?? '',
+    estimatedVram: typeof r.estimatedVram === 'number' ? r.estimatedVram : 0,
+    nodeId: r.nodeId ?? '',
+    status: r.status ?? '',
+    tokens: typeof r.tokens === 'number' ? r.tokens : 0,
+    seconds: typeof r.seconds === 'number' ? r.seconds : 0,
+    department: r.department ?? null,
+    createdBy: r.createdBy ?? '',
+    createdAt: r.createdAt ?? '',
+  };
+}
+
+export async function gpuPoolListNodes(): Promise<PoolNodeView[]> {
+  const raw = await invoke<unknown>('gpu_pool_list_nodes');
+  return (Array.isArray(raw) ? raw : []).map(normalizePoolNode);
+}
+
+export async function gpuPoolRegisterNode(input: {
+  name: string;
+  vramGb: number;
+  modelHashes?: string[];
+  createdBy: string;
+}): Promise<PoolNodeView> {
+  return normalizePoolNode(await invoke<unknown>('gpu_pool_register_node', wireArgs({
+    name: input.name,
+    vramGb: input.vramGb,
+    modelHashes: input.modelHashes ?? [],
+    createdBy: input.createdBy,
+  })));
+}
+
+export async function gpuPoolHeartbeat(input: {
+  nodeId: string;
+  modelHashes?: string[] | null;
+  vramGb?: number | null;
+  createdBy: string;
+}): Promise<PoolNodeView> {
+  return normalizePoolNode(await invoke<unknown>('gpu_pool_heartbeat', wireArgs({
+    nodeId: input.nodeId,
+    modelHashes: input.modelHashes ?? null,
+    vramGb: input.vramGb ?? null,
+    createdBy: input.createdBy,
+  })));
+}
+
+export async function gpuPoolVerifyModelSync(nodeId: string, expectedHashes: string[]): Promise<string[]> {
+  const raw = await invoke<unknown>('gpu_pool_verify_model_sync', { node_id: nodeId, expected_hashes: expectedHashes });
+  return Array.isArray(raw) ? raw.map((h) => String(h)) : [];
+}
+
+export async function gpuPoolScheduleJob(input: {
+  modelHash: string;
+  estimatedVram: number;
+  createdBy: string;
+}): Promise<PoolJobView> {
+  return normalizePoolJob(await invoke<unknown>('gpu_pool_schedule_job', wireArgs(input)));
+}
+
+export async function gpuPoolRecordUsage(input: {
+  nodeId: string;
+  tokens: number;
+  seconds: number;
+  department: string;
+  createdBy: string;
+}): Promise<PoolJobView> {
+  return normalizePoolJob(await invoke<unknown>('gpu_pool_record_usage', wireArgs(input)));
+}
+
+export async function gpuPoolStats(): Promise<PoolStatsView> {
+  const r = fromWire<Partial<PoolStatsView>>((await invoke<unknown>('gpu_pool_stats')) ?? {});
+  return {
+    nodeCount: r.nodeCount ?? 0,
+    healthyNodes: r.healthyNodes ?? 0,
+    totalVramGb: typeof r.totalVramGb === 'number' ? r.totalVramGb : 0,
+    scheduledJobs: r.scheduledJobs ?? 0,
+    usageEvents: r.usageEvents ?? 0,
+    totalTokens: r.totalTokens ?? 0,
+    totalSeconds: typeof r.totalSeconds === 'number' ? r.totalSeconds : 0,
+    chargeback: Array.isArray(r.chargeback) ? r.chargeback : [],
+  };
+}
+
+export interface StarterKitView {
+  id: string;
+  name: string;
+  vertical: string;
+  description: string;
+  models: string[];
+  mcpServers: string[];
+  /** Copied verbatim — policy keys are user-defined and must not be rewritten. */
+  policy: Record<string, unknown>;
+  complianceControls: string[];
+}
+
+export interface StarterKitApplyView {
+  kitId: string;
+  workspace: string;
+  path: string;
+  appliedBy: string;
+  appliedAt: string;
+  checklist: string[];
+  created: boolean;
+}
+
+function normalizeStarterKit(raw: unknown): StarterKitView {
+  const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const policy = (obj.policy ?? {}) as Record<string, unknown>;
+  const rest = Object.fromEntries(Object.entries(obj).filter(([key]) => key !== 'policy'));
+  const r = fromWire<Partial<StarterKitView>>(rest);
+  return {
+    id: r.id ?? '',
+    name: r.name ?? '',
+    vertical: r.vertical ?? '',
+    description: r.description ?? '',
+    models: Array.isArray(r.models) ? r.models : [],
+    mcpServers: Array.isArray(r.mcpServers) ? r.mcpServers : [],
+    policy,
+    complianceControls: Array.isArray(r.complianceControls) ? r.complianceControls : [],
+  };
+}
+
+export async function starterKitList(): Promise<StarterKitView[]> {
+  const raw = await invoke<unknown>('starter_kit_list');
+  return (Array.isArray(raw) ? raw : []).map(normalizeStarterKit);
+}
+
+export async function starterKitApply(input: {
+  workspace: string;
+  kitId: string;
+  force?: boolean;
+  createdBy: string;
+}): Promise<StarterKitApplyView> {
+  const r = fromWire<Partial<StarterKitApplyView>>(await invoke<unknown>('starter_kit_apply', wireArgs({
+    workspace: input.workspace,
+    kitId: input.kitId,
+    force: input.force ?? false,
+    createdBy: input.createdBy,
+  })));
+  return {
+    kitId: r.kitId ?? '',
+    workspace: r.workspace ?? '',
+    path: r.path ?? '',
+    appliedBy: r.appliedBy ?? '',
+    appliedAt: r.appliedAt ?? '',
+    checklist: Array.isArray(r.checklist) ? r.checklist : [],
+    created: Boolean(r.created),
+  };
 }

@@ -5,6 +5,9 @@
 //! (success/failure) is tallied in `~/.openllm/telemetry.json`. This is the
 //! only telemetry the app emits; it is local-only and contains no payloads,
 //! prompts, or secrets — just per-server counters.
+//!
+//! Egress note: this module performs no outbound network I/O at all (local
+//! JSON file only), so there is no network path for the egress guard to gate.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;

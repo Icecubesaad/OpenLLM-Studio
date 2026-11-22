@@ -1027,6 +1027,24 @@ pub async fn coding_agent_chat(
     let is_openai = provider == "openai";
     let is_claude = provider == "claude";
 
+    // "Data Never Crosses" — enforced here, before ANY provider call. The
+    // classification and policy reason are recorded in a signed receipt by the
+    // shared gate. A deny is returned to the caller; there is deliberately no
+    // silent fallback to a cloud provider.
+    let cloud_call = is_ninerouter || is_openrouter || is_openai || is_claude;
+    let prompt_text = messages
+        .iter()
+        .map(|message| message.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    crate::classification::enforce_model_call_routing(
+        Some(db_path.as_path()),
+        &prompt_text,
+        if cloud_call { "cloud" } else { "local" },
+        if provider.is_empty() { "local" } else { provider },
+    )
+    .map_err(|error| error.to_string())?;
+
     // Local models: honor Settings → Optimization (num_ctx, GPU, flash attn, …).
     // Cloud models: best-effort per-model window (provider still enforces real limits).
     // BE-02: do not silently swallow DB errors — log + one-time frontend toast.

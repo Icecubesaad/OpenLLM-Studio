@@ -7,27 +7,27 @@ describe('Model Library Tests', () => {
   });
 
   it('should display model library', async () => {
-    const heading = await $('h1*=Model Library');
+    const heading = await $('h1*=Models');
     await heading.waitForExist({ timeout: 10000 });
     await expect(heading).toBeDisplayed();
     console.log('Model library opened');
   });
 
-  it('should show the My Library tab by default', async () => {
-    const myLibraryTab = await $('button*=My Library');
+  it('should show the My library tab by default', async () => {
+    const myLibraryTab = await $('#library-tab-my-library');
     await myLibraryTab.waitForExist({ timeout: 10000 });
     await expect(myLibraryTab).toBeDisplayed();
-    console.log('My Library tab present');
+    expect(await myLibraryTab.getAttribute('aria-selected')).toBe('true');
+    console.log('My library tab present and selected');
   });
 
-  it('should switch to the Search (HuggingFace) tab', async () => {
-    const searchTab = await $('button*=Search');
+  it('should switch to the Hugging Face search tab', async () => {
+    const searchTab = await $('#library-tab-search');
     await searchTab.waitForExist({ timeout: 10000 });
     await searchTab.click();
     await browser.pause(1000);
 
-    // Search tab renders a search input.
-    const searchInput = await $('input[placeholder*="Search"]');
+    const searchInput = await $('input[aria-label="Search Hugging Face models"]');
     const exists = await searchInput.isExisting();
     console.log('Search input found:', exists);
     expect(exists).toBe(true);

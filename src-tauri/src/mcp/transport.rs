@@ -902,8 +902,11 @@ impl SseTransport {
         if config.url.is_empty() {
             return Err("SSE transport requires a 'url' in config".to_string());
         }
+        // Enforced egress guard — fail before any SSE traffic is emitted.
+        crate::egress::ensure_egress_allowed(&config.url).map_err(|e| e.to_string())?;
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(30))
+            .redirect(crate::egress::egress_checked_redirect_policy())
             .build()
             .map_err(|e| format!("Failed to create HTTP client: {}", e))?;
         Ok(Self {
@@ -917,14 +920,17 @@ impl SseTransport {
         if config.url.is_empty() {
             return Err("SSE transport requires a 'url' in config".to_string());
         }
+        crate::egress::ensure_egress_allowed(&config.url).map_err(|e| e.to_string())?;
 
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(30))
+            .redirect(crate::egress::egress_checked_redirect_policy())
             .build()
             .map_err(|e| format!("Failed to create HTTP client: {}", e))?;
 
         let base_url = config.url.trim_end_matches('/');
         let sse_url = format!("{}/sse", base_url);
+        crate::egress::ensure_egress_allowed(&sse_url).map_err(|e| e.to_string())?;
 
         let response = client
             .get(&sse_url)
@@ -962,6 +968,9 @@ impl SseTransport {
         if session_url.is_empty() {
             session_url = base_url.to_string();
         }
+        // The server-supplied endpoint (or the fallback) is where every
+        // subsequent request goes — gate it to prevent an allowlist bypass.
+        crate::egress::ensure_egress_allowed(&session_url).map_err(|e| e.to_string())?;
 
         Ok(Self {
             client,
@@ -1067,8 +1076,11 @@ impl StreamableHttpTransport {
         if !matches!(url.scheme(), "http" | "https") {
             return Err("MCP HTTP URL must use http or https".to_string());
         }
+        // Enforced egress guard — fail before any MCP HTTP traffic is emitted.
+        crate::egress::ensure_egress_allowed(&config.url).map_err(|e| e.to_string())?;
         let client = reqwest::Client::builder()
             .timeout(DEFAULT_REQUEST_TIMEOUT)
+            .redirect(crate::egress::egress_checked_redirect_policy())
             .build()
             .map_err(|error| format!("Failed to create HTTP client: {}", error))?;
         Ok(Self {
@@ -1266,6 +1278,7 @@ mod tests {
             url: String::new(),
             env: std::collections::HashMap::new(),
             marketplace_id: None,
+            ..Default::default()
         };
         let error = match McpTransport::connect(&config) {
             Ok(_) => panic!("stdio transport connected without a workspace"),
@@ -1485,6 +1498,7 @@ data: {{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"ok\":true}}}}\n\n",
             url: format!("http://{address}/mcp"),
             env: HashMap::new(),
             marketplace_id: None,
+            ..Default::default()
         };
         let mut transport = StreamableHttpTransport::new(&config).unwrap();
         let initialized = transport
@@ -1604,6 +1618,7 @@ data: {{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"ok\":true}}}}\n\n",
             url: format!("http://{address}/mcp"),
             env: HashMap::new(),
             marketplace_id: None,
+            ..Default::default()
         };
         let mut transport = StreamableHttpTransport::new(&config).unwrap();
         transport
@@ -1658,6 +1673,7 @@ data: {{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"ok\":true}}}}\n\n",
             url: String::new(),
             env,
             marketplace_id: None,
+            ..Default::default()
         };
         let mut command = Command::new("sh");
         command
@@ -1691,6 +1707,7 @@ data: {{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"ok\":true}}}}\n\n",
             url: String::new(),
             env,
             marketplace_id: None,
+            ..Default::default()
         };
         let mut command = Command::new("sh");
         let error = configure_command_environment(&mut command, &config).unwrap_err();

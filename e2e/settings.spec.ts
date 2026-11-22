@@ -7,83 +7,82 @@ describe('Settings Page Tests', () => {
   });
 
   it('should display the settings page heading', async () => {
-    const heading = await $('h2*=General');
+    const heading = await $('h1*=General');
     await heading.waitForExist({ timeout: 10000 });
     await expect(heading).toBeDisplayed();
   });
 
   it('should display all settings tabs', async () => {
-    // The sidebar tabs that actually exist: General, Integrations, About.
-    const tabs = ['General', 'Integrations', 'About'];
-    for (const tabName of tabs) {
-      const tab = await $(`button*=${tabName}`);
+    // Current sidebar tabs after the settings redesign.
+    const tabs = ['general', 'models', 'connections', 'usage', 'performance', 'team', 'about'];
+    for (const id of tabs) {
+      const tab = await $(`[data-testid="settings-tab-${id}"]`);
       await tab.waitForExist({ timeout: 10000 });
-      const exists = await tab.isExisting();
-      console.log(`${tabName} tab exists:`, exists);
-      expect(exists).toBe(true);
+      console.log(`settings-tab-${id} exists:`, await tab.isExisting());
+      await expect(tab).toBeDisplayed();
     }
   });
 
   it('should switch between tabs', async () => {
-    const integrationsTab = await $('button*=Integrations');
-    await integrationsTab.waitForExist({ timeout: 10000 });
-    await integrationsTab.click();
+    const connectionsTab = await $('[data-testid="settings-tab-connections"]');
+    await connectionsTab.waitForExist({ timeout: 10000 });
+    await connectionsTab.click();
     await browser.pause(500);
-    const integrationsHeading = await $('h2*=Integrations');
-    await integrationsHeading.waitForExist({ timeout: 10000 });
-    console.log('Switched to Integrations tab');
+    await expect(await $('h1*=Connections')).toBeDisplayed();
+    console.log('Switched to Connections tab');
 
-    const aboutTab = await $('button*=About');
+    const aboutTab = await $('[data-testid="settings-tab-about"]');
     await aboutTab.waitForExist({ timeout: 10000 });
     await aboutTab.click();
     await browser.pause(500);
-    const aboutHeading = await $('h2*=About');
-    await aboutHeading.waitForExist({ timeout: 10000 });
+    await expect(await $('h1*=About')).toBeDisplayed();
     console.log('Switched to About tab');
   });
 
   it('should display hardware information', async () => {
-    const generalTab = await $('button*=General');
-    await generalTab.waitForExist({ timeout: 10000 });
-    await generalTab.click();
+    const performanceTab = await $('[data-testid="settings-tab-performance"]');
+    await performanceTab.waitForExist({ timeout: 10000 });
+    await performanceTab.click();
     await browser.pause(500);
 
-    // Hardware Information section with System RAM / GPU / VRAM stat cards.
-    const hardware = await $('h3*=Hardware Information');
+    // The hardware section now lives in Performance and is titled "Your hardware".
+    const hardware = await $('//*[@id="hardware"]//h2[contains(., "Your hardware")]');
     await hardware.waitForExist({ timeout: 10000 });
     await expect(hardware).toBeDisplayed();
 
-    const ram = await $('*=SYSTEM RAM');
-    await ram.waitForExist({ timeout: 10000 });
-    const text = await ram.getText();
-    console.log('RAM info:', text);
-    expect(text).toBeTruthy();
+    const text = await (await $('#hardware')).getText();
+    console.log('Hardware info:', text);
+    expect(text).toContain('System memory');
+    expect(text).toContain('32.0 GB');
   });
 
-  it('should allow API key configuration on Integrations tab', async () => {
-    const integrationsTab = await $('button*=Integrations');
-    await integrationsTab.waitForExist({ timeout: 10000 });
-    await integrationsTab.click();
+  it('should allow API key configuration on the Connections tab', async () => {
+    const connectionsTab = await $('[data-testid="settings-tab-connections"]');
+    await connectionsTab.waitForExist({ timeout: 10000 });
+    await connectionsTab.click();
     await browser.pause(500);
 
-    const integrationsHeading = await $('h2*=Integrations');
-    await integrationsHeading.waitForExist({ timeout: 10000 });
+    await expect(await $('h1*=Connections')).toBeDisplayed();
 
-    const apiKeyInput = await $('input[type="password"]');
+    // SecretInput renders a password field with a reveal toggle.
+    const apiKeyInput = await $('input#key-openrouter[type="password"]');
     const isDisplayed = await apiKeyInput.isDisplayed();
     console.log('API key input found:', isDisplayed);
     expect(isDisplayed).toBe(true);
   });
 
-  it('should display optimization settings on General tab', async () => {
-    const generalTab = await $('button*=General');
-    await generalTab.waitForExist({ timeout: 10000 });
-    await generalTab.click();
+  it('should display tuning settings on the Performance tab', async () => {
+    const performanceTab = await $('[data-testid="settings-tab-performance"]');
+    await performanceTab.waitForExist({ timeout: 10000 });
+    await performanceTab.click();
     await browser.pause(500);
 
-    const optimization = await $('h3*=Optimization Settings');
-    await optimization.waitForExist({ timeout: 10000 });
-    console.log('Optimization settings found');
-    expect(await optimization.isExisting()).toBe(true);
+    // The former "Optimization Settings" panel is now split into Memory,
+    // Speed, Advanced and Benchmark sections under Performance.
+    const memory = await $('//*[@id="tuning-memory"]//h2[contains(., "Memory")]');
+    await memory.waitForExist({ timeout: 10000 });
+    await expect(memory).toBeDisplayed();
+    await expect(await $('//*[@id="tuning-speed"]//h2[contains(., "Speed")]')).toBeDisplayed();
+    console.log('Tuning settings found');
   });
 });

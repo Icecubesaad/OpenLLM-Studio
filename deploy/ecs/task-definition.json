@@ -1,0 +1,71 @@
+{
+  "family": "openllm-headless",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": ["FARGATE"],
+  "cpu": "1024",
+  "memory": "2048",
+  "taskRoleArn": "__TASK_ROLE_ARN__",
+  "executionRoleArn": "__EXECUTION_ROLE_ARN__",
+  "containerDefinitions": [
+    {
+      "name": "openllm",
+      "image": "__IMAGE__",
+      "essential": true,
+      "portMappings": [
+        {
+          "containerPort": 8080,
+          "hostPort": 8080,
+          "protocol": "tcp",
+          "appProtocol": "http"
+        }
+      ],
+      "environment": [
+        { "name": "OPENLLM_BIND_ADDR", "value": "0.0.0.0:8080" },
+        { "name": "OPENLLM_DB_PATH", "value": "/data/openllm.db" },
+        { "name": "OPENLLM_CONSOLE_DIR", "value": "/app/console" },
+        { "name": "RUST_LOG", "value": "info" }
+      ],
+      "secrets": [
+        {
+          "name": "OPENLLM_GATEWAY_TOKEN",
+          "valueFrom": "__GATEWAY_TOKEN_SECRET_ARN__"
+        }
+      ],
+      "mountPoints": [
+        {
+          "sourceVolume": "openllm-data",
+          "containerPath": "/data",
+          "readOnly": false
+        }
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "__LOG_GROUP__",
+          "awslogs-region": "__AWS_REGION__",
+          "awslogs-stream-prefix": "openllm"
+        }
+      },
+      "healthCheck": {
+        "command": ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz || exit 1"],
+        "interval": 30,
+        "timeout": 5,
+        "retries": 3,
+        "startPeriod": 20
+      },
+      "readonlyRootFilesystem": false,
+      "privileged": false,
+      "user": "10001:10001"
+    }
+  ],
+  "volumes": [
+    {
+      "name": "openllm-data",
+      "efsVolumeConfiguration": {
+        "fileSystemId": "__EFS_FILE_SYSTEM_ID__",
+        "rootDirectory": "/openllm",
+        "transitEncryption": "ENABLED"
+      }
+    }
+  ]
+}

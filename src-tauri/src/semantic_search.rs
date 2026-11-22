@@ -154,7 +154,16 @@ impl EmbeddingModel {
     }
 
     fn health_check(url: &str) -> Result<bool, String> {
-        let resp = reqwest::blocking::get(format!("{}/health", url))
+        // Even though this talks to the app-owned loopback embedding server,
+        // re-gate redirects so a compromised local server cannot bounce the
+        // request into a host denied by the egress policy.
+        let client = reqwest::blocking::Client::builder()
+            .redirect(crate::egress::egress_checked_redirect_policy())
+            .build()
+            .map_err(|e| e.to_string())?;
+        let resp = client
+            .get(format!("{}/health", url))
+            .send()
             .map_err(|e| e.to_string())?;
         Ok(resp.status() == 200)
     }
@@ -164,7 +173,10 @@ impl EmbeddingModel {
     }
 
     pub fn embed(&self, text: &str) -> Result<Vec<f32>, String> {
-        let client = reqwest::blocking::Client::new();
+        let client = reqwest::blocking::Client::builder()
+            .redirect(crate::egress::egress_checked_redirect_policy())
+            .build()
+            .map_err(|e| format!("Failed to build embedding client: {e}"))?;
         let req = EmbeddingRequest { content: text };
         let resp: EmbeddingResponse = client
             .post(format!("{}/embedding", self.server_url))

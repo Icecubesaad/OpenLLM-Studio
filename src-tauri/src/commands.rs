@@ -113,8 +113,46 @@ struct SupabaseVersion {
     notes: Option<String>,
 }
 
-const SUPABASE_URL: &str = "https://jrhlzmbmasoszszthobk.supabase.co";
-const SUPABASE_ANON_KEY: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImpyaGx6bWJtYXNvc3pzenRob2JrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzYxNjYzNTIsImV4cCI6MjA5MTc0MjM1Mn0.jhLFVWw2EkVa3u61J72NFqgx0kZ47I7zjCvpWg9iUqA";
+/// Resolve a deployment setting with runtime env taking precedence over the
+/// optional compile-time env. Non-production builds may supply a harmless
+/// default; production never falls back for credentials. Values are never
+/// logged.
+fn resolve_supabase_setting(
+    runtime: Option<String>,
+    compile_time: Option<&'static str>,
+    debug_default: &'static str,
+) -> String {
+    runtime
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            compile_time
+                .map(str::to_string)
+                .filter(|value| !value.is_empty())
+        })
+        .unwrap_or_else(|| {
+            if cfg!(debug_assertions) {
+                debug_default.to_string()
+            } else {
+                String::new()
+            }
+        })
+}
+
+fn supabase_url() -> String {
+    resolve_supabase_setting(
+        std::env::var("OPENLLM_SUPABASE_URL").ok(),
+        option_env!("OPENLLM_SUPABASE_URL"),
+        "https://jrhlzmbmasoszszthobk.supabase.co",
+    )
+}
+
+fn supabase_anon_key() -> String {
+    resolve_supabase_setting(
+        std::env::var("OPENLLM_SUPABASE_ANON_KEY").ok(),
+        option_env!("OPENLLM_SUPABASE_ANON_KEY"),
+        "",
+    )
+}
 
 fn get_selected_gpu_name_from_conn(conn: &Connection) -> Option<String> {
     conn.query_row(
@@ -526,12 +564,26 @@ pub(crate) fn ensure_external_model_paths_schema(conn: &Connection) -> Result<()
 
 #[tauri::command]
 pub async fn fetch_release_manifest(_url: Option<String>) -> Result<ReleaseManifest, String> {
-    let query_url = format!("{}/rest/v1/app_versions?select=version,download_url,download_url_mac,download_url_linux,notes&is_active=eq.true&limit=1", SUPABASE_URL);
+    let base_url = supabase_url();
+    let anon_key = supabase_anon_key();
+    if base_url.is_empty() || anon_key.is_empty() {
+        return Err(
+            "Release manifest service is not configured: set OPENLLM_SUPABASE_URL and OPENLLM_SUPABASE_ANON_KEY"
+                .to_string(),
+        );
+    }
+    let query_url = format!("{}/rest/v1/app_versions?select=version,download_url,download_url_mac,download_url_linux,notes&is_active=eq.true&limit=1", base_url);
 
-    let response = reqwest::Client::new()
+    // Gate the initial request and every redirect against the egress policy.
+    crate::egress::ensure_egress_allowed(&query_url).map_err(|e| e.to_string())?;
+    let client = reqwest::Client::builder()
+        .redirect(crate::egress::egress_checked_redirect_policy())
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
+    let response = client
         .get(&query_url)
-        .header("apikey", SUPABASE_ANON_KEY)
-        .header("Authorization", format!("Bearer {}", SUPABASE_ANON_KEY))
+        .header("apikey", &anon_key)
+        .header("Authorization", format!("Bearer {}", anon_key))
         .header("Accept", "application/json")
         .timeout(std::time::Duration::from_secs(8))
         .send()
@@ -2925,8 +2977,9 @@ pub fn get_whop_checkout_url(tier: String) -> Result<String, String> {
 /// Start the team host server on the given LAN port.
 /// Returns the auth token that clients need to connect.
 /// If persist is true, saves the config for auto-restart on next app launch.
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub async fn start_team_host(
+    app: tauri::AppHandle,
     team_host: tauri::State<'_, std::sync::RwLock<Option<crate::team_host::TeamHost>>>,
     db_path: tauri::State<'_, std::path::PathBuf>,
     port: Option<u16>,
@@ -2949,6 +3002,9 @@ pub async fn start_team_host(
 
     // Build and start outside the lock (avoids Send issues across await)
     let mut new_host = crate::team_host::TeamHost::new(db_path.to_path_buf());
+    // Route gateway chat through the app's managed RuntimeManager so the
+    // gateway no longer answers 501 when no model was pre-loaded by hand.
+    new_host.attach_app_handle(app.clone());
     let token = new_host.start(port).await?;
 
     // Re-acquire lock to store the running host
@@ -3118,6 +3174,13 @@ pub async fn query_audit_events(
     db_path: tauri::State<'_, std::path::PathBuf>,
     filter: Option<crate::audit_logger::AuditFilter>,
 ) -> Result<Vec<crate::audit_logger::AuditEvent>, String> {
+    let governance = crate::team_host::rbac::open_governance_db(db_path.as_path())
+        .map_err(|e| e.to_string())?;
+    crate::team_host::rbac::require_actor_permission_from_profile(
+        &governance,
+        crate::team_host::rbac::Permission::AuditRead,
+    )
+    .map_err(|e| e.to_string())?;
     let conn = rusqlite::Connection::open(db_path.as_path())
         .map_err(|e| format!("DB error: {e}"))?;
     crate::audit_logger::query_audit_events(&conn, filter)
@@ -3137,6 +3200,13 @@ pub async fn export_audit_events(
     format: crate::audit_logger::AuditExportFormat,
 ) -> Result<String, String> {
     license_manager.require_feature(crate::license_manager::Feature::ComplianceExport)?;
+    let governance = crate::team_host::rbac::open_governance_db(db_path.as_path())
+        .map_err(|e| e.to_string())?;
+    crate::team_host::rbac::require_actor_permission_from_profile(
+        &governance,
+        crate::team_host::rbac::Permission::ComplianceExport,
+    )
+    .map_err(|e| e.to_string())?;
     crate::audit_logger::export_audit_events(
         db_path.to_string_lossy().as_ref(),
         filter,
@@ -3167,6 +3237,13 @@ pub fn set_data_residency_config(
     db_path: tauri::State<'_, std::path::PathBuf>,
     config: crate::it_admin::DataResidencyConfig,
 ) -> Result<(), String> {
+    let conn = crate::team_host::rbac::open_governance_db(db_path.as_path())
+        .map_err(|e| e.to_string())?;
+    crate::team_host::rbac::require_actor_permission_from_profile(
+        &conn,
+        crate::team_host::rbac::Permission::PolicyWrite,
+    )
+    .map_err(|e| e.to_string())?;
     crate::it_admin::set_data_residency_config(db_path.as_path(), &config)
 }
 
@@ -3206,24 +3283,68 @@ pub fn set_air_gap_mode(
         "INSERT OR REPLACE INTO deployment_config (id, config_json, applied_at) VALUES (1, ?1, ?2)",
         rusqlite::params![new_json, now],
     ).map_err(|e| format!("DB error: {e}"))?;
+
+    // Actually enforce the policy at the network boundary: persisting the
+    // config alone used to leave outbound traffic unrestricted.
+    if enabled {
+        crate::egress::set_egress_policy(crate::egress::EgressPolicy {
+            enabled: true,
+            deny_all: false,
+            allowlist: deployment.allowed_domains.clone(),
+        });
+    } else {
+        crate::egress::set_egress_policy(crate::egress::EgressPolicy::default());
+    }
     Ok(())
 }
 
 /// Check whether a URL is allowed under the current air-gap policy.
 #[tauri::command]
 pub fn check_url_allowed(
-    db_path: tauri::State<'_, std::path::PathBuf>,
+    _db_path: tauri::State<'_, std::path::PathBuf>,
     url: String,
 ) -> Result<bool, String> {
-    let config = crate::it_admin::get_data_residency_config(db_path.as_path())?;
-    if !config.air_gapped && !config.offline_mode {
-        return Ok(true);
+    // Delegate to the enforced egress guard. It parses URLs into normalized
+    // hosts instead of substring matching, so `evil-example.com` can never
+    // satisfy an allowlist entry of `example.com`. The db_path State is kept
+    // in the signature so existing TypeScript callers are unaffected.
+    Ok(crate::egress::egress_allowed(&url))
+}
+
+#[cfg(test)]
+mod url_allowlist_tests {
+    use crate::egress::EgressPolicy;
+
+    #[test]
+    fn parsed_host_allowlist_does_not_match_suffix_confusion() {
+        // `check_url_allowed` is a pure delegation to `egress_allowed`, so
+        // exercising the gate directly proves the command's decision path.
+        crate::egress::set_egress_policy(EgressPolicy {
+            enabled: true,
+            allowlist: vec!["example.com".to_string()],
+            deny_all: false,
+        });
+        assert!(!crate::egress::egress_allowed("https://evil-example.com"));
+        assert!(!crate::egress::egress_allowed("https://example.com.evil.test"));
+        assert!(crate::egress::egress_allowed("https://example.com/path?q=1"));
+        crate::egress::set_egress_policy(EgressPolicy::default());
     }
-    let deployment = crate::it_admin::load_deployment_config(db_path.as_path()).unwrap_or_default();
-    if deployment.allowed_domains.is_empty() {
-        return Ok(false);
+
+    #[test]
+    fn supabase_setting_prefers_runtime_then_compile_time() {
+        assert_eq!(
+            super::resolve_supabase_setting(Some("runtime".into()), Some("compile"), "debug"),
+            "runtime"
+        );
+        assert_eq!(
+            super::resolve_supabase_setting(None, Some("compile"), "debug"),
+            "compile"
+        );
+        assert_eq!(
+            super::resolve_supabase_setting(Some(String::new()), None, "debug"),
+            if cfg!(debug_assertions) { "debug" } else { "" }
+        );
     }
-    Ok(deployment.allowed_domains.iter().any(|d| url.contains(d)))
 }
 
 /// Generate an access control report as a JSON byte payload.
@@ -3232,18 +3353,20 @@ pub fn generate_access_control_report(
     db_path: tauri::State<'_, std::path::PathBuf>,
 ) -> Result<Vec<u8>, String> {
     let conn = Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    crate::it_admin::require_compliance_export_for_conn(&conn)?;
     let report = crate::it_admin::ComplianceSuite::access_control_snapshot(&conn)
         .unwrap_or_else(|_| "[]".to_string());
     Ok(report.into_bytes())
 }
 
 /// Generate a tamper-evident SOC 2 evidence package for the given period.
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn generate_soc2_evidence_package(
     db_path: tauri::State<'_, std::path::PathBuf>,
     period_start: String,
     period_end: String,
 ) -> Result<crate::it_admin::Soc2EvidencePackage, String> {
+    crate::it_admin::require_compliance_export(db_path.as_path())?;
     crate::it_admin::ComplianceSuite::generate_soc2_evidence_package(
         db_path.as_path(),
         &period_start,
@@ -3257,6 +3380,7 @@ pub fn render_custom_compliance_report(
     db_path: tauri::State<'_, std::path::PathBuf>,
     template: ReportTemplate,
 ) -> Result<String, String> {
+    crate::it_admin::require_compliance_export(db_path.as_path())?;
     let config = crate::it_admin::get_data_residency_config(db_path.as_path())?;
     let lines: Vec<String> = template.sections.iter().map(|section| match section.as_str() {
         "data_region" => format!("Data region: {}", config.data_region),

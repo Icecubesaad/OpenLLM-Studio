@@ -108,6 +108,11 @@ impl ClusterNode {
 
     /// Check whether the RPC endpoint is reachable within `timeout_ms`.
     pub async fn check_health(&self, timeout_ms: u64) -> bool {
+        // Enforced egress guard: never open the socket when policy denies.
+        if crate::egress::ensure_egress_allowed_for(None, &self.rpc_addr()).is_err() {
+            tracing::warn!("[cluster] RPC health check blocked by egress policy");
+            return false;
+        }
         tokio::time::timeout(
             std::time::Duration::from_millis(timeout_ms),
             tokio::net::TcpStream::connect(self.rpc_addr()),
@@ -399,6 +404,12 @@ impl ClusterDiscovery {
     /// entries. Errors starting the mDNS daemon or browsing are logged and
     /// result in an empty discovery list.
     pub async fn discover_mdns_workers(&self) -> Vec<ClusterNode> {
+        // mDNS uses the IPv4 multicast group; gate it like any other egress so
+        // air-gapped installs never emit discovery traffic.
+        if crate::egress::ensure_egress_allowed_for(None, "224.0.0.251:5353").is_err() {
+            tracing::warn!("[cluster] mDNS discovery blocked by egress policy");
+            return Vec::new();
+        }
         let daemon = match ServiceDaemon::new() {
             Ok(d) => d,
             Err(e) => {
@@ -500,6 +511,11 @@ impl ClusterDiscovery {
     pub async fn probe_rpc_endpoints(&self, endpoints: &[SocketAddr]) -> Vec<ClusterNode> {
         let mut found = Vec::new();
         for addr in endpoints {
+            // Enforced egress guard: skip targets the policy does not allow.
+            if crate::egress::ensure_egress_allowed_for(None, &addr.to_string()).is_err() {
+                tracing::warn!("[cluster] RPC endpoint probe blocked by egress policy");
+                continue;
+            }
             if tokio::net::TcpStream::connect(addr).await.is_ok() {
                 found.push(ClusterNode {
                     id: format!("rpc-{}", addr),
@@ -533,6 +549,8 @@ pub struct MdnsAdvertiser {
 impl MdnsAdvertiser {
     /// Register an `_openllm-rpc._tcp` service for `node`.
     pub async fn advertise(node: &ClusterNode) -> Result<Self, AppError> {
+        // Enforced egress guard: advertising is outbound multicast traffic.
+        crate::egress::ensure_egress_allowed_for(None, "224.0.0.251:5353")?;
         let daemon = ServiceDaemon::new().map_err(|e| {
             AppError::NetworkError(format!("failed to create mDNS daemon: {e}"))
         })?;

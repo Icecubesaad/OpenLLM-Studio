@@ -15,11 +15,15 @@ import { TeamHostControl } from '../components/TeamAdmin/TeamHostControl';
 import { TeamUsage } from '../components/TeamAdmin/TeamUsage';
 import { SavedSessions } from '../components/TeamAdmin/SavedSessions';
 import type { AdminTab } from '../components/TeamAdmin/adminTabs';
+import { CompliancePassportPanel, FleetConsole, GpuPoolPanel, ReceiptsPanel } from '../components/Enterprise';
 import { WhopPaywall } from '../components/WhopPaywall';
 import { ClusterModePanel } from '../components/ClusterMode';
 import { Notice, StatusText, cx } from '../components/settings/SettingsKit';
 
-const TABS: { id: AdminTab; label: string; icon: string; gapBefore?: boolean }[] = [
+/** The ADOPT tabs are local to this page; adminTabs.ts is shared and untouched. */
+type AdminTabWithAdopt = AdminTab | 'receipts' | 'passport' | 'fleet' | 'gpu-pool';
+
+const TABS: { id: AdminTabWithAdopt; label: string; icon: string; gapBefore?: boolean }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: 'M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6' },
   { id: 'members', label: 'Members', icon: 'M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197m13.5-9a2.5 2.5 0 11-5 0 2.5 2.5 0 015 0z', gapBefore: true },
   { id: 'models', label: 'Model registry', icon: 'M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10' },
@@ -29,6 +33,10 @@ const TABS: { id: AdminTab; label: string; icon: string; gapBefore?: boolean }[]
   { id: 'usage', label: 'Usage', icon: 'M13 7h8m0 0v8m0-8l-8 8-4-4-6 6', gapBefore: true },
   { id: 'audit', label: 'Audit log', icon: 'M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01' },
   { id: 'compliance', label: 'Compliance', icon: 'M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z' },
+  { id: 'receipts', label: 'Receipts', icon: 'M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4', gapBefore: true },
+  { id: 'passport', label: 'Passport', icon: 'M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z' },
+  { id: 'fleet', label: 'Fleet', icon: 'M5 12h14M5 12a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2M5 12a2 2 0 00-2 2v4a2 2 0 002 2h14a2 2 0 002-2v-4a2 2 0 00-2-2m-2-4h.01M17 16h.01' },
+  { id: 'gpu-pool', label: 'GPU pool', icon: 'M5 12h14M5 12a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2M5 12a2 2 0 00-2 2v4a2 2 0 002 2h14a2 2 0 002-2v-4a2 2 0 00-2-2m-2-4h.01M17 16h.01' },
   { id: 'cluster', label: 'GPU cluster', icon: 'M5 12h14M5 12a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2M5 12a2 2 0 00-2 2v4a2 2 0 002 2h14a2 2 0 002-2v-4a2 2 0 00-2-2m-2-4h.01M17 16h.01', gapBefore: true },
   { id: 'host', label: 'Host and policy', icon: 'M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.066 2.573c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.573 1.066c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.066-2.573c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z M15 12a3 3 0 11-6 0 3 3 0 016 0z' },
 ];
@@ -44,7 +52,7 @@ export function TeamAdminPage() {
   const checkLicense = useAppStore((s) => s.checkLicense);
   const workspaceRoot = useAppStore((s) => s.workspaceRoot);
   const license = useLicenseSnapshot();
-  const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
+  const [activeTab, setActiveTab] = useState<AdminTabWithAdopt>('dashboard');
   const [teamHostStatus, setTeamHostStatus] = useState<HostStatus>({ running: false, addr: null, port: 9876 });
   const [hostStatusKnown, setHostStatusKnown] = useState(false);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -186,6 +194,10 @@ export function TeamAdminPage() {
             {activeTab === 'usage' && <TeamUsage />}
             {activeTab === 'audit' && <TeamAuditLog />}
             {activeTab === 'compliance' && <TeamCompliance />}
+            {activeTab === 'receipts' && <ReceiptsPanel />}
+            {activeTab === 'passport' && <CompliancePassportPanel />}
+            {activeTab === 'fleet' && <FleetConsole />}
+            {activeTab === 'gpu-pool' && <GpuPoolPanel />}
             {activeTab === 'cluster' && <ClusterModePanel />}
             {activeTab === 'host' && <TeamHostControl teamHostStatus={teamHostStatus} onStatusChange={setTeamHostStatus} />}
           </div>

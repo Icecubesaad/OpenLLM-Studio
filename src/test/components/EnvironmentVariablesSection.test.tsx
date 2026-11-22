@@ -8,9 +8,9 @@ import { EnvironmentVariablesSection } from '../../components/EnvironmentVariabl
 describe('EnvironmentVariablesSection', () => {
   it('renders the runtime notes sections', () => {
     render(<EnvironmentVariablesSection />);
-    expect(screen.getByText('Parallel Slots')).toBeInTheDocument();
-    expect(screen.getByText('Loaded Models')).toBeInTheDocument();
-    expect(screen.getByText('Flash Attention')).toBeInTheDocument();
+    expect(screen.getByText('Parallel slots')).toBeInTheDocument();
+    expect(screen.getByText('Loaded models')).toBeInTheDocument();
+    expect(screen.getByText('Flash attention')).toBeInTheDocument();
   });
 
   it('no longer renders cloud API key inputs here (moved to Settings > Integrations)', () => {

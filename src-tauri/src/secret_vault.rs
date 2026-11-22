@@ -8,6 +8,8 @@ use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
     Aes256Gcm, Nonce,
 };
+use crate::error::AppError;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -22,6 +24,20 @@ pub const ENCRYPTED_PREFIX: &str = "__OPENLLM_ENC__:";
 const NONCE_LEN: usize = 12;
 const TAG_LEN: usize = 16;
 const STORE_FILE: &str = "app-secrets.json";
+/// Sidecar holding `name -> unix timestamp` for `updated_at` metadata. Kept
+/// separate so the encrypted store's on-disk format stays backwards compatible.
+const META_FILE: &str = "app-secrets-meta.json";
+
+/// Renderer-safe description of an application secret. Plaintext never leaves
+/// the Rust process through this type — only a short masked preview is exposed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretSummary {
+    pub name: String,
+    pub set: bool,
+    pub masked: Option<String>,
+    pub updated_at: Option<i64>,
+}
 
 const APPLICATION_SECRET_NAMES: &[&str] = &[
     "openrouter",
@@ -64,6 +80,10 @@ fn vault_directory_path() -> PathBuf {
 
 fn secrets_store_path() -> PathBuf {
     vault_directory_path().join(STORE_FILE)
+}
+
+fn secret_metadata_path() -> PathBuf {
+    vault_directory_path().join(META_FILE)
 }
 
 fn make_directory_private(path: &Path) -> Result<(), String> {
@@ -310,6 +330,79 @@ fn save_store_unlocked(store: &BTreeMap<String, String>) -> Result<(), String> {
     result
 }
 
+/// Load secret timestamps. Missing or unreadable metadata simply yields no
+/// timestamps; the encrypted values remain authoritative for whether a key is set.
+fn load_secret_metadata_unlocked() -> BTreeMap<String, i64> {
+    let Ok(raw) = fs::read_to_string(secret_metadata_path()) else {
+        return BTreeMap::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn save_secret_metadata_unlocked(metadata: &BTreeMap<String, i64>) -> Result<(), String> {
+    vault_directory(true)?;
+    let path = secret_metadata_path();
+    let encoded = serde_json::to_vec_pretty(metadata)
+        .map_err(|error| format!("Failed to encode secret metadata: {error}"))?;
+    let parent = vault_directory_path();
+    let (temporary_path, mut temporary) = create_unique_temp_file(&parent, META_FILE)?;
+    let result = (|| {
+        temporary
+            .write_all(&encoded)
+            .map_err(|error| format!("Failed to write secret metadata: {error}"))?;
+        temporary
+            .sync_all()
+            .map_err(|error| format!("Failed to flush secret metadata: {error}"))?;
+        make_file_private(&temporary_path, "secret metadata temporary file")?;
+        fs::rename(&temporary_path, &path)
+            .map_err(|error| format!("Failed to activate secret metadata: {error}"))?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary_path);
+    }
+    result
+}
+
+/// Produce a short preview (e.g. `sk-…1234`) that cannot reveal a whole key.
+fn mask_secret(plain: &str) -> String {
+    let chars: Vec<char> = plain.chars().collect();
+    // Short secrets would be mostly revealed by a prefix + suffix preview.
+    if chars.len() <= 8 {
+        return "…".to_string();
+    }
+    let prefix: String = if plain.starts_with("sk-") {
+        "sk-".to_string()
+    } else {
+        chars.iter().take(2).collect()
+    };
+    let suffix: String = chars.iter().skip(chars.len().saturating_sub(4)).collect();
+    format!("{prefix}…{suffix}")
+}
+
+fn build_summaries(
+    plaintext: &BTreeMap<String, String>,
+    metadata: &BTreeMap<String, i64>,
+) -> Vec<SecretSummary> {
+    APPLICATION_SECRET_NAMES
+        .iter()
+        .map(|name| {
+            let masked = plaintext.get(*name).map(|value| mask_secret(value));
+            let set = masked.is_some();
+            SecretSummary {
+                name: (*name).to_string(),
+                set,
+                masked,
+                updated_at: if set {
+                    metadata.get(*name).copied()
+                } else {
+                    None
+                },
+            }
+        })
+        .collect()
+}
+
 /// Load (creating if missing) the machine-local 32-byte vault key.
 pub fn load_key() -> Result<Vec<u8>, String> {
     with_vault_lock(load_key_unlocked)
@@ -532,9 +625,40 @@ pub fn protect_mcp_env(env: &HashMap<String, String>) -> Result<HashMap<String, 
     with_vault_lock(|| protect_mcp_env_unlocked(env))
 }
 
-/// Return app secrets decrypted only in process memory.
-#[tauri::command]
-pub fn get_app_secrets() -> Result<BTreeMap<String, String>, String> {
+/// Whether team governance (owner, active members, or SSO enforcement) is
+/// configured for the app database at `db_path`. If the governance database
+/// cannot be inspected we fail closed and treat the install as governed.
+fn governance_configured_for(db_path: &Path) -> bool {
+    match crate::team_host::rbac::open_governance_db(db_path) {
+        Ok(conn) => crate::team_host::rbac::governance_configured(&conn),
+        Err(_) => true,
+    }
+}
+
+/// Whether legacy plaintext secret reads are permitted for this app database.
+pub fn plaintext_secret_access_allowed(db_path: &Path) -> bool {
+    !governance_configured_for(db_path)
+}
+
+/// Backend helper backing the `get_app_secrets` Tauri command. Kept separate
+/// from the command wrapper so it can be exercised without a Tauri runtime.
+///
+/// Under governance, plaintext secrets must never cross the IPC boundary:
+/// callers use `get_app_secret_summaries` plus `resolve_app_secret` instead.
+/// Ungoverned installs keep the legacy behaviour unchanged.
+pub fn get_app_secrets_for_db(db_path: &Path) -> Result<BTreeMap<String, String>, String> {
+    if governance_configured_for(db_path) {
+        return Err(
+            "plaintext secret access disabled under governance; use get_app_secret_summaries"
+                .to_string(),
+        );
+    }
+    get_app_secrets_legacy()
+}
+
+/// Legacy, ungoverned plaintext read. Decrypted values only live in process
+/// memory; no `#[tauri::command]` attribute so it cannot be invoked directly.
+fn get_app_secrets_legacy() -> Result<BTreeMap<String, String>, String> {
     with_vault_lock(|| {
         let encrypted = load_store_unlocked()?;
         if encrypted.is_empty() {
@@ -548,19 +672,67 @@ pub fn get_app_secrets() -> Result<BTreeMap<String, String>, String> {
     })
 }
 
+/// Return app secrets decrypted only in process memory (legacy BYOK renderer
+/// support). Disabled under governance; the injected `db_path` State is not a
+/// JS argument, so the frontend invocation is unchanged.
+#[tauri::command]
+pub fn get_app_secrets(
+    db_path: tauri::State<'_, PathBuf>,
+) -> Result<BTreeMap<String, String>, String> {
+    get_app_secrets_for_db(db_path.as_path())
+}
+
+/// Renderer-safe metadata only: name, whether set, a masked preview and an
+/// optional update timestamp. No plaintext key is ever serialized.
+#[tauri::command]
+pub fn get_app_secret_summaries() -> Result<Vec<SecretSummary>, String> {
+    with_vault_lock(|| {
+        let encrypted = load_store_unlocked()?;
+        let metadata = load_secret_metadata_unlocked();
+        if encrypted.is_empty() {
+            return Ok(build_summaries(&BTreeMap::new(), &metadata));
+        }
+        let key = load_existing_key_unlocked()?;
+        let mut plaintext = BTreeMap::new();
+        for (name, value) in encrypted {
+            plaintext.insert(name, decrypt_with(&value, &key)?);
+        }
+        Ok(build_summaries(&plaintext, &metadata))
+    })
+}
+
+/// Backend-only plaintext resolver for Rust call sites (e.g. provider clients).
+/// Deliberately NOT a `#[tauri::command]`.
+pub fn resolve_app_secret(name: &str) -> Result<String, AppError> {
+    validate_app_secret_name(name).map_err(AppError::RuntimeError)?;
+    with_vault_lock(|| {
+        let store = load_store_unlocked()?;
+        let token = store.get(name).ok_or_else(|| {
+            format!("Application secret '{name}' is not configured")
+        })?;
+        let key = load_existing_key_unlocked()?;
+        decrypt_with(token, &key)
+    })
+    .map_err(AppError::RuntimeError)
+}
+
 #[tauri::command]
 pub fn set_app_secret(name: String, value: String) -> Result<(), String> {
     validate_app_secret_name(&name)?;
     validate_plaintext_value(&value)?;
     with_vault_lock(|| {
         let mut store = load_store_unlocked()?;
+        let mut metadata = load_secret_metadata_unlocked();
         if value.is_empty() {
             store.remove(&name);
+            metadata.remove(&name);
         } else {
             let key = load_key_unlocked()?;
             store.insert(name.clone(), encrypt_with(&value, &key)?);
+            metadata.insert(name.clone(), chrono::Utc::now().timestamp());
         }
-        save_store_unlocked(&store)
+        save_store_unlocked(&store)?;
+        save_secret_metadata_unlocked(&metadata)
     })
 }
 
@@ -569,8 +741,11 @@ pub fn delete_app_secret(name: String) -> Result<(), String> {
     validate_app_secret_name(&name)?;
     with_vault_lock(|| {
         let mut store = load_store_unlocked()?;
+        let mut metadata = load_secret_metadata_unlocked();
         store.remove(&name);
-        save_store_unlocked(&store)
+        metadata.remove(&name);
+        save_store_unlocked(&store)?;
+        save_secret_metadata_unlocked(&metadata)
     })
 }
 
@@ -639,4 +814,35 @@ mod tests {
         let token = encrypt_with("secret", &vec![1u8; 32]).unwrap();
         assert!(decrypt_with(&token, &vec![2u8; 32]).is_err());
     }
+
+    #[test]
+    fn summary_never_contains_a_full_key() {
+        let full_key = "sk-abcdefghijklmnopqrstuvwxyz1234";
+        let plaintext = BTreeMap::from([("openai".to_string(), full_key.to_string())]);
+        let metadata = BTreeMap::from([("openai".to_string(), 1_700_000_000i64)]);
+
+        let summaries = build_summaries(&plaintext, &metadata);
+        let serialized = serde_json::to_string(&summaries).unwrap();
+        assert!(!serialized.contains(full_key));
+        assert!(!serialized.contains("abcdefghijklmnopqrstuvwxyz"));
+
+        let openai = summaries.iter().find(|s| s.name == "openai").unwrap();
+        assert!(openai.set);
+        assert_eq!(openai.masked.as_deref(), Some("sk-…1234"));
+        assert_eq!(openai.updated_at, Some(1_700_000_000));
+
+        let unset = summaries.iter().find(|s| s.name == "brave").unwrap();
+        assert!(!unset.set);
+        assert!(unset.masked.is_none());
+        assert!(unset.updated_at.is_none());
+    }
+
+    #[test]
+    fn short_keys_are_fully_masked() {
+        assert_eq!(mask_secret("abc"), "…");
+        assert_eq!(mask_secret("sk-12"), "…");
+        assert_eq!(mask_secret("abcd1234"), "…");
+        assert_eq!(mask_secret("abcd123456"), "ab…3456");
+    }
 }
+

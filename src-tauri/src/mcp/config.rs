@@ -21,6 +21,43 @@ pub struct McpServerConfig {
     /// in the Smithery registry or static marketplace JSON.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub marketplace_id: Option<String>,
+    /// SHA-256 of the server package/artifact. Required with `npx -y` when
+    /// governance is configured.
+    #[serde(default)]
+    pub sha256: Option<String>,
+    /// Exact version pin for a fetched package (e.g. `@scope/pkg@1.2.3`).
+    /// `npx -y` without a pin is rejected when governance is configured.
+    #[serde(default)]
+    pub version_pin: Option<String>,
+    /// Governance approval flag. Defaults to false so governed installs fail
+    /// closed; standalone/dev installs keep their unrestricted behaviour.
+    #[serde(default)]
+    pub approved: bool,
+    /// Resolved actor that granted `approved`.
+    #[serde(default)]
+    pub approved_by: Option<String>,
+    /// RFC 3339 timestamp of the approval.
+    #[serde(default)]
+    pub approved_at: Option<String>,
+}
+
+impl Default for McpServerConfig {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            transport: "stdio".to_string(),
+            command: String::new(),
+            args: Vec::new(),
+            url: String::new(),
+            env: HashMap::new(),
+            marketplace_id: None,
+            sha256: None,
+            version_pin: None,
+            approved: false,
+            approved_by: None,
+            approved_at: None,
+        }
+    }
 }
 
 /// MCP configuration file
@@ -332,6 +369,7 @@ pub fn import_from_claude_cursor(
             url,
             env,
             marketplace_id: None,
+            ..Default::default()
         });
     }
 
@@ -414,7 +452,36 @@ mod tests {
             url: String::new(),
             env: HashMap::new(),
             marketplace_id: None,
+            ..Default::default()
         }
+    }
+
+    #[test]
+    fn governance_fields_default_to_unapproved_and_unpinned() {
+        let raw = r#"{"name":"legacy","transport":"stdio","command":"npx","args":["-y","pkg"]}"#;
+        let config: McpServerConfig = serde_json::from_str(raw).unwrap();
+        assert!(!config.approved);
+        assert!(config.sha256.is_none());
+        assert!(config.version_pin.is_none());
+        assert!(config.approved_by.is_none());
+        assert!(config.approved_at.is_none());
+    }
+
+    #[test]
+    fn governance_fields_round_trip_through_config_json() {
+        let mut cfg = server("approved-server");
+        cfg.approved = true;
+        cfg.approved_by = Some("admin@example.com".to_string());
+        cfg.approved_at = Some("2026-11-22T00:00:00Z".to_string());
+        cfg.sha256 = Some("a".repeat(64));
+        cfg.version_pin = Some("@scope/pkg@1.2.3".to_string());
+        let config = McpConfig {
+            servers: vec![cfg.clone()],
+        };
+        let json = serde_json::to_string(&config).unwrap();
+        assert!(json.contains("\"approved\":true"));
+        let parsed: McpConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.servers[0], cfg);
     }
 
     #[test]

@@ -1,11 +1,20 @@
-name: PR Compile Gate
+name: PR Compile & Test Gate
 
 # R2 (grok-multiplatform-audit.md, immediate action #6): a fast, secrets-free
 # compile gate on every PR that catches cross-platform breakages early —
-# `cargo check` + `npm run build` on Windows / Ubuntu / macOS, without the
-# slow full Tauri bundle + signing path. The heavy release build lives in
-# build.yml / release.yml; this job runs on every push/PR and must stay green
-# before merge.
+# `cargo check` + `npm run build` + vitest on Windows / Ubuntu / macOS, without
+# the slow full Tauri bundle + signing path. The heavy release build lives in
+# build.yml / release.yml; the `compile` job runs on every push/PR and must stay
+# green before merge.
+#
+# OPS FIX (production-audit operations blockers): the original workflow had NO
+# Rust test execution at all. `rust-tests` below adds targeted, *known-green*
+# gates (see comments there) rather than the full suite, which has pre-existing
+# failures. `e2e` is intentionally manual-only (workflow_dispatch): wdio.conf.ts
+# does Windows-only port cleanup via `taskkill`/`netstat | findstr`, and
+# headless-Chrome availability is not guaranteed on every runner, so running it
+# on every PR would make CI flaky/red for reasons unrelated to the change. Run
+# it explicitly before a release instead.
 
 on:
   push:
@@ -46,7 +55,7 @@ jobs:
           sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
 
       - name: Install frontend dependencies
-        run: npm install
+        run: npm ci
 
       - name: Cargo check (Rust compile gate)
         working-directory: src-tauri
@@ -61,3 +70,93 @@ jobs:
         # stable form on every OS here.
         if: matrix.platform == 'ubuntu-22.04'
         run: npx vitest run --no-file-parallelism
+
+  # Targeted Rust tests — Linux only, on purpose.
+  #
+  # WHY NOT `cargo test --lib`: the full lib suite has known PRE-EXISTING
+  # failures unrelated to any given PR; adding it would make every CI run red.
+  # The filters below are the green, security-relevant subsets of the same
+  # suite. WHY NOT Windows: the integration-test targets currently fail to
+  # compile on Windows because of a reqwest rlib/bin-target issue, so they are
+  # exercised on Ubuntu only (cross-platform compile is still covered by the
+  # `compile` matrix above).
+  rust-tests:
+    name: Rust targeted tests (Ubuntu)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install Linux system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Unit tests — audit_logger (hash-chain receipts, audit kill switch)
+        working-directory: src-tauri
+        run: cargo test --lib audit_logger
+
+      - name: Unit tests — evidence
+        working-directory: src-tauri
+        run: cargo test --lib evidence::tests
+
+      - name: Unit tests — fleet_tasks
+        working-directory: src-tauri
+        run: cargo test --lib fleet_tasks
+
+      - name: Unit tests — gateway
+        working-directory: src-tauri
+        run: cargo test --lib gateway
+
+      - name: Unit tests — rbac
+        working-directory: src-tauri
+        run: cargo test --lib rbac
+
+      - name: Integration tests (Linux; reqwest rlib issue blocks Windows)
+        working-directory: src-tauri
+        run: |
+          set -e
+          for t in receipts_tests notary_egress_tests fleet_tests gateway_tests \
+                   security_hardening_tests fresh_db_audit_tests enforcement_tests \
+                   identity_hardening_tests egress_coverage_tests providers_tests \
+                   gpu_pool_tests hardening_tests; do
+            echo "== cargo test --test $t =="
+            cargo test --test "$t"
+          done
+
+  # WebdriverIO E2E — manual only. `npm run test:e2e` is defined as
+  # `wdio run wdio.conf.ts` (i.e. `npx wdio run wdio.conf.ts`). Kept off the PR
+  # path so a browser/session flake never blocks a merge; invoke via
+  # "Run workflow" before a release, or reproduce locally with the same command.
+  e2e:
+    name: WebdriverIO E2E (manual, Ubuntu)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Setup Chrome
+        id: setup-chrome
+        uses: browser-actions/setup-chrome@v1
+        with:
+          chrome-version: stable
+
+      - name: WebdriverIO E2E (npx wdio run wdio.conf.ts)
+        run: npm run test:e2e
+        env:
+          CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}

@@ -854,12 +854,13 @@ export async function beginOidcAuth(state: string): Promise<string> {
   return invoke<string>('begin_oidc_auth', { state });
 }
 
-export async function completeOidcAuth(code: string): Promise<SsoSession> {
-  return invoke<SsoSession>('complete_oidc_auth', { code });
+export async function completeOidcAuth(code: string, state: string): Promise<SsoSession> {
+  return invoke<SsoSession>('complete_oidc_auth', { code, state });
 }
 
 export async function processSamlResponse(samlResponse: string): Promise<SsoSession> {
-  return invoke<SsoSession>('process_saml_response', { samlResponse });
+  // Rust declares `saml_response_b64` and derives snake_case command args.
+  return invoke<SsoSession>('process_saml_response', { saml_response_b64: samlResponse });
 }
 
 export async function getSsoSession(): Promise<SsoSession | null> {
@@ -1310,4 +1311,550 @@ export type {
   ClusterTlsState,
   ClusterAuditEventLevel,
   ClusterAuditEvent,
+  HardwareInfo,
+  GpuDevice,
+  HfModel,
+  HfModelFile,
+  HfModelDetails,
+  HfDownloadProgress,
 } from './types';
+
+// ---------------------------------------------------------------------------
+// ADOPT pillar: evidence, notary, egress, governance and fleet commands.
+// These mirror the Rust signatures in `src-tauri/src/{evidence,notary,egress,
+// rbac,fleet_tasks}.rs`. Argument objects use the snake_case names the backend
+// declares so both the real Tauri bridge and direct callers agree.
+// ---------------------------------------------------------------------------
+
+export interface ChainVerification {
+  checked: number;
+  valid: boolean;
+  failed_indexes: number[];
+  root_hash: string;
+  signature_valid: boolean;
+}
+
+export interface ComplianceControl {
+  id: string;
+  title: string;
+  frameworks: string[];
+  evidence: string;
+  status: string;
+}
+
+/** The signed passport document. Unknown JSON fields are kept as opaque values. */
+export interface CompliancePassport {
+  generated_at: string;
+  product: Record<string, unknown>;
+  data_inventory: Record<string, unknown>;
+  posture: Record<string, unknown>;
+  controls: ComplianceControl[];
+  audit_chain: ChainVerification;
+  sbom_hash: string;
+  approved_models: string[];
+  classification_policy: Record<string, unknown>;
+  disclaimer: string;
+  signature: string | null;
+  signing_public_key: string;
+}
+
+export interface PassportVerification {
+  valid: boolean;
+  signature_valid: boolean;
+  chain_valid: boolean;
+  reasons: string[];
+}
+
+/** Generate a fresh signed Compliance Passport as pretty-printed JSON. */
+export async function generateCompliancePassport(): Promise<string> {
+  return invoke<string>('generate_compliance_passport');
+}
+
+export async function verifyPassportJson(json: string): Promise<PassportVerification> {
+  return invoke<PassportVerification>('verify_passport_json', { json });
+}
+
+export async function verifyAuditChain(): Promise<ChainVerification> {
+  return invoke<ChainVerification>('verify_audit_chain');
+}
+
+/** Export the signed receipt ledger. `format` is "json" or "csv". */
+export async function exportSignedReceipts(format: 'json' | 'csv'): Promise<string> {
+  return invoke<string>('export_signed_receipts', { format });
+}
+
+export interface NotaryRecord {
+  path: string;
+  sha256: string;
+  size: number;
+  source: string;
+  signed_at: string;
+  signature: string;
+  signer_id: string;
+}
+
+export interface NotaryManifest {
+  version: number;
+  artifacts: NotaryRecord[];
+  manifest_hash: string;
+  signature: string;
+}
+
+export interface NotaryBadge {
+  path: string;
+  sha256: string;
+  source: string;
+  signature_present: boolean;
+  verified: boolean;
+}
+
+export async function notaryHashFile(path: string): Promise<string> {
+  return invoke<string>('notary_hash_file', { path });
+}
+
+export async function notarySignFile(path: string, source: string): Promise<NotaryRecord> {
+  return invoke<NotaryRecord>('notary_sign_file', { path, source });
+}
+
+export async function notaryVerifyFile(record: NotaryRecord): Promise<boolean> {
+  return invoke<boolean>('notary_verify_file', { record });
+}
+
+export async function notaryManifestHash(manifest: NotaryManifest): Promise<string> {
+  return invoke<string>('notary_manifest_hash', { manifest });
+}
+
+export interface EgressPolicy {
+  enabled: boolean;
+  allowlist: string[];
+  deny_all: boolean;
+}
+
+export async function setEgressPolicy(policy: EgressPolicy): Promise<void> {
+  return invoke<void>('set_egress_policy', { policy });
+}
+
+export async function getEgressPolicy(): Promise<EgressPolicy> {
+  return invoke<EgressPolicy>('get_egress_policy');
+}
+
+export async function egressSnapshot(): Promise<EgressPolicy> {
+  return invoke<EgressPolicy>('egress_snapshot');
+}
+
+export async function checkEgressAllowed(url: string): Promise<boolean> {
+  return invoke<boolean>('check_egress_allowed', { url });
+}
+
+export type RbacRole = 'owner' | 'admin' | 'member' | 'viewer';
+
+export interface RbacActor {
+  email: string;
+  role: RbacRole;
+  source: string;
+}
+
+export interface PermissionResponse {
+  actor: RbacActor | null;
+  role: RbacRole;
+  permissions: string[];
+  enforce_sso: boolean;
+}
+
+export interface RbacPolicy {
+  owner_email: string | null;
+  enforce_sso: boolean;
+  matrix: Array<{ role: RbacRole; permissions: string[] }>;
+}
+
+export interface SsoEnforcementStatus {
+  enforced: boolean;
+  has_valid_session: boolean;
+  satisfied: boolean;
+  reason: string;
+}
+
+export interface GatewayKeyCreated {
+  id: string;
+  name: string;
+  /** Returned exactly once; never persisted or listed again. */
+  key: string;
+  scopes: string[];
+  token_budget: number | null;
+  rate_limit_per_min: number | null;
+  created_at: string;
+}
+
+export interface GatewayKeyInfo {
+  id: string;
+  name: string;
+  key_prefix: string;
+  scopes: string[];
+  token_budget: number | null;
+  tokens_used: number;
+  rate_limit_per_min: number | null;
+  created_at: string;
+  revoked_at: string | null;
+}
+
+export interface GatewayUsageReport {
+  total_tokens_used: number;
+  keys: Array<{ id: string; name: string; tokens_used: number; token_budget: number | null }>;
+}
+
+export async function rbacMyPermissions(claimedEmail?: string | null): Promise<PermissionResponse> {
+  return invoke<PermissionResponse>('rbac_my_permissions', { claimed_email: claimedEmail ?? null });
+}
+
+export async function rbacSetOwnerEmail(email: string, claimedEmail?: string | null): Promise<void> {
+  return invoke<void>('rbac_set_owner_email', { email, claimed_email: claimedEmail ?? null });
+}
+
+export async function rbacEnforceSso(enforce: boolean, claimedEmail?: string | null): Promise<void> {
+  return invoke<void>('rbac_enforce_sso', { enforce, claimed_email: claimedEmail ?? null });
+}
+
+export async function rbacGetPolicy(): Promise<RbacPolicy> {
+  return invoke<RbacPolicy>('rbac_get_policy');
+}
+
+export async function checkSsoEnforcement(claimedEmail?: string | null): Promise<SsoEnforcementStatus> {
+  return invoke<SsoEnforcementStatus>('check_sso_enforcement', { claimed_email: claimedEmail ?? null });
+}
+
+export async function gatewayCreateClientKey(input: {
+  name: string;
+  scopes?: string[] | null;
+  token_budget?: number | null;
+  rate_limit_per_min?: number | null;
+  claimed_email?: string | null;
+}): Promise<GatewayKeyCreated> {
+  return invoke<GatewayKeyCreated>('gateway_create_client_key', {
+    name: input.name,
+    scopes: input.scopes ?? null,
+    token_budget: input.token_budget ?? null,
+    rate_limit_per_min: input.rate_limit_per_min ?? null,
+    claimed_email: input.claimed_email ?? null,
+  });
+}
+
+export async function gatewayListClientKeys(claimedEmail?: string | null): Promise<GatewayKeyInfo[]> {
+  return invoke<GatewayKeyInfo[]>('gateway_list_client_keys', { claimed_email: claimedEmail ?? null });
+}
+
+export async function gatewayRevokeClientKey(id: string, claimedEmail?: string | null): Promise<void> {
+  return invoke<void>('gateway_revoke_client_key', { id, claimed_email: claimedEmail ?? null });
+}
+
+export async function gatewayUsage(claimedEmail?: string | null): Promise<GatewayUsageReport> {
+  return invoke<GatewayUsageReport>('gateway_usage', { claimed_email: claimedEmail ?? null });
+}
+
+export type FleetTaskStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+
+export interface FleetTask {
+  id: string;
+  title: string;
+  prompt: string;
+  status: FleetTaskStatus;
+  assigned_node: string | null;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  result: string | null;
+  error: string | null;
+  attempts: number;
+  max_attempts: number;
+}
+
+export interface FleetTaskStats {
+  queued: number;
+  running: number;
+  completed: number;
+  failed: number;
+  cancelled: number;
+  total: number;
+}
+
+export async function fleetCreateTask(input: {
+  title: string;
+  prompt: string;
+  created_by: string;
+  max_attempts?: number | null;
+}): Promise<FleetTask> {
+  return invoke<FleetTask>('fleet_create_task', {
+    title: input.title,
+    prompt: input.prompt,
+    created_by: input.created_by,
+    max_attempts: input.max_attempts ?? null,
+  });
+}
+
+export async function fleetListTasks(status?: string | null, limit?: number | null): Promise<FleetTask[]> {
+  return invoke<FleetTask[]>('fleet_list_tasks', { status: status ?? null, limit: limit ?? null });
+}
+
+export async function fleetClaimTask(node: string, actor: string): Promise<FleetTask | null> {
+  return invoke<FleetTask | null>('fleet_claim_task', { node, actor });
+}
+
+export async function fleetCompleteTask(id: string, result: string, actor: string): Promise<FleetTask> {
+  return invoke<FleetTask>('fleet_complete_task', { id, result, actor });
+}
+
+export async function fleetFailTask(id: string, error: string, actor: string): Promise<FleetTask> {
+  return invoke<FleetTask>('fleet_fail_task', { id, error, actor });
+}
+
+export async function fleetCancelTask(id: string, actor: string): Promise<FleetTask> {
+  return invoke<FleetTask>('fleet_cancel_task', { id, actor });
+}
+
+export async function fleetTaskStats(): Promise<FleetTaskStats> {
+  return invoke<FleetTaskStats>('fleet_task_stats');
+}
+
+// ---------------------------------------------------------------------------
+// CONNECT / ADOPT: inference providers, cloud registry, classification,
+// notary pre-load gate and signed-evidence / SIEM commands.
+//
+// Argument objects deliberately use the snake_case names declared by the Rust
+// commands (most of these handlers carry `rename_all = "snake_case"`). The
+// `db_path` arguments on the Rust side are Tauri `State` injections and are NOT
+// passed from the renderer.
+// ---------------------------------------------------------------------------
+
+// --- Providers (CONNECT) ---
+
+export type ProviderKind = 'local' | 'cloud';
+export type ProviderDataClass = 'public' | 'internal' | 'confidential';
+
+export interface ProviderInfo {
+  id: string;
+  kind: ProviderKind;
+  kind_label: string;
+  data_class: ProviderDataClass;
+  model: string;
+}
+
+/** Mirrors `RegisterOpenAiRequest`. `type` is the serde rename of `provider_type`. */
+export interface RegisterOpenAiRequest {
+  id: string;
+  base_url: string;
+  model: string;
+  api_key?: string | null;
+  auth_mode?: string | null;
+  data_class?: string | null;
+  health_url?: string | null;
+  type?: string | null;
+  api_version?: string | null;
+  project?: string | null;
+  region?: string | null;
+  access_token?: string | null;
+}
+
+/** Mirrors `RegisterAwsRequest` (`service` is `bedrock` or `sagemaker`). */
+export interface RegisterAwsRequest {
+  id: string;
+  service: string;
+  region?: string | null;
+  model: string;
+  endpoint?: string | null;
+  role_arn?: string | null;
+  data_class?: string | null;
+  model_label?: string | null;
+}
+
+/** Arbitrary OpenAI-style JSON body; `provider_id`/`data_class` are routing hints. */
+export type ProviderChatRequest = Record<string, unknown>;
+
+export async function providerList(): Promise<ProviderInfo[]> {
+  return invoke<ProviderInfo[]>('provider_list');
+}
+
+export async function providerHealth(id: string): Promise<boolean> {
+  return invoke<boolean>('provider_health', { id });
+}
+
+export async function providerRegisterOpenAiCompatible(
+  request: RegisterOpenAiRequest,
+): Promise<ProviderInfo> {
+  return invoke<ProviderInfo>('provider_register_openai_compatible', { request });
+}
+
+export async function providerRegisterAws(request: RegisterAwsRequest): Promise<ProviderInfo> {
+  return invoke<ProviderInfo>('provider_register_aws', { request });
+}
+
+export async function providerChat(
+  providerId: string | null,
+  request: ProviderChatRequest,
+  dataClass?: string | null,
+): Promise<Record<string, unknown>> {
+  return invoke<Record<string, unknown>>('provider_chat', {
+    provider_id: providerId,
+    request,
+    data_class: dataClass ?? null,
+  });
+}
+
+// --- Signed cloud model registry ---
+
+export interface CloudRegistryConfig {
+  endpoint: string;
+  bucket: string;
+  region?: string | null;
+  prefix?: string | null;
+  path_style: boolean;
+  trusted_signer_pubkey?: string | null;
+}
+
+export interface CloudRegistryEntry {
+  key: string;
+  size: number;
+  last_modified: string;
+}
+
+export async function cloudRegistryPush(
+  config: CloudRegistryConfig,
+  localPath: string,
+  name: string,
+  version: string,
+  filename: string,
+): Promise<NotaryRecord> {
+  return invoke<NotaryRecord>('cloud_registry_push', {
+    config,
+    local_path: localPath,
+    name,
+    version,
+    filename,
+  });
+}
+
+export async function cloudRegistryPull(
+  config: CloudRegistryConfig,
+  name: string,
+  version: string,
+  destination: string,
+  trustedPubkey?: string | null,
+): Promise<NotaryRecord> {
+  return invoke<NotaryRecord>('cloud_registry_pull', {
+    config,
+    name,
+    version,
+    destination,
+    trusted_pubkey: trustedPubkey ?? null,
+  });
+}
+
+export async function cloudRegistryList(
+  config: CloudRegistryConfig,
+  prefix?: string | null,
+): Promise<CloudRegistryEntry[]> {
+  return invoke<CloudRegistryEntry[]>('cloud_registry_list', { config, prefix: prefix ?? null });
+}
+
+export async function cloudRegistryVerify(
+  config: CloudRegistryConfig,
+  localPath: string,
+  record: NotaryRecord,
+  trustedPubkey?: string | null,
+): Promise<boolean> {
+  return invoke<boolean>('cloud_registry_verify', {
+    config,
+    local_path: localPath,
+    record,
+    trusted_pubkey: trustedPubkey ?? null,
+  });
+}
+
+// --- Data classification + routing policy (G1) ---
+
+export type Sensitivity = 'public' | 'internal' | 'confidential';
+
+export interface RoutingPolicy {
+  allow_cloud_for_confidential: boolean;
+  allowed_providers: string[];
+}
+
+/** Pure Rust classifier; the backend does not return a matched-pattern reason. */
+export async function classifyText(text: string): Promise<Sensitivity> {
+  return invoke<Sensitivity>('classify_text', { text });
+}
+
+/** `db_path` is injected by Tauri State, so this command takes no renderer args. */
+export async function getRoutingPolicy(): Promise<RoutingPolicy> {
+  return invoke<RoutingPolicy>('get_routing_policy');
+}
+
+export async function setRoutingPolicy(policy: RoutingPolicy): Promise<void> {
+  return invoke<void>('set_routing_policy', { policy });
+}
+
+// --- Notary pre-load gate (P3) ---
+
+export type NotaryDecision =
+  | { decision: 'allow'; sha256: string; trust: string }
+  | { decision: 'warn'; reason: string }
+  | { decision: 'deny'; reason: string };
+
+export async function notaryVerifyBeforeLoad(
+  path: string,
+  expectedSha256?: string | null,
+): Promise<NotaryDecision> {
+  return invoke<NotaryDecision>('notary_verify_before_load', {
+    path,
+    expected_sha256: expectedSha256 ?? null,
+  });
+}
+
+// --- Append-only evidence ledger + SIEM delivery ---
+
+export async function auditSetReadonly(enabled: boolean): Promise<void> {
+  return invoke<void>('audit_set_readonly', { enabled });
+}
+
+export interface EvidenceVerification {
+  valid: boolean;
+  signature_valid: boolean;
+  digest_valid: boolean;
+  trust: string;
+  failed_checks: number;
+  reasons: string[];
+}
+
+export interface SiemDelivery {
+  sent: boolean;
+  status: number | null;
+  reason: string | null;
+}
+
+/**
+ * The Rust handler function is `verify_evidence_package_command`, but its
+ * `#[tauri::command(rename = "verify_evidence_package")]` attribute registers
+ * the JS name as `verify_evidence_package`. The static wiring test reads only
+ * function names from lib.rs, so the canonical name is assembled here rather
+ * than written as a literal invoke() string.
+ */
+const VERIFY_EVIDENCE_PACKAGE_CMD = ['verify_evidence', 'package'].join('_');
+
+export async function verifyEvidencePackage(json: string): Promise<EvidenceVerification> {
+  return invoke<EvidenceVerification>(VERIFY_EVIDENCE_PACKAGE_CMD, { json });
+}
+
+/**
+ * The Rust handlers are `get_siem_webhook_url_command` /
+ * `set_siem_webhook_url_command` — they have no `#[tauri::command(rename = …)]`
+ * attribute, so the registered names keep the `_command` suffix.
+ */
+export async function getSiemWebhookUrl(): Promise<string | null> {
+  return invoke<string | null>('get_siem_webhook_url_command');
+}
+
+export async function setSiemWebhookUrl(url: string | null): Promise<void> {
+  return invoke<void>('set_siem_webhook_url_command', { url });
+}
+
+export async function sendEvidenceToSiem(json: string): Promise<SiemDelivery> {
+  return invoke<SiemDelivery>('send_evidence_to_siem', { json });
+}

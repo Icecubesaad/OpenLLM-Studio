@@ -11,6 +11,21 @@ import { ModelMetricsPanel } from '../components/AgentTab/ModelMetricsPanel';
 import { GeneralTab } from '../components/settings/GeneralTab';
 import { ConnectionsTab } from '../components/settings/ConnectionsTab';
 import { TeamEnterpriseTab } from '../components/settings/TeamEnterpriseTab';
+import {
+  BusinessSetupWizard,
+  ClassificationPanel,
+  CompliancePassportPanel,
+  ConnectPanel,
+  FleetConsole,
+  GpuPoolPanel,
+  HealthDashboard,
+  ReadinessReport,
+  ReceiptsPanel,
+} from '../components/Enterprise';
+// These two were added by the O3/A5 work and are imported directly so the
+// shared barrel can stay untouched.
+import { NoLicenseTaxCalculator } from '../components/Enterprise/NoLicenseTaxCalculator';
+import { StarterKitsPanel } from '../components/Enterprise/StarterKitsPanel';
 import { AboutTab } from '../components/settings/AboutTab';
 import { Button, LoadingRows, Notice, PageHeader, UnsavedBar, cx, useSaveState } from '../components/settings/SettingsKit';
 import { useHardwareInfo } from '../hooks/useHardwareInfo';
@@ -52,6 +67,24 @@ const TABS: { id: SettingsTab; label: string; icon: string }[] = [
 
 const TAB_IDS = new Set<string>(TABS.map((t) => t.id));
 
+/** Sub-sections added to the existing Team & Enterprise tab. None are plan-gated:
+ *  these are local tools and every user can inspect their own receipts. */
+type AdoptSection = 'health' | 'receipts' | 'passport' | 'setup' | 'readiness' | 'fleet' | 'gpu-pool' | 'tax' | 'kits' | 'connect' | 'classification';
+
+const ADOPT_SECTIONS: { id: AdoptSection; label: string }[] = [
+  { id: 'health', label: 'Health' },
+  { id: 'receipts', label: 'Receipts' },
+  { id: 'passport', label: 'Passport' },
+  { id: 'setup', label: 'Business setup' },
+  { id: 'readiness', label: 'Readiness & ROI' },
+  { id: 'fleet', label: 'Fleet' },
+  { id: 'gpu-pool', label: 'GPU pool' },
+  { id: 'tax', label: 'No-license tax' },
+  { id: 'kits', label: 'Starter kits' },
+  { id: 'connect', label: 'Connect' },
+  { id: 'classification', label: 'Classification' },
+];
+
 /** Read (and consume) a one-shot request to open a specific tab, e.g. from the upgrade dialog. */
 function takeRequestedTab(): SettingsTab | null {
   try {
@@ -80,9 +113,11 @@ export function SettingsPage() {
   const [activeTab, setActiveTab] = useState<SettingsTab>(() => takeRequestedTab() ?? 'general');
   const [draft, setDraft] = useState<OptimizationSettings | null>(null);
   const [enforcement, setEnforcement] = useState<Enforcement | null>(null);
+  const [adoptSection, setAdoptSection] = useState<AdoptSection>('health');
   const save = useSaveState(4000);
   const contentRef = useRef<HTMLElement>(null);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const adoptTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const current = draft ?? settings;
   const dirty = draft !== null && settings !== null && !sameSettings(draft, settings);
@@ -147,6 +182,20 @@ export function SettingsPage() {
     e.preventDefault();
     setActiveTab(TABS[next].id);
     tabRefs.current[next]?.focus();
+  };
+
+  /** Same roving-tabindex pattern as the main Settings tablist, scoped to ADOPT. */
+  const handleAdoptTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    const last = ADOPT_SECTIONS.length - 1;
+    let next = -1;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') next = index === last ? 0 : index + 1;
+    else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') next = index === 0 ? last : index - 1;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = last;
+    if (next < 0) return;
+    e.preventDefault();
+    setAdoptSection(ADOPT_SECTIONS[next].id);
+    adoptTabRefs.current[next]?.focus();
   };
 
   const showSaveBar = activeTab === 'performance' || activeTab === 'connections';
@@ -304,7 +353,68 @@ export function SettingsPage() {
             </div>
           )}
 
-          {activeTab === 'team' && <TeamEnterpriseTab enforcement={enforcement} onEnforcementChange={setEnforcement} />}
+          {activeTab === 'team' && (
+            <div>
+              <TeamEnterpriseTab enforcement={enforcement} onEnforcementChange={setEnforcement} />
+              <section className="mt-10 border-t border-[rgba(250,249,245,0.08)] pt-8" aria-label="ADOPT tools">
+                <div className="mb-4">
+                  <h2 className="font-display text-[24px] leading-tight tracking-display text-[#faf9f5]">ADOPT tools</h2>
+                  <p className="mt-1 max-w-[64ch] text-[13px] leading-relaxed text-[#a09d96]">
+                    Local receipts, evidence, readiness and fleet workspaces. These tools inspect or export local data; they are available on every plan.
+                  </p>
+                </div>
+                <div role="tablist" aria-label="ADOPT tool sections" className="flex flex-wrap gap-1.5">
+                  {ADOPT_SECTIONS.map((section, i) => {
+                    const active = adoptSection === section.id;
+                    return (
+                      <button
+                        key={section.id}
+                        ref={(el) => {
+                          adoptTabRefs.current[i] = el;
+                        }}
+                        type="button"
+                        role="tab"
+                        id={`adopt-tab-${section.id}`}
+                        aria-selected={active}
+                        aria-controls="adopt-panel"
+                        tabIndex={active ? 0 : -1}
+                        data-testid={`adopt-tab-${section.id}`}
+                        onClick={() => setAdoptSection(section.id)}
+                        onKeyDown={(e) => handleAdoptTabKeyDown(e, i)}
+                        className={cx(
+                          'rounded-full border px-3.5 py-1.5 text-[12.5px] transition-colors focus-visible:rounded-full motion-reduce:transition-none',
+                          active
+                            ? 'border-[rgba(193,95,60,0.55)] bg-[rgba(193,95,60,0.16)] text-[#f0c1b0]'
+                            : 'border-[rgba(250,249,245,0.08)] bg-[rgba(250,249,245,0.03)] text-[#a09d96] hover:text-[#faf9f5]',
+                        )}
+                      >
+                        {section.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div
+                  id="adopt-panel"
+                  role="tabpanel"
+                  aria-labelledby={`adopt-tab-${adoptSection}`}
+                  aria-label={`${adoptSection} tools`}
+                  className="mt-5"
+                >
+                  {adoptSection === 'health' && <HealthDashboard />}
+                  {adoptSection === 'receipts' && <ReceiptsPanel />}
+                  {adoptSection === 'passport' && <CompliancePassportPanel />}
+                  {adoptSection === 'setup' && <BusinessSetupWizard />}
+                  {adoptSection === 'readiness' && <ReadinessReport />}
+                  {adoptSection === 'fleet' && <FleetConsole />}
+                  {adoptSection === 'gpu-pool' && <GpuPoolPanel />}
+                  {adoptSection === 'tax' && <NoLicenseTaxCalculator />}
+                  {adoptSection === 'kits' && <StarterKitsPanel />}
+                  {adoptSection === 'connect' && <ConnectPanel />}
+                  {adoptSection === 'classification' && <ClassificationPanel />}
+                </div>
+              </section>
+            </div>
+          )}
 
           {activeTab === 'about' && <AboutTab onManagePlan={() => setActiveTab('team')} />}
 

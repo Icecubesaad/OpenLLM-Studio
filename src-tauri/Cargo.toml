@@ -64,6 +64,10 @@ tower-http = { version = "0.5", features = ["cors"] }
 aes-gcm = "0.10"
 mdns-sd = "0.11"
 keyring = "3"
+# OIDC ID-token signature verification. v9 uses `ring` (the rustls crypto
+# backend) directly; it has no `rustls` feature flag, and disabling default
+# features avoids the optional PEM/ASN.1 parser we do not need for JWKS.
+jsonwebtoken = { version = "9", default-features = false }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

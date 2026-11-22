@@ -1,22 +1,38 @@
 use axum::{
     body::Body,
     extract::State,
-    http::StatusCode,
+    http::{
+        header::{AUTHORIZATION, CONTENT_TYPE},
+        HeaderValue, Method, StatusCode,
+    },
     middleware,
-    response::Response,
+    response::{
+        sse::{Event, Sse},
+        IntoResponse, Response,
+    },
     routing::{get, post},
-    Json, Router,
+    Extension, Json, Router,
 };
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use tokio::sync::mpsc;
-use tower_http::cors::CorsLayer;
+use tower_http::cors::{AllowOrigin, CorsLayer};
 use uuid::Uuid;
 
 pub(crate) use crate::db::open_native_connection;
+
+// Governance modules are declared here (rather than in lib.rs) so they are
+// compiled automatically with the existing `pub mod team_host;` declaration.
+// The coordinator only needs to register the commands in generate_handler!.
+#[path = "gateway.rs"]
+pub mod gateway;
+#[path = "rbac.rs"]
+pub mod rbac;
 
 // ---------------------------------------------------------------------------
 // Shared state for axum handlers
@@ -26,6 +42,21 @@ pub(crate) use crate::db::open_native_connection;
 pub struct AppState {
     pub db_path: PathBuf,
     pub auth_token: Arc<String>,
+    /// Inference backend used by /v1/chat/completions.
+    pub backend: gateway::InferenceBackend,
+    /// Per-key sliding-window rate limiter.
+    pub rate_limiter: gateway::RateLimiter,
+}
+
+impl AppState {
+    pub fn new(db_path: PathBuf, auth_token: Arc<String>) -> Self {
+        Self {
+            db_path,
+            auth_token,
+            backend: gateway::InferenceBackend::default(),
+            rate_limiter: gateway::RateLimiter::default(),
+        }
+    }
 }
 
 fn open_team_database(path: &std::path::Path) -> Result<Connection, String> {
@@ -59,6 +90,7 @@ pub struct TeamHost {
     port: u16,
     db_path: PathBuf,
     clients: Arc<RwLock<HashMap<String, ClientConnection>>>,
+    backend: gateway::InferenceBackend,
 }
 
 impl TeamHost {
@@ -70,7 +102,32 @@ impl TeamHost {
             port: 9876,
             db_path,
             clients: Arc::new(RwLock::new(HashMap::new())),
+            backend: gateway::InferenceBackend::default(),
         }
+    }
+
+    /// Attach the app's real RuntimeManager so gateway requests are served by
+    /// the same inference engine as the rest of the application.
+    ///
+    /// Coordinator integration line (in `start_team_host` / lib.rs setup):
+    /// `new_host.attach_runtime_manager(app.state::<local_runtime::RuntimeManager>().inner().clone());`
+    /// (obtain an `Arc<RuntimeManager>` — register one with `app.manage(Arc::new(...))`
+    /// or clone from the existing managed state).
+    pub fn attach_runtime_manager(&mut self, manager: Arc<crate::local_runtime::RuntimeManager>) {
+        self.backend = gateway::runtime_backend(manager);
+    }
+
+    /// Attach the app handle so gateway requests are served by the exact same
+    /// managed `RuntimeManager` the rest of the app uses. This is preferred in
+    /// the real app: adding a second managed `Arc<RuntimeManager>` would break
+    /// every `State<RuntimeManager>` command signature.
+    pub fn attach_app_handle(&mut self, app: tauri::AppHandle) {
+        self.backend = gateway::InferenceBackend::AppRuntime(app);
+    }
+
+    /// Advanced: replace the inference backend entirely (e.g. for tests).
+    pub fn set_inference_backend(&mut self, backend: gateway::InferenceBackend) {
+        self.backend = backend;
     }
 
     /// Register a connected client so it can receive push messages from the host.
@@ -115,11 +172,26 @@ impl TeamHost {
         let app_state = AppState {
             db_path: self.db_path.clone(),
             auth_token: Arc::new(token.clone()),
+            backend: self.backend.clone(),
+            rate_limiter: gateway::RateLimiter::default(),
         };
 
         let app = create_router(app_state);
 
-        let addr: std::net::SocketAddr = format!("0.0.0.0:{port}")
+        // CONNECT hardening: bind loopback by default. Public binding is an
+        // explicit, auditable opt-in via OPENLLM_TEAM_HOST_PUBLIC=1.
+        let public = std::env::var("OPENLLM_TEAM_HOST_PUBLIC")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        let bind_ip = if public { "0.0.0.0" } else { "127.0.0.1" };
+        if public {
+            eprintln!(
+                "[TeamHost][SECURITY] OPENLLM_TEAM_HOST_PUBLIC=1 — binding 0.0.0.0:{port}. \
+                 Ensure per-client gateway keys and a firewall policy are in place."
+            );
+        }
+
+        let addr: std::net::SocketAddr = format!("{bind_ip}:{port}")
             .parse()
             .map_err(|e| format!("Invalid address: {e}"))?;
 
@@ -135,7 +207,8 @@ impl TeamHost {
             self.addr = Some(a.to_string());
         }
 
-        println!("[TeamHost] Starting on 0.0.0.0:{port} with token {token}");
+        // Never log the bearer token — it is returned once to the caller only.
+        println!("[TeamHost] Starting on {bind_ip}:{port}");
 
         tokio::spawn(async move {
             axum::serve(listener, app)
@@ -177,10 +250,43 @@ impl TeamHost {
 // Router construction
 // ---------------------------------------------------------------------------
 
-fn create_router(state: AppState) -> Router {
+/// Default origins allowed to call the host. Tauri app origins are always
+/// included; `OPENLLM_TEAM_HOST_ORIGINS` can extend the list.
+fn default_origins() -> Vec<String> {
+    vec![
+        "http://localhost".to_string(),
+        "http://127.0.0.1".to_string(),
+        "tauri://localhost".to_string(),
+        "http://tauri.localhost".to_string(),
+        "https://tauri.localhost".to_string(),
+    ]
+}
+
+fn build_cors_layer() -> CorsLayer {
+    let mut origins = default_origins();
+    if let Ok(extra) = std::env::var("OPENLLM_TEAM_HOST_ORIGINS") {
+        origins.extend(
+            extra
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+        );
+    }
+    let allow = origins
+        .into_iter()
+        .filter_map(|s| HeaderValue::from_str(&s).ok())
+        .collect::<Vec<_>>();
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::list(allow))
+        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+        .allow_headers([AUTHORIZATION, CONTENT_TYPE])
+}
+
+pub fn create_router(state: AppState) -> Router {
     Router::new()
         .route("/v1/health", get(health_check))
         .route("/v1/models", get(list_models))
+        .route("/v1/chat/completions", post(chat_completions))
         .route("/v1/models/publish", post(publish_model))
         .route("/v1/sessions", get(list_shared_sessions))
         .route("/v1/sessions/share", post(share_session))
@@ -189,7 +295,7 @@ fn create_router(state: AppState) -> Router {
         .route("/v1/config", get(get_team_config))
         .route("/v1/config/push", post(push_team_config))
         .route("/v1/usage", get(get_usage_report))
-        .layer(CorsLayer::permissive())
+        .layer(build_cors_layer())
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth_middleware,
@@ -203,12 +309,13 @@ fn create_router(state: AppState) -> Router {
 
 async fn auth_middleware(
     State(state): State<AppState>,
-    req: axum::http::Request<Body>,
+    mut req: axum::http::Request<Body>,
     next: middleware::Next,
 ) -> Result<Response, StatusCode> {
-    // Allow health check and validate_token without auth
+    let path = req.uri().path().to_string();
+    // Keep /v1/health public (and validate_token for backwards compatibility).
     let public_paths = ["/v1/health", "/v1/validate_token"];
-    if public_paths.contains(&req.uri().path()) {
+    if public_paths.contains(&path.as_str()) {
         return Ok(next.run(req).await);
     }
 
@@ -217,14 +324,55 @@ async fn auth_middleware(
         .get("Authorization")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-
     let token = auth_header.strip_prefix("Bearer ").unwrap_or("");
+
+    // Gateway endpoints accept per-client keys; the legacy shared UUID token
+    // still works but emits a deprecation warning.
+    let gateway_path = path == "/v1/chat/completions" || path == "/v1/models";
+    if gateway_path {
+        // Tables are ensured at startup; avoid re-running DDL on every request.
+        let conn = open_native_connection(&state.db_path)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let auth = match gateway::authenticate_key(&conn, token, &state.auth_token) {
+            Ok(auth) => auth,
+            Err(gateway::AuthError::Revoked) | Err(gateway::AuthError::Invalid) => {
+                return Err(StatusCode::UNAUTHORIZED);
+            }
+        };
+        if auth.via_legacy_token {
+            eprintln!(
+                "[TeamHost][DEPRECATION] Shared team token used on {path}. \
+                 Issue a per-client gateway key via gateway_create_client_key instead."
+            );
+        }
+        if let Some(limit) = auth.rate_limit_per_min {
+            if !state.rate_limiter.check(&auth.id, limit) {
+                return Err(StatusCode::TOO_MANY_REQUESTS);
+            }
+        }
+        req.extensions_mut().insert(auth);
+        return Ok(next.run(req).await);
+    }
 
     if token == *state.auth_token {
         Ok(next.run(req).await)
     } else {
         Err(StatusCode::UNAUTHORIZED)
     }
+}
+
+fn gateway_error(status: StatusCode, code: &str, message: &str) -> Response {
+    (
+        status,
+        Json(json!({
+            "error": {
+                "message": message,
+                "type": "invalid_request_error",
+                "code": code
+            }
+        })),
+    )
+        .into_response()
 }
 
 // ---------------------------------------------------------------------------
@@ -384,35 +532,267 @@ async fn health_check() -> &'static str {
     "OK"
 }
 
-async fn list_models(State(state): State<AppState>) -> Json<Vec<SharedModel>> {
-    let conn = match open_team_database(&state.db_path) {
-        Ok(c) => c,
-        Err(_) => return Json(vec![]),
+/// OpenAI-compatible model list: installed models plus the configured shared
+/// inference endpoint model.
+async fn list_models(
+    State(state): State<AppState>,
+    Extension(auth): Extension<gateway::GatewayAuth>,
+) -> Response {
+    if !auth.has_any_scope(&["models:read", "inference:chat"]) {
+        return gateway_error(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "Gateway key lacks models:read scope",
+        );
+    }
+    Json(gateway::OpenAiModelList {
+        object: "list".to_string(),
+        data: gateway::list_gateway_models(&state.db_path),
+    })
+    .into_response()
+}
+
+/// OpenAI-compatible chat completions endpoint. Authenticated per-client keys
+/// (or the deprecated shared token) are injected by `auth_middleware`.
+async fn chat_completions(
+    State(state): State<AppState>,
+    Extension(auth): Extension<gateway::GatewayAuth>,
+    Json(req): Json<gateway::ChatCompletionRequest>,
+) -> Response {
+    if !auth.has_scope("inference:chat") {
+        return gateway_error(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "Gateway key lacks inference:chat scope",
+        );
+    }
+    // Atomic budget admission. The stale `auth.tokens_used` value read during
+    // authentication is NOT used for the decision: the reservation is a single
+    // conditional UPDATE, so concurrent requests cannot both slip past a
+    // budget. It is settled to the real usage once the backend reports Done.
+    let prompt_estimate: i64 = req
+        .messages
+        .iter()
+        .map(|message| gateway::estimate_tokens(&message.content))
+        .sum();
+    let reserved_tokens = (prompt_estimate + req.max_tokens.unwrap_or(1024).max(0)).max(0);
+    if let Err(error) = gateway::reserve_gateway_tokens(&state.db_path, &auth.id, reserved_tokens) {
+        return gateway_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "budget_exceeded",
+            &format!("Gateway key token budget exhausted: {error}"),
+        );
+    }
+
+    let id = format!("chatcmpl-{}", Uuid::new_v4().simple());
+    let model = req.model.clone();
+    let created = chrono::Utc::now().timestamp();
+    let options = crate::models::ChatOptions {
+        temperature: req.temperature,
+        num_predict: req.max_tokens.and_then(|v| i32::try_from(v).ok()).filter(|v| *v > 0),
+        ..Default::default()
+    };
+    let gateway_req = gateway::GatewayRequest {
+        model: model.clone(),
+        messages: req.messages,
+        options: Some(options),
+        tools: req.tools,
+        request_id: Some(id.clone()),
+    };
+    let mut rx = state
+        .backend
+        .start_completion(gateway_req, state.db_path.clone())
+        .await;
+
+    if !req.stream {
+        let mut content = String::new();
+        let mut tool_calls: Vec<crate::models::ToolCallResult> = Vec::new();
+        let mut finish_reason: Option<String> = None;
+        let mut metrics: Option<crate::models::InferenceMetrics> = None;
+        let mut error: Option<String> = None;
+
+        while let Some(event) = rx.recv().await {
+            match event {
+                gateway::GatewayEvent::Token(token) => content.push_str(&token),
+                gateway::GatewayEvent::ToolDelta(_) => {}
+                gateway::GatewayEvent::Done(result) => {
+                    finish_reason = result.finish_reason;
+                    tool_calls = result.tool_calls;
+                    metrics = result.metrics;
+                }
+                gateway::GatewayEvent::Error(message) => error = Some(message),
+            }
+        }
+
+        // Settle exactly once, whether or not a Done event arrived. When no
+        // metrics were produced this releases the whole reservation.
+        let total_tokens = metrics
+            .as_ref()
+            .map(|m| m.prompt_tokens as i64 + m.eval_tokens as i64)
+            .unwrap_or(0);
+        gateway::settle_gateway_tokens(&state.db_path, &auth.id, reserved_tokens, total_tokens);
+
+        if let Some(message) = error {
+            return gateway_error(StatusCode::NOT_IMPLEMENTED, "not_implemented", &message);
+        }
+
+        return Json(json!({
+            "id": id,
+            "object": "chat.completion",
+            "created": created,
+            "model": model,
+            "choices": [{
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": content,
+                    "tool_calls": tool_calls
+                },
+                "finish_reason": finish_reason.unwrap_or_else(|| "stop".to_string())
+            }],
+            "usage": {
+                "prompt_tokens": metrics.as_ref().map(|m| m.prompt_tokens).unwrap_or(0),
+                "completion_tokens": metrics.as_ref().map(|m| m.eval_tokens).unwrap_or(0),
+                "total_tokens": total_tokens
+            }
+        }))
+        .into_response();
+    }
+
+    // Streaming response: emit OpenAI-compatible SSE frames terminated by
+    // `data: [DONE]\n\n`.
+    enum Phase {
+        Streaming,
+        DonePending,
+        Finished,
+    }
+    struct StreamState {
+        rx: mpsc::UnboundedReceiver<gateway::GatewayEvent>,
+        db_path: PathBuf,
+        key_id: String,
+        reserved: i64,
+        id: String,
+        model: String,
+        created: i64,
+        phase: Phase,
+    }
+    let initial = StreamState {
+        rx,
+        db_path: state.db_path.clone(),
+        key_id: auth.id.clone(),
+        reserved: reserved_tokens,
+        id: id.clone(),
+        model: model.clone(),
+        created,
+        phase: Phase::Streaming,
     };
 
-    let mut stmt = match conn.prepare(
-        "SELECT id, name, path, published_by, CAST(published_at AS TEXT)
-         FROM shared_models ORDER BY published_at DESC",
-    ) {
-        Ok(s) => s,
-        Err(_) => return Json(vec![]),
-    };
+    let stream = futures_util::stream::unfold(initial, |mut s| async move {
+        loop {
+            if matches!(s.phase, Phase::Finished) {
+                return None;
+            }
+            if matches!(s.phase, Phase::DonePending) {
+                s.phase = Phase::Finished;
+                return Some((
+                    Ok::<Event, Infallible>(Event::default().data("[DONE]")),
+                    s,
+                ));
+            }
 
-    let models: Vec<SharedModel> = stmt
-        .query_map([], |row| {
-            Ok(SharedModel {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                path: row.get(2)?,
-                published_by: row.get(3)?,
-                published_at: row.get(4)?,
-            })
-        })
-        .ok()
-        .map(|iter| iter.filter_map(|r| r.ok()).collect())
-        .unwrap_or_default();
+            match s.rx.recv().await {
+                Some(gateway::GatewayEvent::Token(token)) => {
+                    let payload = json!({
+                        "id": s.id,
+                        "object": "chat.completion.chunk",
+                        "created": s.created,
+                        "model": s.model,
+                        "choices": [{
+                            "index": 0,
+                            "delta": { "content": token },
+                            "finish_reason": null
+                        }]
+                    });
+                    return Some((Ok(Event::default().data(payload.to_string())), s));
+                }
+                Some(gateway::GatewayEvent::ToolDelta(delta)) => {
+                    let payload = json!({
+                        "id": s.id,
+                        "object": "chat.completion.chunk",
+                        "created": s.created,
+                        "model": s.model,
+                        "choices": [{
+                            "index": delta.index,
+                            "delta": {
+                                "tool_calls": [{
+                                    "index": delta.index,
+                                    "id": delta.id,
+                                    "type": "function",
+                                    "function": {
+                                        "name": delta.name,
+                                        "arguments": delta.arguments_delta
+                                    }
+                                }]
+                            },
+                            "finish_reason": null
+                        }]
+                    });
+                    return Some((Ok(Event::default().data(payload.to_string())), s));
+                }
+                Some(gateway::GatewayEvent::Done(result)) => {
+                    let total_tokens = result
+                        .metrics
+                        .as_ref()
+                        .map(|m| m.prompt_tokens as i64 + m.eval_tokens as i64)
+                        .unwrap_or(0);
+                    gateway::settle_gateway_tokens(&s.db_path, &s.key_id, s.reserved, total_tokens);
+                    let payload = json!({
+                        "id": s.id,
+                        "object": "chat.completion.chunk",
+                        "created": s.created,
+                        "model": s.model,
+                        "choices": [{
+                            "index": 0,
+                            "delta": {},
+                            "finish_reason": result.finish_reason.unwrap_or_else(|| "stop".to_string())
+                        }],
+                        "usage": {
+                            "prompt_tokens": result.metrics.as_ref().map(|m| m.prompt_tokens).unwrap_or(0),
+                            "completion_tokens": result.metrics.as_ref().map(|m| m.eval_tokens).unwrap_or(0),
+                            "total_tokens": total_tokens
+                        }
+                    });
+                    s.phase = Phase::DonePending;
+                    return Some((Ok(Event::default().data(payload.to_string())), s));
+                }
+                Some(gateway::GatewayEvent::Error(message)) => {
+                    gateway::settle_gateway_tokens(&s.db_path, &s.key_id, s.reserved, 0);
+                    let payload = json!({
+                        "id": s.id,
+                        "object": "chat.completion.chunk",
+                        "created": s.created,
+                        "model": s.model,
+                        "choices": [{
+                            "index": 0,
+                            "delta": { "content": format!("[gateway error] {message}") },
+                            "finish_reason": "error"
+                        }]
+                    });
+                    s.phase = Phase::DonePending;
+                    return Some((Ok(Event::default().data(payload.to_string())), s));
+                }
+                None => {
+                    // The stream closed without a Done event; release any
+                    // reservation that was never settled.
+                    gateway::settle_gateway_tokens(&s.db_path, &s.key_id, s.reserved, 0);
+                    s.phase = Phase::Finished;
+                    return Some((Ok(Event::default().data("[DONE]")), s));
+                }
+            }
+        }
+    });
 
-    Json(models)
+    Sse::new(stream).into_response()
 }
 
 async fn publish_model(
@@ -922,6 +1302,10 @@ pub(crate) fn ensure_team_schema(conn: &Connection) -> Result<(), String> {
         }
     }
 
+    // CONNECT + GOVERN tables (also shipped as migrations/041_gateway_rbac.sql).
+    gateway::ensure_gateway_schema(conn)?;
+    rbac::ensure_rbac_schema(conn)?;
+
     ensure_shared_sessions_schema(conn)
 }
 
@@ -1392,7 +1776,10 @@ pub(crate) fn ensure_shared_sessions_schema(conn: &Connection) -> Result<(), Str
 
 pub fn ensure_tables(db_path: &PathBuf) -> Result<(), String> {
     let conn = open_native_connection(db_path).map_err(|e| format!("DB error: {e}"))?;
-    crate::db::ensure_complete_schema(&conn)
+    crate::db::ensure_complete_schema(&conn)?;
+    gateway::ensure_gateway_schema(&conn)?;
+    rbac::ensure_rbac_schema(&conn)?;
+    Ok(())
 }
 
 #[cfg(test)]

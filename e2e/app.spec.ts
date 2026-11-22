@@ -17,24 +17,34 @@ describe('OpenLLM Studio E2E Tests', () => {
 
   it('should display hardware information in settings', async () => {
     await navigateTo('settings');
-    // The stat-card label renders uppercase via CSS text-transform.
-    const hardwareSection = await $('*=SYSTEM RAM');
+    // Hardware details now live in the Performance tab and the section is
+    // titled "Your hardware" (previously "Hardware Information").
+    const performanceTab = await $('[data-testid="settings-tab-performance"]');
+    await performanceTab.waitForExist({ timeout: 10000 });
+    await performanceTab.click();
+
+    const hardwareSection = await $('#hardware');
     await hardwareSection.waitForExist({ timeout: 10000 });
-    expect(await hardwareSection.isDisplayed()).toBe(true);
+    await expect(hardwareSection).toBeDisplayed();
+    await expect(await $('//*[@id="hardware"]//h2[contains(., "Your hardware")]')).toBeDisplayed();
+
+    const text = await hardwareSection.getText();
+    expect(text).toContain('System memory');
     console.log('Hardware info section found and displayed');
   });
 
   it('should navigate to model library', async () => {
     await navigateTo('library');
-    const heading = await $('h1*=Model Library');
+    const heading = await $('h1*=Models');
     await heading.waitForExist({ timeout: 10000 });
     console.log('Navigated to model library');
   });
 
   it('should handle settings page', async () => {
     await navigateTo('settings');
-    const heading = await $('h1*=Settings');
-    await heading.waitForExist({ timeout: 10000 });
+    const tabs = await $('[role="tablist"][aria-label="Settings sections"]');
+    await tabs.waitForExist({ timeout: 10000 });
+    await expect(tabs).toBeDisplayed();
     console.log('Opened settings page');
   });
 });

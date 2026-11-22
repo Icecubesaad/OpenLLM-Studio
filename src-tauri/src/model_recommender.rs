@@ -28,6 +28,11 @@ pub enum UseCase {
 
 pub struct ModelRecommender;
 
+/// Cloud AI endpoints gated by the egress guard before any request is sent.
+pub const OPENROUTER_ENDPOINT: &str = "https://openrouter.ai/api/v1/chat/completions";
+pub const ANTHROPIC_ENDPOINT: &str = "https://api.anthropic.com/v1/messages";
+pub const OPENAI_ENDPOINT: &str = "https://api.openai.com/v1/chat/completions";
+
 #[derive(Debug, Clone)]
 struct VerifiedRepoCandidate {
     repo_id: String,
@@ -383,8 +388,12 @@ impl ModelRecommender {
             payload["reasoning"] = serde_json::json!({ "effort": "low" });
         }
 
+        // Enforced egress guard — fail before any OpenRouter request.
+        crate::egress::ensure_egress_allowed_app(app_handle, OPENROUTER_ENDPOINT)?;
+
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(35))
+            .redirect(crate::egress::egress_checked_redirect_policy())
             .build()
             .map_err(|e| AppError::HfError(format!("Failed to build HTTP client: {}", e)))?;
 
@@ -395,7 +404,7 @@ impl ModelRecommender {
             tracing::info!("[ModelRecommender] OpenRouter request attempt {}", attempt);
 
             let response = client
-                .post("https://openrouter.ai/api/v1/chat/completions")
+                .post(OPENROUTER_ENDPOINT)
                 .header("Authorization", format!("Bearer {}", api_key))
                 .header("Content-Type", "application/json")
                 .header("HTTP-Referer", "https://openllm.studio")
@@ -495,13 +504,17 @@ impl ModelRecommender {
         let model_id = model.unwrap_or_else(|| "claude-3-7-sonnet-20250219".to_string());
         tracing::info!("[ModelRecommender] Claude using model: {}", model_id);
         
+        // Enforced egress guard — fail before any Anthropic request.
+        crate::egress::ensure_egress_allowed_app(app_handle, ANTHROPIC_ENDPOINT)?;
+
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(120))
+            .redirect(crate::egress::egress_checked_redirect_policy())
             .build()
             .map_err(|e| AppError::HfError(format!("Failed to build HTTP client: {}", e)))?;
 
         let response = client
-            .post("https://api.anthropic.com/v1/messages")
+            .post(ANTHROPIC_ENDPOINT)
             .header("x-api-key", api_key)
             .header("anthropic-version", "2023-06-01")
             .header("Content-Type", "application/json")
@@ -555,13 +568,17 @@ impl ModelRecommender {
         let model_id = model.unwrap_or_else(|| "gpt-4o".to_string());
         tracing::info!("[ModelRecommender] OpenAI using model: {}", model_id);
         
+        // Enforced egress guard — fail before any OpenAI request.
+        crate::egress::ensure_egress_allowed_app(app_handle, OPENAI_ENDPOINT)?;
+
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(30))
+            .redirect(crate::egress::egress_checked_redirect_policy())
             .build()
             .map_err(|e| AppError::HfError(format!("Failed to build HTTP client: {}", e)))?;
 
         let response = client
-            .post("https://api.openai.com/v1/chat/completions")
+            .post(OPENAI_ENDPOINT)
             .header("Authorization", format!("Bearer {}", api_key))
             .header("Content-Type", "application/json")
             .json(&serde_json::json!({
@@ -1274,6 +1291,7 @@ mod tests {
 
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
+            .redirect(crate::egress::egress_checked_redirect_policy())
             .build()
             .expect("Failed to build HTTP client");
 

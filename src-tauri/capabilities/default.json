@@ -13,6 +13,7 @@
     "core:window:allow-set-position",
     "core:window:allow-set-focus",
     "opener:default",
+    "updater:default",
     "dialog:allow-open",
     "dialog:allow-save",
     "store:default"

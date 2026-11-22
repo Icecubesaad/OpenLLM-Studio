@@ -1,5 +1,8 @@
-use rusqlite::Connection;
+use crate::audit_logger;
+use crate::error::AppError;
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use sha2::Digest;
 use std::path::Path;
 
@@ -78,6 +81,9 @@ pub struct DeploymentConfig {
     pub allowed_domains: Vec<String>,
     pub seat_limit: Option<u32>,
     pub organization_name: Option<String>,
+    /// Optional SIEM webhook that receives signed evidence packages.
+    #[serde(default)]
+    pub siem_webhook_url: Option<String>,
 }
 
 /// Proxy configuration for environments with network restrictions.
@@ -128,6 +134,7 @@ impl Default for DeploymentConfig {
             allowed_domains: vec![],
             seat_limit: None,
             organization_name: None,
+            siem_webhook_url: None,
         }
     }
 }
@@ -189,6 +196,20 @@ pub fn apply_deployment_config(db_path: &Path, config: &DeploymentConfig) -> Res
             rusqlite::params![proxy.http_proxy, proxy.https_proxy, no_proxy, proxy.proxy_auth.as_ref().map(|a| a.username.clone()), proxy.proxy_auth.as_ref().map(|a| a.password.clone())],
         ).map_err(|e| format!("DB error: {e}"))?;
     }
+
+    // P4 — persist the optional SIEM destination used by send_evidence_to_siem.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS siem_config (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            webhook_url TEXT NOT NULL
+         );",
+    )
+    .map_err(|e| format!("DB error: {e}"))?;
+    conn.execute(
+        "INSERT OR REPLACE INTO siem_config (id, webhook_url) VALUES (1, ?1)",
+        params![config.siem_webhook_url.clone().unwrap_or_default()],
+    )
+    .map_err(|e| format!("DB error: {e}"))?;
 
     Ok(())
 }
@@ -273,6 +294,37 @@ pub fn get_proxy_config(db_path: &Path) -> Result<Option<ProxyConfig>, String> {
         Ok(c) => Ok(c),
         Err(_) => Ok(None),
     }
+}
+
+/// SIEM webhook destination for signed evidence packages (P4).
+pub fn get_siem_webhook_url(db_path: &Path) -> Result<Option<String>, String> {
+    let conn = Connection::open(db_path).map_err(|e| format!("DB error: {e}"))?;
+    let result: Option<String> = conn
+        .query_row(
+            "SELECT webhook_url FROM siem_config WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .ok();
+    Ok(result.filter(|url| !url.trim().is_empty()))
+}
+
+/// Persist or clear the SIEM webhook destination.
+pub fn set_siem_webhook_url(db_path: &Path, url: Option<&str>) -> Result<(), String> {
+    let conn = Connection::open(db_path).map_err(|e| format!("DB error: {e}"))?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS siem_config (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            webhook_url TEXT NOT NULL
+         );",
+    )
+    .map_err(|e| format!("DB error: {e}"))?;
+    conn.execute(
+        "INSERT OR REPLACE INTO siem_config (id, webhook_url) VALUES (1, ?1)",
+        params![url.unwrap_or("").trim()],
+    )
+    .map_err(|e| format!("DB error: {e}"))?;
+    Ok(())
 }
 
 /// Generate a Windows Group Policy (GPO) ADMX/ADML template.
@@ -407,7 +459,7 @@ pub struct EvidenceArtifact {
     pub payload: String,
 }
 
-/// A tamper-evident SOC 2 evidence package.
+/// A signed, tamper-evident evidence package (SOC 2 / GDPR / HIPAA).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Soc2EvidencePackage {
     pub generated_at: String,
@@ -416,6 +468,52 @@ pub struct Soc2EvidencePackage {
     pub period_end: String,
     pub sha256: String,
     pub artifacts: Vec<EvidenceArtifact>,
+    /// Framework identifier. Defaults to SOC 2 for older packages.
+    #[serde(default = "default_framework")]
+    pub framework: String,
+    /// SHA-256 root of the device's receipt chain at generation time.
+    #[serde(default)]
+    pub audit_chain_root: String,
+    /// Number of failed receipt-chain checks (0 is healthy).
+    #[serde(default)]
+    pub failed_checks: usize,
+    /// Provenance: product, version, machine and generation method.
+    #[serde(default)]
+    pub provenance: Value,
+    /// Base64 Ed25519 signature over the canonical package payload.
+    #[serde(default)]
+    pub signature: Option<String>,
+    /// Hex public key of the canonical device signing key.
+    #[serde(default)]
+    pub signing_public_key: String,
+    /// `pinned` when a trust anchor was configured, else `self-attested`.
+    #[serde(default)]
+    pub signature_trust: String,
+}
+
+fn default_framework() -> String {
+    "SOC 2".to_string()
+}
+
+/// Outcome of independently verifying an evidence package.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvidenceVerification {
+    pub valid: bool,
+    pub signature_valid: bool,
+    pub digest_valid: bool,
+    /// Trust level actually applied during verification.
+    pub trust: String,
+    /// Failed receipt-chain checks reported by the package.
+    pub failed_checks: usize,
+    pub reasons: Vec<String>,
+}
+
+/// Result of a SIEM delivery attempt.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SiemDelivery {
+    pub sent: bool,
+    pub status: Option<u16>,
+    pub reason: Option<String>,
 }
 
 pub struct ComplianceSuite;
@@ -429,7 +527,6 @@ impl ComplianceSuite {
     ) -> Result<Soc2EvidencePackage, String> {
         let conn = Connection::open(db_path).map_err(|e| format!("DB error: {e}"))?;
         let now = chrono::Utc::now();
-        let org = Self::organization_name(&conn)?;
 
         let mut artifacts = Vec::new();
 
@@ -477,7 +574,20 @@ impl ComplianceSuite {
             payload: residency_payload,
         });
 
-        // A1.2 — Team policy / enforcement configuration.
+        // CC6.1 — Governance evidence built from the device's real roster,
+        // egress policy and receipt-chain root. No hard-coded narrative: an
+        // assessor can trace every value back to a table or the signed chain.
+        let governance_payload = Self::governance_snapshot(&conn)?;
+        artifacts.push(EvidenceArtifact {
+            id: format!("soc2-governance-{}-{}-{}", period_start, period_end, now.timestamp()),
+            control: "CC6.1".to_string(),
+            title: "Governance snapshot: roster, egress policy and receipt-chain root".to_string(),
+            generated_at: now.to_rfc3339(),
+            format: "json".to_string(),
+            payload: governance_payload,
+        });
+
+        // A1.2 — Team policy / enforcement configuration (now real data).
         let policy_payload = Self::policy_snapshot(&conn)?;
         artifacts.push(EvidenceArtifact {
             id: format!("soc2-policy-{}-{}-{}", period_start, period_end, now.timestamp()),
@@ -488,23 +598,63 @@ impl ComplianceSuite {
             payload: policy_payload,
         });
 
-        // Compute a top-level integrity hash over sorted artifact ids + payloads.
-        let mut hasher_inputs: Vec<String> = artifacts
-            .iter()
-            .map(|a| format!("{}:{}", a.id, a.payload))
-            .collect();
-        hasher_inputs.sort();
-        let combined = hasher_inputs.join("\n");
-        let sha256 = format!("{:x}", sha2::Sha256::digest(combined.as_bytes()));
-
-        Ok(Soc2EvidencePackage {
+        // CC6.6 — Real installed-model inventory + notary observations.
+        let model_payload = Self::model_inventory_snapshot(db_path)?;
+        artifacts.push(EvidenceArtifact {
+            id: format!("soc2-models-{}-{}-{}", period_start, period_end, now.timestamp()),
+            control: "CC6.6".to_string(),
+            title: "Installed model inventory and supply-chain observations".to_string(),
             generated_at: now.to_rfc3339(),
-            organization: org,
-            period_start: period_start.to_string(),
-            period_end: period_end.to_string(),
-            sha256,
-            artifacts,
-        })
+            format: "json".to_string(),
+            payload: model_payload,
+        });
+
+        generate_signed_package(db_path, "SOC 2", period_start, period_end, artifacts)
+    }
+
+    /// Generate a signed GDPR evidence package from the real GDPR report data.
+    pub fn generate_gdpr_evidence_package(
+        db_path: &std::path::Path,
+        period_start: &str,
+        period_end: &str,
+    ) -> Result<Soc2EvidencePackage, String> {
+        let report = crate::compliance_reports::gdpr_report(db_path)?;
+        let artifacts = vec![EvidenceArtifact {
+            id: format!("gdpr-art30-{}", period_start),
+            control: "GDPR Art 30".to_string(),
+            title: "GDPR data inventory, residency and subject-rights evidence".to_string(),
+            generated_at: chrono::Utc::now().to_rfc3339(),
+            format: "json".to_string(),
+            payload: serde_json::to_string(&report).map_err(|e| format!("Serialize error: {e}"))?,
+        }];
+        generate_signed_package(db_path, "GDPR", period_start, period_end, artifacts)
+    }
+
+    /// Generate a signed HIPAA evidence package from the real HIPAA report data.
+    pub fn generate_hipaa_evidence_package(
+        db_path: &std::path::Path,
+        period_start: &str,
+        period_end: &str,
+    ) -> Result<Soc2EvidencePackage, String> {
+        let to_unix = |value: &str| -> Option<i64> {
+            chrono::DateTime::parse_from_rfc3339(value)
+                .ok()
+                .map(|dt| dt.timestamp())
+        };
+        let report = crate::compliance_reports::hipaa_report(
+            db_path,
+            to_unix(period_start),
+            to_unix(period_end),
+        )?;
+        let artifacts = vec![EvidenceArtifact {
+            id: format!("hipaa-164312-{}-{}", period_start, period_end),
+            control: "HIPAA 164.312(b)".to_string(),
+            title: "HIPAA audit controls, access roster and integrity evidence".to_string(),
+            generated_at: chrono::Utc::now().to_rfc3339(),
+            format: "json".to_string(),
+            payload: serde_json::to_string(&report).map_err(|e| format!("Serialize error: {e}"))?,
+        }];
+        generate_signed_package(db_path, "HIPAA", period_start, period_end, artifacts)
     }
 
     fn organization_name(conn: &Connection) -> Result<Option<String>, String> {
@@ -551,6 +701,10 @@ impl ComplianceSuite {
             air_gap: bool,
             allowed_domains: Vec<String>,
             data_region: String,
+            offline_mode: bool,
+            residency_requirement: String,
+            /// Where the values came from: the persisted IT config or defaults.
+            source: String,
         }
         let json: Option<String> = conn
             .query_row("SELECT config_json FROM deployment_config WHERE id = 1", [], |row| row.get(0))
@@ -562,20 +716,390 @@ impl ComplianceSuite {
         } else {
             (false, vec![])
         };
+        // Real persisted data-residency settings (025_data_residency.sql).
+        let persisted: Option<(String, String, i32, i32)> = conn
+            .query_row(
+                "SELECT data_region, residency_requirement, offline_mode, air_gapped \
+                 FROM data_residency_config WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .ok();
+        let (data_region, residency_requirement, offline_mode, persisted_air_gap) =
+            match persisted {
+                Some((region, requirement, offline, air_gap_flag)) => (
+                    region,
+                    requirement,
+                    offline != 0,
+                    Some(air_gap_flag != 0),
+                ),
+                None => (
+                    std::env::var("OPENLLM_DATA_REGION")
+                        .unwrap_or_else(|_| "us-east".to_string()),
+                    "none".to_string(),
+                    false,
+                    None,
+                ),
+            };
+        let source = if persisted_air_gap.is_some() {
+            "data_residency_config"
+        } else {
+            "defaults"
+        };
         let snapshot = ResidencySnapshot {
-            air_gap,
+            air_gap: persisted_air_gap.unwrap_or(air_gap),
             allowed_domains,
-            data_region: std::env::var("OPENLLM_DATA_REGION").unwrap_or_else(|_| "us-east".to_string()),
+            data_region,
+            offline_mode,
+            residency_requirement,
+            source: source.to_string(),
         };
         serde_json::to_string(&snapshot).map_err(|e| format!("Serialize error: {e}"))
     }
 
+    /// Real SOC 2 governance section: the current team roster with roles,
+    /// the enforced egress policy, and the SHA-256 root of the device's
+    /// tamper-evident receipt chain. All values are read from the database at
+    /// generation time — nothing here is a hard-coded string.
+    fn governance_snapshot(conn: &Connection) -> Result<String, String> {
+        let roster: Value = serde_json::from_str(&Self::access_control_snapshot(conn)?)
+            .map_err(|e| format!("Deserialize roster: {e}"))?;
+        let chain = audit_logger::verify_chain(conn)
+            .map_err(|e| format!("Audit chain error: {e}"))?;
+        let egress: Option<Value> = conn
+            .query_row(
+                "SELECT enabled, allowlist, deny_all FROM egress_policy WHERE id = 1",
+                [],
+                |row| {
+                    let enabled: i64 = row.get(0)?;
+                    let allowlist: String = row.get(1)?;
+                    let deny_all: i64 = row.get(2)?;
+                    Ok(json!({
+                        "enabled": enabled != 0,
+                        "deny_all": deny_all != 0,
+                        "allowlist": serde_json::from_str::<Vec<String>>(&allowlist)
+                            .unwrap_or_default(),
+                    }))
+                },
+            )
+            .ok();
+        let snapshot = json!({
+            "team_roster": roster,
+            "egress_policy": egress.unwrap_or(Value::Null),
+            "audit_chain": {
+                "root_hash": chain.root_hash,
+                "valid": chain.valid,
+                "checked": chain.checked,
+                "failed_indexes": chain.failed_indexes,
+            },
+            "signature_trust": crate::signature_trust::trust_level(),
+        });
+        serde_json::to_string(&snapshot).map_err(|e| format!("Serialize error: {e}"))
+    }
+
+    /// Real policy enforcement snapshot: team config, persisted egress policy,
+    /// routing policy, data residency and append-only ledger state.
     fn policy_snapshot(conn: &Connection) -> Result<String, String> {
-        let json: Option<String> = conn
+        let team_json: Option<String> = conn
             .query_row("SELECT config FROM team_enforcement_config WHERE team_id = 'default'", [], |row| row.get(0))
             .ok();
-        Ok(json.unwrap_or_else(|| "{}".to_string()))
+        let egress: Option<Value> = conn
+            .query_row(
+                "SELECT enabled, allowlist, deny_all FROM egress_policy WHERE id = 1",
+                [],
+                |row| {
+                    let enabled: i64 = row.get(0)?;
+                    let allowlist: String = row.get(1)?;
+                    let deny_all: i64 = row.get(2)?;
+                    Ok(json!({
+                        "enabled": enabled != 0,
+                        "deny_all": deny_all != 0,
+                        "allowlist": serde_json::from_str::<Vec<String>>(&allowlist)
+                            .unwrap_or_default(),
+                    }))
+                },
+            )
+            .ok();
+        let routing: Option<Value> = conn
+            .query_row(
+                "SELECT allow_cloud_for_confidential, allowed_providers \
+                 FROM routing_policy WHERE id = 1",
+                [],
+                |row| {
+                    let allow_cloud: i64 = row.get(0)?;
+                    let providers: String = row.get(1)?;
+                    Ok(json!({
+                        "allow_cloud_for_confidential": allow_cloud != 0,
+                        "allowed_providers": serde_json::from_str::<Vec<String>>(&providers)
+                            .unwrap_or_default(),
+                    }))
+                },
+            )
+            .ok();
+        let append_only: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' \
+                 AND name IN ('trg_audit_events_no_update', 'trg_audit_events_no_delete')",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .map(|count| count == 2)
+            .unwrap_or(false);
+
+        let snapshot = json!({
+            "team_enforcement": team_json
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                .unwrap_or(Value::Null),
+            "egress_policy": egress.unwrap_or(Value::Null),
+            "routing_policy": routing.unwrap_or(Value::Null),
+            "append_only_ledger": append_only,
+            "signature_trust": crate::signature_trust::trust_level(),
+        });
+        serde_json::to_string(&snapshot).map_err(|e| format!("Serialize error: {e}"))
     }
+
+    /// Real model inventory + in-memory notary trust badges.
+    fn model_inventory_snapshot(db_path: &Path) -> Result<String, String> {
+        let mut names = Vec::new();
+        if let Some(parent) = db_path.parent() {
+            if let Ok(models) = crate::model_store::list_installed_models(&parent.join("models")) {
+                names.extend(models.into_iter().map(|m| m.name));
+            }
+        }
+        names.sort();
+        names.dedup();
+        let badges = crate::notary::current_badges();
+        let snapshot = json!({
+            "installed_models": names,
+            "notary_badges": badges,
+        });
+        serde_json::to_string(&snapshot).map_err(|e| format!("Serialize error: {e}"))
+    }
+}
+
+/// Canonical, deterministic payload covered by an evidence-package signature.
+/// Signature, public key, digest and environment-dependent trust level are
+/// excluded so a package verifies identically on every machine.
+fn package_payload(package: &Soc2EvidencePackage) -> String {
+    let mut artifacts: Vec<String> = package
+        .artifacts
+        .iter()
+        .map(|artifact| format!("{}:{}", artifact.id, artifact.payload))
+        .collect();
+    artifacts.sort();
+    format!(
+        "evidence-package-v1\nframework={}\ngenerated_at={}\norganization={}\n\
+         period_start={}\nperiod_end={}\naudit_chain_root={}\nfailed_checks={}\n\
+         provenance={}\nartifacts={}",
+        package.framework,
+        package.generated_at,
+        package.organization.clone().unwrap_or_default(),
+        package.period_start,
+        package.period_end,
+        package.audit_chain_root,
+        package.failed_checks,
+        serde_json::to_string(&package.provenance).unwrap_or_default(),
+        artifacts.join("\n")
+    )
+}
+
+/// Build and sign a package with the canonical device Ed25519 key.
+fn generate_signed_package(
+    db_path: &Path,
+    framework: &str,
+    period_start: &str,
+    period_end: &str,
+    artifacts: Vec<EvidenceArtifact>,
+) -> Result<Soc2EvidencePackage, String> {
+    let conn = Connection::open(db_path).map_err(|e| format!("DB error: {e}"))?;
+    let chain = audit_logger::verify_chain(&conn).map_err(|e| format!("Audit chain error: {e}"))?;
+
+    let mut package = Soc2EvidencePackage {
+        generated_at: chrono::Utc::now().to_rfc3339(),
+        organization: ComplianceSuite::organization_name(&conn)?,
+        period_start: period_start.to_string(),
+        period_end: period_end.to_string(),
+        sha256: String::new(),
+        artifacts,
+        framework: framework.to_string(),
+        audit_chain_root: chain.root_hash,
+        failed_checks: chain.failed_indexes.len(),
+        provenance: json!({
+            "product": env!("CARGO_PKG_NAME"),
+            "version": env!("CARGO_PKG_VERSION"),
+            "machine_id": super::commands::get_machine_id(),
+            "method": "device-generated; verify with verify_evidence_package",
+        }),
+        signature: None,
+        signing_public_key: String::new(),
+        signature_trust: crate::signature_trust::trust_level().to_string(),
+    };
+
+    let digest = format!("{:x}", sha2::Sha256::digest(package_payload(&package).as_bytes()));
+    package.sha256 = digest.clone();
+    let key = audit_logger::load_or_create_signing_key()
+        .map_err(|e| format!("Cannot load device signing key: {e}"))?;
+    package.signature = Some(
+        audit_logger::sign_hash(&key, &digest).map_err(|e| format!("Cannot sign package: {e}"))?,
+    );
+    package.signing_public_key = audit_logger::receipt_public_key_hex()
+        .map_err(|e| format!("Cannot read signing public key: {e}"))?;
+    Ok(package)
+}
+
+/// Independently verify a signed evidence package (P4).
+///
+/// Checks the digest, the Ed25519 signature with the embedded public key, the
+/// pinned trust anchor when configured, and the package's own failed-check
+/// count. No network access and no local key file is required.
+pub fn verify_evidence_package(json: &str) -> Result<EvidenceVerification, AppError> {
+    let mut value: Value = serde_json::from_str(json)?;
+    let signature = value
+        .get("signature")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let public_key = value
+        .get("signing_public_key")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let stored_digest = value
+        .get("sha256")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+
+    let mut reasons = Vec::new();
+    // Exclude signature-derived fields from the canonical payload. Remove the
+    // keys entirely so `#[serde(default)]` applies (an explicit JSON null would
+    // fail to deserialize into the plain String fields).
+    if let Value::Object(map) = &mut value {
+        for key in ["signature", "signing_public_key", "signature_trust"] {
+            map.remove(key);
+        }
+    }
+    let package: Soc2EvidencePackage = serde_json::from_value(value)?;
+
+    let digest = format!(
+        "{:x}",
+        sha2::Sha256::digest(package_payload(&package).as_bytes())
+    );
+    let digest_valid = stored_digest
+        .as_deref()
+        .map(|stored| stored.eq_ignore_ascii_case(&digest))
+        .unwrap_or(false);
+    if !digest_valid {
+        reasons.push("Evidence package digest does not match its contents".to_string());
+    }
+
+    let signature_valid = match (&signature, &public_key) {
+        (Some(sig), Some(pubkey)) => {
+            match audit_logger::verify_signature_with_public_key(pubkey, &digest, sig) {
+                Ok(true) => true,
+                Ok(false) => {
+                    reasons.push("Evidence package signature does not match its digest".to_string());
+                    false
+                }
+                Err(e) => {
+                    reasons.push(format!("Evidence package signature could not be verified: {e}"));
+                    false
+                }
+            }
+        }
+        _ => {
+            reasons.push("Evidence package is missing its signature or public key".to_string());
+            false
+        }
+    };
+
+    // P2 — pinned trust check (self-attested when no anchor is configured).
+    let configured = crate::signature_trust::pinned_public_key_hex().ok();
+    let trust = if configured.is_some() {
+        "pinned"
+    } else {
+        "self-attested"
+    }
+    .to_string();
+    let mut trust_ok = true;
+    if let (Some(pinned), Some(sig)) = (configured.as_ref(), signature.as_ref()) {
+        let payload = hex::decode(&digest).unwrap_or_default();
+        if !crate::signature_trust::verify_with_pinned_key(pinned, sig, &payload) {
+            reasons.push("Evidence package signer is not the pinned trust anchor".to_string());
+            trust_ok = false;
+        }
+    }
+
+    let failed_checks = package.failed_checks;
+    if failed_checks > 0 {
+        reasons.push(format!(
+            "Evidence package reports {failed_checks} failed receipt-chain checks"
+        ));
+    }
+
+    Ok(EvidenceVerification {
+        valid: digest_valid && signature_valid && trust_ok && failed_checks == 0 && reasons.is_empty(),
+        signature_valid,
+        digest_valid,
+        trust,
+        failed_checks,
+        reasons,
+    })
+}
+
+// ─── Evidence export authorization ────────────────────────────────────
+
+/// Gate compliance/evidence exports against the RBAC permission matrix.
+///
+/// A standalone install (no recorded owner, no active team members and no SSO
+/// enforcement) keeps its existing local-operator behaviour. As soon as team
+/// governance is configured, only an Owner/Admin actor holding
+/// `compliance:export` may generate evidence packages or reports.
+pub fn require_compliance_export_for_conn(conn: &Connection) -> Result<(), String> {
+    use crate::team_host::rbac::{
+        ensure_rbac_schema, get_enforce_sso, get_owner_email, require_permission, Permission,
+    };
+
+    ensure_rbac_schema(conn)?;
+
+    let active_members: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM team_members WHERE status = 'active'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    let governed = get_owner_email(conn).is_some() || get_enforce_sso(conn) || active_members > 0;
+    if !governed {
+        return Ok(());
+    }
+
+    // Untrusted claim: `resolve_actor` validates it against active membership
+    // (plus licence seat / SSO session where applicable).
+    let claim: String = conn
+        .query_row(
+            "SELECT email FROM user_profile ORDER BY id DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or_default();
+    require_permission(conn, &claim, Permission::ComplianceExport).map_err(|e| e.to_string())
+}
+
+/// Path-based form for commands that do not already hold a Connection.
+pub fn require_compliance_export(db_path: &Path) -> Result<(), String> {
+    let conn = Connection::open(db_path).map_err(|e| format!("DB error: {e}"))?;
+    require_compliance_export_for_conn(&conn)
+}
+
+/// Gate IT policy writes the same way evidence exports are gated: standalone
+/// installs keep their local-operator behaviour, governed installs require
+/// `policy:write` from a resolved actor.
+pub fn require_policy_write(db_path: &Path) -> Result<(), String> {
+    let conn = crate::team_host::rbac::open_governance_db(db_path)
+        .map_err(|e| e.to_string())?;
+    crate::team_host::rbac::require_actor_permission_from_profile(
+        &conn,
+        crate::team_host::rbac::Permission::PolicyWrite,
+    )
+    .map_err(|e| e.to_string())
 }
 
 // ─── Tauri command wrappers ───────────────────────────────────────────
@@ -588,6 +1112,7 @@ pub async fn apply_deployment_config_command(
     db_path: tauri::State<'_, std::path::PathBuf>,
     config: DeploymentConfig,
 ) -> Result<(), String> {
+    require_policy_write(db_path.as_path())?;
     apply_deployment_config(db_path.as_path(), &config)
 }
 
@@ -613,6 +1138,7 @@ pub async fn set_auto_update_config_command(
     db_path: tauri::State<'_, std::path::PathBuf>,
     config: AutoUpdateConfig,
 ) -> Result<(), String> {
+    require_policy_write(db_path.as_path())?;
     set_auto_update_config(db_path.as_path(), &config)
 }
 
@@ -636,7 +1162,86 @@ pub async fn generate_it_usage_report_command(
     db_path: tauri::State<'_, std::path::PathBuf>,
     license_tier: String,
 ) -> Result<ItUsageReport, String> {
+    require_compliance_export(db_path.as_path())?;
     generate_it_usage_report(db_path.as_path(), &license_tier)
+}
+
+// ─── Signed evidence verification + SIEM delivery ─────────────────────────
+
+/// Tauri command form of [`verify_evidence_package`]. Exposed to the frontend
+/// under the canonical name `verify_evidence_package`.
+#[tauri::command(rename = "verify_evidence_package")]
+pub fn verify_evidence_package_command(json: String) -> Result<EvidenceVerification, String> {
+    verify_evidence_package(&json).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_siem_webhook_url_command(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+) -> Result<Option<String>, String> {
+    require_compliance_export(db_path.as_path())?;
+    get_siem_webhook_url(db_path.as_path())
+}
+
+#[tauri::command]
+pub fn set_siem_webhook_url_command(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    url: Option<String>,
+) -> Result<(), String> {
+    require_policy_write(db_path.as_path())?;
+    set_siem_webhook_url(db_path.as_path(), url.as_deref())
+}
+
+/// Send a signed evidence package to the configured SIEM webhook (P4).
+///
+/// Requires `compliance:export` once governance is configured and honours the
+/// egress policy; standalone installs keep their local-operator behaviour.
+#[tauri::command]
+pub async fn send_evidence_to_siem(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    json: String,
+) -> Result<SiemDelivery, String> {
+    if let Err(error) = require_compliance_export(db_path.as_path()) {
+        tracing::warn!("[it_admin] SIEM delivery blocked by RBAC: {error}");
+        return Err(error);
+    }
+
+    let url = match get_siem_webhook_url(db_path.as_path())? {
+        Some(url) => url,
+        None => {
+            return Ok(SiemDelivery {
+                sent: false,
+                status: None,
+                reason: Some("No SIEM webhook URL configured".to_string()),
+            })
+        }
+    };
+    crate::egress::ensure_egress_allowed(&url).map_err(|e| e.to_string())?;
+
+    // Fail fast on malformed JSON so we never POST a garbage evidence package.
+    let body: Value = serde_json::from_str(&json).map_err(|e| format!("Invalid evidence JSON: {e}"))?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .redirect(crate::egress::egress_checked_redirect_policy())
+        .build()
+        .map_err(|e| format!("Cannot build SIEM client: {e}"))?;
+    let response = client
+        .post(&url)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("SIEM delivery failed: {e}"))?;
+    let status = response.status().as_u16();
+    let sent = response.status().is_success();
+    Ok(SiemDelivery {
+        sent,
+        status: Some(status),
+        reason: if sent {
+            None
+        } else {
+            Some(format!("SIEM webhook returned HTTP {status}"))
+        },
+    })
 }
 
 #[cfg(test)]
@@ -694,6 +1299,7 @@ mod compliance_tests {
             allowed_domains: vec!["internal.local".to_string()],
             seat_limit: None,
             organization_name: Some("Acme Corp".to_string()),
+            siem_webhook_url: Some("https://siem.example.com/events".to_string()),
         };
         let json = serde_json::to_string(&config).unwrap();
         conn.execute(
@@ -756,11 +1362,212 @@ mod compliance_tests {
     }
 
     #[test]
+    fn soc2_governance_section_uses_real_roster_egress_and_chain_root() {
+        let db_path = temp_db_path();
+        let _ = std::fs::remove_file(&db_path);
+        setup_deployment_config(&db_path);
+        setup_audit_events(&db_path);
+        setup_team_members(&db_path);
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS egress_policy (
+                    id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL,
+                    allowlist TEXT NOT NULL, deny_all INTEGER NOT NULL
+                 );
+                 INSERT OR REPLACE INTO egress_policy (id, enabled, allowlist, deny_all)
+                 VALUES (1, 1, '[\"internal.local\"]', 1);",
+            )
+            .unwrap();
+        }
+
+        let pkg = ComplianceSuite::generate_soc2_evidence_package(
+            &db_path,
+            "2026-06-01",
+            "2026-06-30",
+        )
+        .expect("generate package");
+        let artifact = pkg
+            .artifacts
+            .iter()
+            .find(|a| a.control == "CC6.1" && a.title.contains("Governance snapshot"))
+            .expect("governance artifact");
+        let snapshot: Value = serde_json::from_str(&artifact.payload).unwrap();
+
+        // Real team roster with roles, not a hard-coded narrative.
+        assert!(artifact.payload.contains("a@example.com"));
+        assert!(artifact.payload.contains("admin"));
+        assert!(snapshot["team_roster"].is_array());
+        // Real persisted egress policy.
+        assert_eq!(snapshot["egress_policy"]["enabled"], true);
+        assert_eq!(snapshot["egress_policy"]["deny_all"], true);
+        assert_eq!(snapshot["egress_policy"]["allowlist"][0], "internal.local");
+        // Real receipt-chain root from the device's audit chain.
+        assert_eq!(snapshot["audit_chain"]["root_hash"], pkg.audit_chain_root);
+        assert!(snapshot["audit_chain"]["checked"].as_i64().unwrap() > 0);
+
+        let verification =
+            verify_evidence_package(&serde_json::to_string(&pkg).unwrap()).unwrap();
+        assert!(verification.valid, "{:?}", verification.reasons);
+        let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[test]
     fn compliance_data_residency_default() {
         let conn = Connection::open_in_memory().expect("in-memory db");
         let json = ComplianceSuite::data_residency_snapshot(&conn).expect("snapshot");
         assert!(json.contains("\"air_gap\":false"));
         assert!(json.contains("\"data_region\":\"us-east\""));
+    }
+
+    #[test]
+    fn evidence_export_gate_is_admin_only_once_governed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("gate.db");
+
+        // Standalone installs are unchanged: local operator is allowed.
+        require_compliance_export(&db_path).unwrap();
+
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS user_profile (id INTEGER PRIMARY KEY, email TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS team_members (
+                 id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+                 role TEXT NOT NULL DEFAULT 'member', status TEXT NOT NULL DEFAULT 'active',
+                 joined_at TEXT NOT NULL
+             );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO team_members (id, email, name, role, status, joined_at)
+             VALUES ('m1', 'viewer@example.com', 'Viewer', 'viewer', 'active', '1')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO user_profile (id, email) VALUES (1, 'viewer@example.com')",
+            [],
+        )
+        .unwrap();
+
+        assert!(require_compliance_export_for_conn(&conn).is_err());
+
+        conn.execute("UPDATE team_members SET role = 'admin' WHERE id = 'm1'", [])
+            .unwrap();
+        assert!(require_compliance_export_for_conn(&conn).is_ok());
+    }
+
+    fn signed_db() -> tempfile::NamedTempFile {
+        let file = tempfile::NamedTempFile::new().expect("temp file");
+        let conn = Connection::open(file.path()).expect("open db");
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS team_members (
+                id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'member', status TEXT NOT NULL DEFAULT 'active',
+                joined_at TEXT NOT NULL, last_active TEXT
+             );",
+        )
+        .unwrap();
+        audit_logger::ensure_table(&conn).unwrap();
+        audit_logger::log_audit_event(
+            &conn,
+            "login",
+            audit_logger::AuditSeverity::Info,
+            Some("u1"),
+            None,
+            None,
+            "ok",
+        );
+        file
+    }
+
+    #[test]
+    fn evidence_package_is_signed_and_detects_tampering() {
+        let db = signed_db();
+        let package = ComplianceSuite::generate_soc2_evidence_package(
+            db.path(),
+            "2026-06-01",
+            "2026-06-30",
+        )
+        .expect("generate signed package");
+
+        assert_eq!(package.framework, "SOC 2");
+        assert_eq!(package.sha256.len(), 64);
+        assert!(package.signature.as_ref().unwrap().len() > 64);
+        assert_eq!(package.signing_public_key.len(), 64);
+        assert!(!package.audit_chain_root.is_empty());
+        assert_eq!(package.failed_checks, 0);
+        assert!(package.provenance.get("product").is_some());
+
+        let json = serde_json::to_string(&package).unwrap();
+        let verification = verify_evidence_package(&json).expect("verify package");
+        assert!(verification.valid, "{:?}", verification.reasons);
+        assert!(verification.signature_valid);
+        assert!(verification.digest_valid);
+
+        let mut value: Value = serde_json::from_str(&json).unwrap();
+        value["artifacts"][0]["payload"] = Value::String("tampered".to_string());
+        let tampered = serde_json::to_string(&value).unwrap();
+        let bad = verify_evidence_package(&tampered).expect("verify tampered package");
+        assert!(!bad.valid);
+        assert!(!bad.digest_valid);
+        assert!(!bad.signature_valid);
+    }
+
+    #[test]
+    fn gdpr_and_hipaa_packages_are_signed() {
+        let db = signed_db();
+        for (framework, package) in [
+            (
+                "GDPR",
+                ComplianceSuite::generate_gdpr_evidence_package(
+                    db.path(),
+                    "2026-06-01",
+                    "2026-06-30",
+                )
+                .expect("gdpr package"),
+            ),
+            (
+                "HIPAA",
+                ComplianceSuite::generate_hipaa_evidence_package(
+                    db.path(),
+                    "2026-06-01",
+                    "2026-06-30",
+                )
+                .expect("hipaa package"),
+            ),
+        ] {
+            assert_eq!(package.framework, framework);
+            let verification =
+                verify_evidence_package(&serde_json::to_string(&package).unwrap()).unwrap();
+            assert!(verification.valid, "{framework}: {:?}", verification.reasons);
+        }
+    }
+
+    #[test]
+    fn policy_template_section_uses_real_data() {
+        let conn = Connection::open_in_memory().unwrap();
+        audit_logger::ensure_table(&conn).unwrap();
+        let snapshot: Value =
+            serde_json::from_str(&ComplianceSuite::policy_snapshot(&conn).unwrap()).unwrap();
+        assert!(snapshot.get("team_enforcement").is_some());
+        assert!(snapshot.get("egress_policy").is_some());
+        assert!(snapshot.get("routing_policy").is_some());
+        assert_eq!(snapshot["append_only_ledger"], false);
+        assert!(snapshot["signature_trust"].is_string());
+    }
+
+    #[test]
+    fn siem_webhook_url_round_trips() {
+        let db = tempfile::NamedTempFile::new().unwrap();
+        assert_eq!(get_siem_webhook_url(db.path()).unwrap(), None);
+        set_siem_webhook_url(db.path(), Some("https://siem.example.com/events")).unwrap();
+        assert_eq!(
+            get_siem_webhook_url(db.path()).unwrap(),
+            Some("https://siem.example.com/events".to_string())
+        );
+        set_siem_webhook_url(db.path(), None).unwrap();
+        assert_eq!(get_siem_webhook_url(db.path()).unwrap(), None);
     }
 
     #[test]

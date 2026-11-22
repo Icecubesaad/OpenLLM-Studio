@@ -82,12 +82,54 @@ import {
   isTodoInProgress,
   stripTodoMarker,
 } from './todoMarkers';
+import { chooseLocalModel } from './localModelDispatcher';
 
 function createGenerationRequestId(sessionId: string | undefined, step: number, attempt: number): string {
   const random = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
     ? crypto.randomUUID()
     : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   return `agent-${sessionId ?? 'anonymous'}-${step}-${attempt}-${random}`;
+}
+
+/**
+ * OPERATE: small-model-first routing for routine turns. Reads the opt-in policy
+ * and local model list from localStorage only; if either is missing or invalid
+ * the requested model is returned unchanged (zero behavior change).
+ */
+function resolveRoutineLocalModel(
+  requestedModel: string,
+  isPlanMode: boolean,
+  estimatedTokens: number,
+): string {
+  try {
+    if (isPlanMode || typeof localStorage === 'undefined') return requestedModel;
+    const rawPolicy = localStorage.getItem('openllm.smallModelPolicy');
+    const rawModels = localStorage.getItem('openllm.localModels');
+    if (!rawPolicy || !rawModels) return requestedModel;
+    const policy = JSON.parse(rawPolicy) as {
+      enabled?: boolean;
+      maxParamsB?: number;
+      preferSmall?: boolean;
+    };
+    const models = JSON.parse(rawModels) as Array<{
+      name: string;
+      sizeGb: number;
+      tokensPerSecond?: number;
+    }>;
+    if (!policy?.enabled || !Array.isArray(models) || models.length === 0) return requestedModel;
+    const decision = chooseLocalModel(
+      models,
+      { kind: 'routine', estimatedTokens },
+      {
+        enabled: policy.enabled,
+        maxParamsB: typeof policy.maxParamsB === 'number' ? policy.maxParamsB : 8,
+        preferSmall: policy.preferSmall !== false,
+      },
+    );
+    return decision.chosen ?? requestedModel;
+  } catch {
+    return requestedModel;
+  }
 }
 
 const activeAgentRuns = new Map<string, number>();
@@ -1739,6 +1781,15 @@ export class AgentRunner {
             const provParam =
               modelName.includes('/') || prov === 'openai' || prov === 'claude' ? prov : undefined;
             const toolPayload = getToolsForPhase(currentPhase, step);
+            // OPERATE: opt-in small-model routing for routine turns only.
+            const callModelName = resolveRoutineLocalModel(
+              modelName,
+              isPlanMode,
+              chatMessages.reduce(
+                (n, m) => n + Math.ceil(String((m as { content?: unknown }).content ?? '').length / 4),
+                0,
+              ),
+            );
             // Keys are secrets — log presence + shape, never the value.
             logFlow('model', 'model call setup', {
               step,
@@ -1774,7 +1825,7 @@ export class AgentRunner {
             callbacks.onGenerationStart?.(requestId);
             try {
               result = await brain.wrapLlmCall(() => codingAgentChat(
-                modelName,
+                callModelName,
                 foldSystemMessages(chatMessages),
                 getToolsForPhase(currentPhase, step),
                 apiKey,

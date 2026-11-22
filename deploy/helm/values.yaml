@@ -1,0 +1,95 @@
+# VPC-safe defaults: ClusterIP only, no public IP, no hostPort, no privileged
+# mode. Ingress is intentionally not created — wire your own internal ingress
+# or service mesh, with TLS terminated inside the cluster.
+
+replicaCount: 1
+
+image:
+  repository: openllm-studio
+  tag: "0.1.7"
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+service:
+  type: ClusterIP
+  port: 8080
+  annotations: {}
+
+# Non-secret environment variables. The gateway token comes from a Secret.
+env:
+  OPENLLM_BIND_ADDR: "0.0.0.0:8080"
+  OPENLLM_DB_PATH: "/data/openllm.db"
+  OPENLLM_CONSOLE_DIR: "/app/console"
+  RUST_LOG: "info"
+  # Point this at an in-VPC OpenAI-compatible runtime (vLLM/SGLang/Ollama).
+  OPENLLM_INFERENCE_BASE_URL: ""
+  # Optional JSON list of C2 providers, e.g.:
+  # [{"id":"local-vllm","type":"vllm","base_url":"http://vllm:8000/v1","model":"llama3.2:1b","data_class":"confidential"}]
+  OPENLLM_PROVIDERS_JSON: ""
+
+# Name of an existing Secret containing OPENLLM_GATEWAY_TOKEN (required).
+# Create it with:
+#   kubectl create secret generic openllm-gateway \
+#     --from-literal=OPENLLM_GATEWAY_TOKEN="$(openssl rand -hex 32)"
+existingSecret: openllm-gateway
+
+# Additional env from Secret keys (e.g. OPENLLM_INFERENCE_API_KEY).
+secretKeyRefs: []
+#  - name: OPENLLM_INFERENCE_API_KEY
+#    secretName: openllm-inference
+#    key: api-key
+
+serviceAccount:
+  create: false
+  name: default
+  annotations: {}
+
+podAnnotations: {}
+podLabels: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  fsGroup: 10001
+
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: ["ALL"]
+  seccompProfile:
+    type: RuntimeDefault
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    cpu: "2"
+    memory: 2Gi
+
+persistence:
+  enabled: true
+  # emptyDir is used when no storageClass is configured.
+  storageClass: ""
+  size: 10Gi
+  accessMode: ReadWriteOnce
+
+livenessProbe:
+  path: /healthz
+  initialDelaySeconds: 20
+  periodSeconds: 30
+  timeoutSeconds: 5
+  failureThreshold: 3
+readinessProbe:
+  path: /healthz
+  initialDelaySeconds: 5
+  periodSeconds: 10
+  timeoutSeconds: 3
+  failureThreshold: 3
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

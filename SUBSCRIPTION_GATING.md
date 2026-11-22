@@ -1,3 +1,9 @@
+> **DEPRECATED — historical note only.** This file described an earlier
+> free-all phase. Gating is now controlled by `OPENLLM_ENFORCE_GATING`
+> (`1`/`true`/`yes`, default OFF) with a DB fallback; see `docs/ENVIRONMENT.md`,
+> `docs/OPS_RUNBOOK.md` and `.env.example` for current behaviour. Do not use
+> this document as an operating procedure.
+
 # Subscription / License Tier Gating — Temporarily Disabled
 
 ## Status

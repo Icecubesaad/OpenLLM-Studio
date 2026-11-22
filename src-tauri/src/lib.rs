@@ -3,6 +3,8 @@
 // Module declarations
 pub mod app_logging;
 pub mod audit_logger;
+pub mod classification;
+pub mod cloud_registry;
 pub mod cluster;
 pub mod cluster_commands;
 pub mod cluster_tls;
@@ -16,8 +18,13 @@ pub mod d1_client;
 pub mod db;
 pub mod document_parser;
 pub mod download_manager;
+pub mod egress;
 pub mod error;
+pub mod evidence;
+pub mod feature_migrations;
 pub mod file_watcher;
+pub mod fleet_tasks;
+pub mod gpu_pool;
 pub mod hardware;
 pub mod huggingface;
 pub mod it_admin;
@@ -30,16 +37,20 @@ pub mod metrics_aggregator;
 pub mod model_recommender;
 pub mod model_store;
 pub mod models;
+pub mod notary;
 pub mod optimization;
 pub mod permissions;
 pub mod prefix_cache;
 pub mod policy;
+pub mod providers;
 pub mod sandbox;
 pub mod search_commands;
 pub mod secure_key_storage;
 pub mod semantic_search;
 pub mod secret_vault;
+pub mod signature_trust;
 pub mod skills_commands;
+pub mod starter_kits;
 pub mod sso;
 pub mod team_client;
 pub mod team_host;
@@ -324,10 +335,37 @@ fn merge_legacy_database(
             }
 
             let quoted_columns = quote_database_identifiers(&columns);
-            let mut sql = format!(
-                "INSERT INTO main.\"{table}\" ({quoted_columns})
-                 SELECT {quoted_columns} FROM legacy.\"{table}\" AS legacy_row"
-            );
+            let mut sql = if *table == "audit_events" {
+                // A legacy PROVE database has its own 1..M chain_index
+                // sequence. Copying it verbatim collides with the candidate's
+                // 1..N sequence under migration 040's UNIQUE index and aborts
+                // the whole adoption (and therefore startup). Imported rows
+                // become unordered legacy history: clear their chain index,
+                // and give NULL integrity hashes the same GENESIS sentinel the
+                // insert path uses for the predecessor link so the first new
+                // receipt after them still verifies.
+                let genesis = crate::audit_logger::GENESIS_HASH;
+                let select_list = columns
+                    .iter()
+                    .map(|column| match column.as_str() {
+                        "chain_index" => "NULL".to_string(),
+                        "integrity_hash" => {
+                            format!("COALESCE(legacy_row.\"integrity_hash\", '{genesis}')")
+                        }
+                        other => format!("legacy_row.\"{other}\""),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!(
+                    "INSERT INTO main.\"audit_events\" ({quoted_columns})
+                     SELECT {select_list} FROM legacy.\"audit_events\" AS legacy_row"
+                )
+            } else {
+                format!(
+                    "INSERT INTO main.\"{table}\" ({quoted_columns})
+                     SELECT {quoted_columns} FROM legacy.\"{table}\" AS legacy_row"
+                )
+            };
             if matches!(*table, "messages" | "agent_messages" | "shared_sessions") {
                 let (parent_table, parent_column) = match *table {
                     "messages" => ("conversations", "conversation_id"),
@@ -557,10 +595,21 @@ fn adopt_legacy_database(
             let mut candidate = crate::db::open_native_connection(&temporary_path)
                 .map_err(|e| format!("Failed to open migration candidate: {e}"))?;
             crate::db::ensure_complete_schema(&candidate)?;
+            // The feature migrations must be live BEFORE the legacy merge:
+            // merge_legacy_database intersects the native and legacy column
+            // sets, so a pre-receipt audit table would silently drop the
+            // integrity_hash / chain_index columns from every merged row.
+            feature_migrations::apply_feature_migrations(&candidate)
+                .map_err(|e| format!("Failed to apply feature migrations before legacy merge: {e}"))?;
             if canonical_is_readable {
                 merge_legacy_database(&mut candidate, legacy_path)?;
             }
             crate::db::ensure_complete_schema(&candidate)?;
+            // Re-run the feature migrations after the merge: migration 040
+            // re-applies its chain dedup / UNIQUE index against the combined
+            // ledger, and every other feature table is repaired idempotently.
+            feature_migrations::apply_feature_migrations(&candidate)
+                .map_err(|e| format!("Failed to re-apply feature migrations after legacy merge: {e}"))?;
             candidate
                 .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
                 .map_err(|e| format!("Failed to checkpoint migration candidate: {e}"))?;
@@ -796,7 +845,104 @@ pub fn run() {
 
             // Native Rust owns this database. Migrations and repair run before
             // any frontend command can open it, including after a manual wipe.
-            crate::db::initialize_database(&db_path).map_err(AppError::RuntimeError)?;
+            let init_conn = crate::db::initialize_database(&db_path).map_err(AppError::RuntimeError)?;
+            // Migrations 040-043 used to ship as dead SQL files. Apply them on
+            // every startup so fresh installs and partial upgrades converge.
+            feature_migrations::apply_feature_migrations(&init_conn)?;
+            drop(init_conn);
+
+            // Egress persistence must be wired before any network-facing
+            // command runs. On a governed install (owner / signed licence /
+            // SSO configured) a fresh database gets the strict default; only
+            // ungoverned/dev installs keep the legacy permissive fallback.
+            egress::set_egress_db_path(&db_path);
+            let governed_install = crate::team_host::rbac::open_governance_db(&db_path)
+                .map(|conn| crate::team_host::rbac::governed_install(&conn))
+                .unwrap_or(false);
+            let had_persisted_policy = egress::has_persisted_policy(&db_path);
+            let egress_policy = if governed_install && !had_persisted_policy {
+                let strict = egress::EgressPolicy::strict_default();
+                egress::set_egress_policy(strict.clone());
+                println!(
+                    "[STARTUP] egress policy: STRICT default auto-applied (governed install, no persisted policy)"
+                );
+                strict
+            } else {
+                let policy = egress::load_persisted_policy(&db_path);
+                egress::set_egress_policy(policy.clone());
+                println!(
+                    "[STARTUP] egress policy: governed={} had_persisted_policy={} source={}",
+                    governed_install,
+                    had_persisted_policy,
+                    if had_persisted_policy { "persisted" } else { "legacy permissive" }
+                );
+                policy
+            };
+            println!(
+                "[STARTUP] egress policy effective: enabled={} deny_all={} allowlist={}",
+                egress_policy.enabled, egress_policy.deny_all, egress_policy.allowlist.len()
+            );
+
+            // Append-only receipt triggers are opt-in: normal maintenance
+            // (legacy dedup, schema repairs) still needs UPDATEs on the ledger
+            // in dev installs. Governance deployments can opt in explicitly.
+            let audit_readonly = std::env::var("OPENLLM_AUDIT_READONLY")
+                .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+            if audit_readonly {
+                if let Err(error) = evidence::set_audit_readonly(&db_path, true) {
+                    eprintln!("[STARTUP] failed to enable append-only audit receipts: {error}");
+                } else {
+                    println!("[STARTUP] append-only audit receipts: enabled");
+                }
+            } else {
+                println!("[STARTUP] append-only audit receipts: disabled (default)");
+            }
+
+            // Fleet task commands are independently testable, so their RBAC
+            // authorizer is injected rather than hard-wired into the module.
+            fleet_tasks::set_authorizer(|conn, actor, action| {
+                team_host::rbac::authorize_action_by_name(conn, actor, action)
+                    .map_err(|e| e.to_string())
+            });
+            // Under governance the signed licence is authoritative: a renderer
+            // cannot claim a different user's identity for fleet tasks.
+            fleet_tasks::set_claim_resolver(|conn, _renderer_claim| {
+                team_host::rbac::resolve_authoritative_claim(conn)
+            });
+            // Ownership override for complete/fail/cancel: read-only role
+            // lookup through the governance module (no edits to RBAC itself).
+            fleet_tasks::set_task_admin_check(|conn, actor| {
+                matches!(
+                    team_host::rbac::resolve_actor(conn, actor),
+                    Ok(resolved)
+                        if matches!(
+                            resolved.role,
+                            team_host::rbac::TeamRole::Owner
+                                | team_host::rbac::TeamRole::Admin
+                        )
+                )
+            });
+            // Every task transition emits a signed audit receipt on the same
+            // connection, after the task's own transaction has committed.
+            fleet_tasks::set_receipt_logger(
+                |conn, event_type, actor, correlation_id, details| {
+                    audit_logger::log_receipt(
+                        conn,
+                        event_type,
+                        audit_logger::AuditSeverity::Info,
+                        actor,
+                        None,
+                        None,
+                        correlation_id,
+                        Some("fleet_task"),
+                        Some("allow"),
+                        details,
+                    )
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+                },
+            );
 
             let model_root = app_data_dir.join("models");
             std::fs::create_dir_all(&model_root)
@@ -912,8 +1058,13 @@ pub fn run() {
 
             let db_path_clone = db_path.clone();
             let db_path_for_team = db_path.clone();
-            app.manage(db_path);
+            app.manage(db_path.clone());
             println!("[SETUP] step: db managed");
+
+            // SSO commands require a managed SsoManager. It was previously
+            // never registered, so every SSO invoke failed at runtime.
+            app.manage(crate::sso::SsoManager::new(db_path.clone()));
+            println!("[SETUP] step: sso manager managed");
 
             // Prove the database actually works before the first send can
             // fail: open, schema, and a real write — with timings the user
@@ -956,6 +1107,29 @@ pub fn run() {
             let _ = crate::team_host::ensure_tables(&db_path_for_team);
             println!("[SETUP] step: team tables ensured");
 
+            // SSO enforcement is wired at startup: report a missing session
+            // clearly, but never force interactive login for a local-only
+            // ungoverned install. Governed commands keep failing closed until
+            // a valid SSO session exists (enforced in rbac on every check).
+            match crate::team_host::rbac::open_governance_db(&db_path_for_team) {
+                Ok(governance_conn) => {
+                    let enforced = crate::team_host::rbac::get_enforce_sso(&governance_conn);
+                    if let Some(warning) =
+                        crate::team_host::rbac::sso_startup_warning(&governance_conn)
+                    {
+                        eprintln!("[STARTUP][SSO] WARNING: {warning}");
+                        tracing::warn!("[STARTUP][SSO] {warning}");
+                    } else if enforced {
+                        println!("[STARTUP][SSO] enforcement configured; a valid session is cached");
+                    } else {
+                        println!("[STARTUP][SSO] enforcement not configured (local-only use allowed)");
+                    }
+                }
+                Err(error) => {
+                    eprintln!("[STARTUP][SSO] WARNING: could not inspect governance DB: {error}");
+                }
+            }
+
             // Register ComplianceSuite for data residency tracking
 
             // Auto-restart team host if configured for daemon mode
@@ -971,11 +1145,15 @@ pub fn run() {
                         if config.auto_start {
                             println!("[Setup] Auto-starting team host on port {}", config.port);
                             let mut host = crate::team_host::TeamHost::new(db_path_host);
+                            // Serve chat through the app's managed RuntimeManager
+                            // (loads models on demand) instead of returning 501.
+                            host.attach_app_handle(app.handle().clone());
                             // block_on is used elsewhere in this setup closure for async init work
                             let result = tauri::async_runtime::block_on(host.start(config.port));
                             match result {
-                                Ok(token) => {
-                                    println!("[Setup] Team host auto-started with token {token}");
+                                Ok(_token) => {
+                                    // The token is returned to the UI once; never log it.
+                                    println!("[Setup] Team host auto-started on port {}", config.port);
                                     if let Ok(mut guard) = app.state::<std::sync::RwLock<Option<crate::team_host::TeamHost>>>().write() {
                                         *guard = Some(host);
                                     }
@@ -1360,8 +1538,71 @@ pub fn run() {
             commands::get_personas,
             commands::save_personas,
             secret_vault::get_app_secrets,
+            secret_vault::get_app_secret_summaries,
             secret_vault::set_app_secret,
             secret_vault::delete_app_secret,
+            // ─── PROVE: signed receipts, evidence, notary, egress ───
+            evidence::generate_compliance_passport,
+            evidence::verify_passport_json,
+            evidence::verify_audit_chain,
+            evidence::export_signed_receipts,
+            notary::notary_hash_file,
+            notary::notary_sign_file,
+            notary::notary_verify_file,
+            notary::notary_manifest_hash,
+            egress::set_egress_policy_command,
+            egress::get_egress_policy,
+            egress::egress_snapshot,
+            egress::check_egress_allowed,
+            // ─── CONNECT/GOVERN: gateway + RBAC ───
+            team_host::rbac::rbac_my_permissions,
+            team_host::rbac::rbac_set_owner_email,
+            team_host::rbac::rbac_enforce_sso,
+            team_host::rbac::rbac_get_policy,
+            team_host::rbac::check_sso_enforcement,
+            team_host::rbac::gateway_create_client_key,
+            team_host::rbac::gateway_list_client_keys,
+            team_host::rbac::gateway_revoke_client_key,
+            team_host::rbac::gateway_usage,
+            // ─── OPERATE: fleet tasks ───
+            fleet_tasks::fleet_create_task,
+            fleet_tasks::fleet_list_tasks,
+            fleet_tasks::fleet_claim_task,
+            fleet_tasks::fleet_complete_task,
+            fleet_tasks::fleet_fail_task,
+            fleet_tasks::fleet_cancel_task,
+            fleet_tasks::fleet_task_stats,
+            // ─── CLOUD CONNECT: provider adapters + signed model registry ───
+            providers::provider_list,
+            providers::provider_health,
+            providers::provider_register_openai_compatible,
+            providers::provider_register_aws,
+            providers::provider_chat,
+            cloud_registry::cloud_registry_push,
+            cloud_registry::cloud_registry_pull,
+            cloud_registry::cloud_registry_list,
+            cloud_registry::cloud_registry_verify,
+            // ─── GOVERN: data classification routing ───
+            classification::classify_text,
+            classification::get_routing_policy,
+            classification::set_routing_policy,
+            // ─── PROVE hardening: trust anchor, notary gate, evidence packs ───
+            notary::notary_verify_before_load,
+            evidence::audit_set_readonly,
+            it_admin::verify_evidence_package_command,
+            it_admin::get_siem_webhook_url_command,
+            it_admin::set_siem_webhook_url_command,
+            it_admin::send_evidence_to_siem,
+            // ─── OPERATE: GPU pool + vertical starter kits ───
+            gpu_pool::gpu_pool_register_node,
+            gpu_pool::gpu_pool_heartbeat,
+            gpu_pool::gpu_pool_list_nodes,
+            gpu_pool::gpu_pool_verify_model_sync,
+            gpu_pool::gpu_pool_schedule_job,
+            gpu_pool::gpu_pool_record_usage,
+            gpu_pool::gpu_pool_stats,
+            starter_kits::starter_kit_list,
+            starter_kits::starter_kit_apply,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -1642,5 +1883,97 @@ mod database_ownership_tests {
         assert_eq!(native_count, 1);
         drop(conn);
         drop(canonical);
+    }
+
+    /// A legacy install that already used the PROVE schema has its own
+    /// 1..M chain_index sequence. Adoption used to copy those values verbatim
+    /// and collide with the candidate's 1..N sequence under migration 040's
+    /// UNIQUE index, failing startup. The imported rows must be neutralised.
+    #[test]
+    fn legacy_prove_audit_chain_index_overlap_merges_cleanly() {
+        let directory = tempdir().expect("temporary directory");
+        let legacy_path = directory.path().join("legacy-prove.db");
+        let canonical_path = directory.path().join(crate::db::DATABASE_FILE_NAME);
+
+        {
+            let conn = crate::db::initialize_database(&legacy_path).expect("legacy schema");
+            feature_migrations::apply_feature_migrations(&conn).expect("legacy feature migrations");
+            for details in ["legacy-1", "legacy-2", "legacy-3"] {
+                crate::audit_logger::log_receipt(
+                    &conn,
+                    "legacy_receipt",
+                    crate::audit_logger::AuditSeverity::Info,
+                    Some("legacy-actor"),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    details,
+                )
+                .expect("legacy receipt");
+            }
+            // An older PROVE row can still carry a NULL integrity hash.
+            conn.execute(
+                "UPDATE audit_events SET integrity_hash = NULL
+                  WHERE id = (SELECT MIN(id) FROM audit_events)",
+                [],
+            )
+            .expect("null legacy hash");
+        }
+
+        {
+            let conn = crate::db::initialize_database(&canonical_path).expect("canonical schema");
+            feature_migrations::apply_feature_migrations(&conn).expect("canonical feature migrations");
+            for details in ["native-1", "native-2"] {
+                crate::audit_logger::log_receipt(
+                    &conn,
+                    "native_receipt",
+                    crate::audit_logger::AuditSeverity::Info,
+                    Some("native-actor"),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    details,
+                )
+                .expect("native receipt");
+            }
+        }
+
+        assert!(
+            adopt_legacy_database(&legacy_path, &canonical_path).expect("legacy adoption"),
+            "overlapping chain indexes must not abort adoption"
+        );
+
+        let conn = crate::db::open_native_connection(&canonical_path).expect("merged database");
+        let total: i64 = conn
+            .query_row("SELECT COUNT(*) FROM audit_events", [], |row| row.get(0))
+            .expect("merged audit count");
+        assert_eq!(total, 5);
+
+        let legacy_null_index: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM audit_events
+                  WHERE event_type = 'legacy_receipt' AND chain_index IS NULL",
+                [],
+                |row| row.get(0),
+            )
+            .expect("legacy chain index normalisation");
+        assert_eq!(legacy_null_index, 3);
+
+        let normalised_hash: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM audit_events
+                  WHERE event_type = 'legacy_receipt' AND integrity_hash = ?1",
+                [crate::audit_logger::GENESIS_HASH],
+                |row| row.get(0),
+            )
+            .expect("legacy integrity hash normalisation");
+        assert_eq!(normalised_hash, 1);
+
+        let verification = crate::audit_logger::verify_chain(&conn).expect("verify merged chain");
+        assert!(verification.valid, "{verification:?}");
     }
 }

@@ -218,6 +218,49 @@ function ensureFiles(root: string): Record<string, string> {
   return store.files[root];
 }
 
+/** In-memory CONNECT state for browser dev mode (never persisted). */
+const mockProviders: Record<string, unknown>[] = [];
+let mockRoutingPolicy = {
+  allow_cloud_for_confidential: false,
+  allowed_providers: ['local', 'on-prem', 'onprem'],
+};
+
+/** In-memory GPU pool state for browser dev mode (never persisted). */
+const mockPoolNodes: Record<string, unknown>[] = [];
+const mockPoolJobs: Record<string, unknown>[] = [];
+
+/** Shipped vertical kits, mirroring `starter_kits::list_kits` (snake_case wire). */
+const MOCK_STARTER_KITS = [
+  {
+    id: 'healthcare-clinical-documentation',
+    name: 'Clinical documentation',
+    vertical: 'Healthcare',
+    description: 'Draft and code clinical notes from local transcripts. Keep PHI on the device and evidence every model and tool invocation.',
+    models: ['Llama-3.1-8B-Instruct-Q4_K_M.gguf', 'Qwen2.5-7B-Instruct-Q4_K_M.gguf'],
+    mcp_servers: ['filesystem-readonly', 'local-transcription'],
+    policy: { data_classification: 'phi', force_local_only: true, require_signed_receipts: true },
+    compliance_controls: [
+      'BAA executed with any provider that touches PHI',
+      'HIPAA Security Rule risk analysis documented',
+      'Audit logging enabled for every note generation and export',
+    ],
+  },
+  {
+    id: 'legal-contract-review',
+    name: 'Contract review',
+    vertical: 'Legal',
+    description: 'First-pass clause extraction and matter summarisation with privileged material kept inside the firm.',
+    models: ['Llama-3.1-8B-Instruct-Q4_K_M.gguf', 'Mistral-Nemo-12B-Instruct-Q4_K_M.gguf'],
+    mcp_servers: ['filesystem-readonly', 'local-document-parser'],
+    policy: { data_classification: 'privileged', force_local_only: true, human_review_required: true },
+    compliance_controls: [
+      'Attorney-client privilege preservation reviewed by counsel',
+      'Client data separation per matter',
+      'Human approval recorded before any redline is issued',
+    ],
+  },
+];
+
 export const mockHandlers: Record<
   string,
   (args: Record<string, unknown>) => unknown | Promise<unknown>
@@ -857,4 +900,286 @@ export const mockHandlers: Record<
   rename_workspace_path: async () => undefined,
   duplicate_workspace_path: async (args: Record<string, unknown>) =>
     `${args.path ?? ''}.copy`,
+
+  // -------------------------------------------------------------------------
+  // ADOPT pillar: receipts, passport, governance, egress and fleet.
+  // These keep the browser-dev panels renderable without the Rust backend.
+  // Argument objects use the snake_case names the Rust commands declare.
+  // -------------------------------------------------------------------------
+  query_audit_events: async () => [],
+  verify_audit_chain: async () => ({
+    valid: true,
+    signature_valid: true,
+    chain_valid: true,
+    checked: 0,
+    failed_indexes: [],
+    root_hash: '',
+    reasons: [],
+  }),
+  export_signed_receipts: async (args: Record<string, unknown>) =>
+    args?.format === 'csv' ? 'event_type,severity,timestamp\n' : '{"events":[]}',
+  generate_compliance_passport: async () => JSON.stringify({
+    generated_at: now(),
+    product: { name: 'OpenLLM Studio', version: '0.1.7' },
+    data_inventory: {},
+    posture: {},
+    controls: {},
+    audit_chain: { valid: true, checked: 0, signature_valid: true },
+    approved_models: [],
+    classification_policy: {},
+    sbom_hash: '',
+    signature: 'mock-signature',
+    signing_public_key: 'mock-public-key',
+  }),
+  verify_passport_json: async () => ({ valid: true, signature_valid: true, chain_valid: true, reasons: [] }),
+
+  get_team_host_status: async () => ({ running: false, addr: null, port: 9876 }),
+  start_team_host: async () => 'ok',
+  get_user_profile: async () => ({ name: 'Dev User', email: 'dev@example.com' }),
+  get_enforced_restrictions: async () => ({ disabled_features: [], model_host: null, force_local_only: false }),
+  search_hf_models: async () => [],
+  get_hf_model_files: async () => [],
+  download_hf_model: async () => undefined,
+
+  egress_snapshot: async () => ({ enabled: false, allowlist: [], deny_all: false }),
+  get_egress_policy: async () => ({ enabled: false, allowlist: [], deny_all: false }),
+  set_egress_policy: async () => undefined,
+  set_egress_policy_command: async () => undefined,
+  check_egress_allowed: async () => true,
+
+  rbac_my_permissions: async () => ({
+    role: 'owner',
+    permissions: ['gateway:write', 'gateway:read', 'fleet:write', 'fleet:read'],
+    actor: { email: 'dev@example.com', role: 'owner', source: 'browser-mock' },
+    enforce_sso: false,
+  }),
+  rbac_set_owner_email: async () => undefined,
+  rbac_enforce_sso: async () => undefined,
+  rbac_get_policy: async () => ({
+    owner_email: 'dev@example.com',
+    enforce_sso: false,
+    matrix: [
+      { role: 'owner', permissions: ['gateway:write', 'gateway:read', 'fleet:write', 'fleet:read'] },
+      { role: 'admin', permissions: ['gateway:write', 'gateway:read'] },
+      { role: 'member', permissions: ['gateway:read'] },
+      { role: 'viewer', permissions: [] },
+    ],
+  }),
+  check_sso_enforcement: async () => ({ enforced: false, has_valid_session: false, satisfied: true, reason: '' }),
+
+  gateway_create_client_key: async (args: Record<string, unknown>) => ({
+    id: `mock-key-${Date.now().toString(36)}`,
+    name: String(args?.name ?? 'studio-quickstart'),
+    key: `mock-key-${Math.random().toString(36).slice(2, 12)}`,
+    scopes: Array.isArray(args?.scopes) ? args.scopes : ['inference:chat', 'models:read'],
+    token_budget: null,
+    rate_limit_per_min: null,
+    created_at: now(),
+  }),
+  gateway_list_client_keys: async () => [],
+  gateway_revoke_client_key: async () => undefined,
+  gateway_usage: async () => ({ total_tokens_used: 0, keys: [] }),
+
+  fleet_list_tasks: async () => [],
+  fleet_task_stats: async () => ({ queued: 0, running: 0, completed: 0, failed: 0, cancelled: 0, total: 0 }),
+  fleet_create_task: async (args: Record<string, unknown>) => {
+    const stamp = now();
+    return {
+      id: `task-${Date.now().toString(36)}`,
+      title: String(args?.title ?? 'Mock task'),
+      prompt: String(args?.prompt ?? ''),
+      status: 'queued',
+      assigned_node: null,
+      created_by: String(args?.created_by ?? 'dev@example.com'),
+      created_at: stamp,
+      updated_at: stamp,
+      result: null,
+      error: null,
+      attempts: 0,
+      max_attempts: typeof args?.max_attempts === 'number' ? args.max_attempts : 3,
+    };
+  },
+  fleet_claim_task: async () => null,
+  fleet_complete_task: async (args: Record<string, unknown>) => ({
+    id: String(args?.id ?? ''), status: 'completed', result: String(args?.result ?? 'Done'),
+  }),
+  fleet_fail_task: async (args: Record<string, unknown>) => ({
+    id: String(args?.id ?? ''), status: 'failed', error: String(args?.error ?? 'Failed'),
+  }),
+  fleet_cancel_task: async (args: Record<string, unknown>) => ({
+    id: String(args?.id ?? ''), status: 'cancelled',
+  }),
+
+  // --- CONNECT / classification / evidence (browser dev mode) ---
+  provider_list: async () => mockProviders.slice(),
+  provider_health: async () => true,
+  provider_register_openai_compatible: async (args: Record<string, unknown>) => {
+    const request = (args.request ?? {}) as Record<string, unknown>;
+    const info = {
+      id: String(request.id ?? ''),
+      kind: 'cloud',
+      kind_label: 'Cloud provider',
+      data_class: String(request.data_class ?? 'internal'),
+      model: String(request.model ?? ''),
+    };
+    const existing = mockProviders.findIndex((p) => p.id === info.id);
+    if (existing >= 0) mockProviders[existing] = info;
+    else mockProviders.push(info);
+    return info;
+  },
+  provider_register_aws: async (args: Record<string, unknown>) => {
+    const request = (args.request ?? {}) as Record<string, unknown>;
+    const info = {
+      id: String(request.id ?? ''),
+      kind: 'cloud',
+      kind_label: 'Cloud provider',
+      data_class: 'internal',
+      model: String(request.model ?? ''),
+    };
+    const existing = mockProviders.findIndex((p) => p.id === info.id);
+    if (existing >= 0) mockProviders[existing] = info;
+    else mockProviders.push(info);
+    return info;
+  },
+  provider_chat: async (args: Record<string, unknown>) => ({
+    id: 'chatcmpl-mock',
+    object: 'chat.completion',
+    created: Math.floor(Date.now() / 1000),
+    model: 'mock-provider',
+    choices: [{
+      index: 0,
+      message: { role: 'assistant', content: `Mock reply from ${String(args.provider_id ?? 'auto')}` },
+      finish_reason: 'stop',
+    }],
+  }),
+  // Development-only approximation of the conservative Rust classifier. The
+  // real classification and routing enforcement always happen in Rust.
+  classify_text: async (args: Record<string, unknown>) => {
+    const text = String(args.text ?? '');
+    if (!text.trim()) return 'internal';
+    if (/@[\w.-]+\.[A-Za-z]{2,}|\d{3}-\d{2}-\d{4}|\bmrn\b|\b(?:phi|hipaa|confidential|diagnos\w*)\b/i.test(text)) {
+      return 'confidential';
+    }
+    if (/^\s*(?:\[|classification\s*[:=]\s*)?public\b/im.test(text)) return 'public';
+    return 'internal';
+  },
+  get_routing_policy: async () => ({ ...mockRoutingPolicy }),
+  set_routing_policy: async (args: Record<string, unknown>) => {
+    const policy = (args.policy ?? {}) as typeof mockRoutingPolicy;
+    mockRoutingPolicy = {
+      allow_cloud_for_confidential: Boolean(policy.allow_cloud_for_confidential),
+      allowed_providers: Array.isArray(policy.allowed_providers) ? policy.allowed_providers : [],
+    };
+    return undefined;
+  },
+  cloud_registry_push: async () => undefined,
+  cloud_registry_pull: async () => undefined,
+  cloud_registry_list: async () => [],
+  cloud_registry_verify: async () => false,
+  notary_verify_before_load: async () => ({ decision: 'warn', reason: 'Browser mock: verification skipped' }),
+  audit_set_readonly: async () => undefined,
+  verify_evidence_package: async () => ({
+    valid: true, signature_valid: true, digest_valid: true, trust: 'mock', failed_checks: 0, reasons: [],
+  }),
+  get_siem_webhook_url_command: async () => null,
+  set_siem_webhook_url_command: async () => undefined,
+  send_evidence_to_siem: async () => ({ sent: false, status: null, reason: 'Browser mock: no webhook configured' }),
+
+  // --- A5 vertical starter kits (snake_case wire, see enterpriseIpc.ts) ---
+  starter_kit_list: async () => MOCK_STARTER_KITS.map((kit) => ({ ...kit })),
+  starter_kit_apply: async (args: Record<string, unknown>) => {
+    const kitId = String(args.kitId ?? args.kit_id ?? '');
+    const kit = MOCK_STARTER_KITS.find((item) => item.id === kitId) ?? MOCK_STARTER_KITS[0];
+    const workspace = String(args.workspace ?? '');
+    return {
+      kit_id: kit.id,
+      workspace,
+      path: `${workspace.replace(/\\/g, '/').replace(/\/$/, '')}/.openllm/starter-kit.json`,
+      applied_by: String(args.createdBy ?? args.created_by ?? 'dev@example.com'),
+      applied_at: now(),
+      checklist: kit.compliance_controls.map((control) => `Verify: ${control}`),
+      created: true,
+    };
+  },
+
+  // --- O3 GPU capacity pool (snake_case wire, see enterpriseIpc.ts) ---
+  gpu_pool_list_nodes: async () => mockPoolNodes.slice(),
+  gpu_pool_register_node: async (args: Record<string, unknown>) => {
+    const node = {
+      id: String(args.id ?? `node-${mockPoolNodes.length + 1}`),
+      name: String(args.name ?? 'Mock node'),
+      vram_gb: Number(args.vramGb ?? args.vram_gb ?? 0),
+      model_hashes: Array.isArray(args.modelHashes ?? args.model_hashes)
+        ? (args.modelHashes ?? args.model_hashes)
+        : [],
+      healthy: true,
+      last_seen: now(),
+    };
+    mockPoolNodes.push(node);
+    return node;
+  },
+  gpu_pool_heartbeat: async (args: Record<string, unknown>) => {
+    const id = String(args.nodeId ?? args.node_id ?? '');
+    let node = mockPoolNodes.find((item) => item.id === id);
+    if (!node) {
+      node = {
+        id,
+        name: id || 'Mock node',
+        vram_gb: Number(args.vramGb ?? args.vram_gb ?? 0),
+        model_hashes: [],
+        healthy: true,
+        last_seen: now(),
+      };
+      mockPoolNodes.push(node);
+    } else {
+      node.last_seen = now();
+      node.healthy = true;
+    }
+    return node;
+  },
+  gpu_pool_verify_model_sync: async () => [],
+  gpu_pool_schedule_job: async (args: Record<string, unknown>) => {
+    const job = {
+      id: `job-${mockPoolJobs.length + 1}`,
+      kind: String(args.kind ?? 'inference'),
+      model_hash: String(args.modelHash ?? args.model_hash ?? ''),
+      estimated_vram: Number(args.estimatedVram ?? args.estimated_vram ?? 0),
+      node_id: String(args.nodeId ?? args.node_id ?? ''),
+      status: 'queued',
+      tokens: 0,
+      seconds: 0,
+      department: args.department ?? null,
+      created_by: String(args.createdBy ?? args.created_by ?? 'dev@example.com'),
+      created_at: now(),
+    };
+    mockPoolJobs.push(job);
+    return job;
+  },
+  gpu_pool_record_usage: async (args: Record<string, unknown>) => {
+    const job = {
+      id: `usage-${mockPoolJobs.length + 1}`,
+      kind: 'usage',
+      model_hash: String(args.modelHash ?? args.model_hash ?? ''),
+      estimated_vram: 0,
+      node_id: String(args.nodeId ?? args.node_id ?? ''),
+      status: 'completed',
+      tokens: Number(args.tokens ?? 0),
+      seconds: Number(args.seconds ?? 0),
+      department: String(args.department ?? ''),
+      created_by: String(args.createdBy ?? args.created_by ?? 'dev@example.com'),
+      created_at: now(),
+    };
+    mockPoolJobs.push(job);
+    return job;
+  },
+  gpu_pool_stats: async () => ({
+    node_count: mockPoolNodes.length,
+    healthy_nodes: mockPoolNodes.length,
+    total_vram_gb: mockPoolNodes.reduce((sum, node) => sum + Number(node.vram_gb ?? 0), 0),
+    scheduled_jobs: mockPoolJobs.length,
+    usage_events: mockPoolJobs.length,
+    total_tokens: mockPoolJobs.reduce((sum, job) => sum + Number(job.tokens ?? 0), 0),
+    total_seconds: mockPoolJobs.reduce((sum, job) => sum + Number(job.seconds ?? 0), 0),
+    chargeback: [],
+  }),
 };
