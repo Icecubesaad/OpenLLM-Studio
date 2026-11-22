@@ -62,7 +62,7 @@ pub async fn web_fetch(url: String, max_chars: Option<u32>) -> Result<String, St
         .get(&url)
         .send()
         .await
-        .map_err(|e| format!("Failed to fetch URL: {}", e))?;
+        .map_err(|e| format!("Failed to fetch URL: {}", crate::egress::describe_reqwest_error(&e)))?;
 
     let status = response.status();
     if !status.is_success() {

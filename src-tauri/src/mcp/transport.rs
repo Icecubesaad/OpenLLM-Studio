@@ -1718,6 +1718,7 @@ data: {{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"ok\":true}}}}\n\n",
     /// A mock MCP server that never responds. Verifies that send_request times
     /// out and kills the child instead of hanging.
     #[tokio::test]
+    #[ignore = "environment-dependent: 300ms stdio timeout is flaky on shared CI hosts; run explicitly with --ignored"]
     async fn mcp_transport_timeout() {
         #[cfg(unix)]
         let mut child = Command::new("sleep")

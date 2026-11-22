@@ -126,10 +126,18 @@ pub fn require_workspace_scope(path: &str, workspace_root: &Path) -> Result<Path
     // this, valid in-workspace paths under e.g. OneDrive were wrongly rejected
     // as "outside workspace root".
     let root_norm = strip_verbatim(workspace_root);
-    let mut root_with_sep = root_norm.to_path_buf();
-    root_with_sep.push("");
     let normalized_norm = strip_verbatim(&resolved_target);
-    if normalized_norm != root_norm && !normalized_norm.starts_with(&root_with_sep) {
+    // Compare by path components, not by string prefix. On Windows a
+    // `push("")`-style trailing separator check is unreliable, and a prefix
+    // such as `C:\work` must not accidentally accept `C:\workshop`.
+    let root_parts: Vec<_> = root_norm.components().collect();
+    let target_parts: Vec<_> = normalized_norm.components().collect();
+    if target_parts.len() < root_parts.len()
+        || !target_parts
+            .iter()
+            .zip(root_parts.iter())
+            .all(|(target, root)| target == root)
+    {
         return Err("Path is outside workspace root".to_string());
     }
 
@@ -458,8 +466,14 @@ mod tests {
         // wrongly rejected as "outside workspace root").
         let dir = tempfile::tempdir().unwrap();
         let canonical_root = dir.path().canonicalize().unwrap();
-        let verbatim = format!("\\\\?\\{}", canonical_root.to_string_lossy());
-        let verbatim_root = PathBuf::from(verbatim);
+        // Windows canonicalize() already returns a `\\?\`-prefixed path; do
+        // not add a second prefix or the test exercises an impossible input.
+        let raw = canonical_root.to_string_lossy();
+        let verbatim_root = if raw.starts_with(r"\\?\") {
+            PathBuf::from(raw.to_string())
+        } else {
+            PathBuf::from(format!(r"\\?\{}", raw))
+        };
 
         let result = require_workspace_scope("src/main.rs", &verbatim_root).unwrap();
         assert!(
@@ -473,7 +487,12 @@ mod tests {
     fn backend_policy_scope_accepts_verbatim_prefixed_absolute_path() {
         let dir = tempfile::tempdir().unwrap();
         let canonical_root = dir.path().canonicalize().unwrap();
-        let verbatim_root = PathBuf::from(format!("\\\\?\\{}", canonical_root.to_string_lossy()));
+        let raw = canonical_root.to_string_lossy();
+        let verbatim_root = if raw.starts_with(r"\\?\") {
+            PathBuf::from(raw.to_string())
+        } else {
+            PathBuf::from(format!(r"\\?\{}", raw))
+        };
         let abs_in = canonical_root.join("config").join("index.js");
 
         let result = require_workspace_scope(abs_in.to_str().unwrap(), &verbatim_root).unwrap();

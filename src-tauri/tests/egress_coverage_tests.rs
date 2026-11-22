@@ -120,8 +120,9 @@ fn policy_persists_and_reloads() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = dir.path().join("nested").join("policy.db");
 
-    // No row yet → permissive legacy default (existing installs keep working).
-    assert_eq!(egress::load_persisted_policy(&db), EgressPolicy::permissive());
+    // No row yet → fresh-install default (strict unless the documented
+    // OPENLLM_DEV_PERMISSIVE_EGRESS=1 escape hatch is set).
+    assert_eq!(egress::load_persisted_policy(&db), egress::default_for_fresh_install());
 
     let policy = EgressPolicy {
         enabled: true,

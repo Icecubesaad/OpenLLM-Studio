@@ -1,3 +1,8 @@
+> **DEPRECATED — historical snapshot only.** Kept for provenance; not maintained
+> and not an operating procedure. Current build, install and operations guidance
+> lives in `docs/` — start with `docs/BUILD_SETUP.md`, `docs/ENVIRONMENT.md`,
+> `docs/OPS_RUNBOOK.md` and `docs/PRODUCTION_RELEASE_PLAN.md`.
+
 # OPENLLM Coding Agent — Agent Specification
 
 > Scope: This document describes ONLY the coding agent — its loop, modes, tools, capabilities, and safety model. It does not describe the surrounding application, business model, distribution, or infrastructure.

@@ -1030,6 +1030,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // uses POSIX paths; Windows drive-letter semantics differ
     fn test_fs_access_workspace() {
         let ws = PathBuf::from("/home/user/project");
         let mut mgr = SandboxManager::new(ProfileName::Workspace, &ws);
@@ -1041,6 +1042,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // uses POSIX paths; Windows drive-letter semantics differ
     fn test_fs_access_extra_paths() {
         let ws = PathBuf::from("/home/user/project");
         let mut mgr = SandboxManager::new(ProfileName::Workspace, &ws);
@@ -1077,6 +1079,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")] // bubblewrap is Linux-only
     fn test_bwrap_args_generation() {
         let ws = PathBuf::from("/home/user/project");
         let mgr = SandboxManager::new(ProfileName::Workspace, &ws);

@@ -229,6 +229,9 @@ let mockRoutingPolicy = {
 const mockPoolNodes: Record<string, unknown>[] = [];
 const mockPoolJobs: Record<string, unknown>[] = [];
 
+/** In-memory SCIM provisioning state for browser dev mode (never persisted). */
+let mockScimEnabled = false;
+
 /** Shipped vertical kits, mirroring `starter_kits::list_kits` (snake_case wire). */
 const MOCK_STARTER_KITS = [
   {
@@ -260,6 +263,20 @@ const MOCK_STARTER_KITS = [
     ],
   },
 ];
+
+/** Full on-disk kit contents mirrored for the "real details" disclosure. */
+const MOCK_STARTER_KIT_DETAILS: Record<string, { readme: string; manifest: string; files: string[] }> = {
+  'healthcare-clinical-documentation': {
+    readme: '# Clinical documentation\n\nCaptures a local transcript, drafts a clinical note and records a signed receipt for every generation. PHI is never sent to a cloud provider.',
+    manifest: '{\n  "id": "healthcare-clinical-documentation",\n  "vertical": "Healthcare",\n  "force_local_only": true\n}',
+    files: ['README.md', 'manifest.json', 'policy/phi.local.json', 'mcp/transcription.toml'],
+  },
+  'legal-contract-review': {
+    readme: '# Contract review\n\nFirst-pass clause extraction for privileged material. Every redline requires recorded human approval before export.',
+    manifest: '{\n  "id": "legal-contract-review",\n  "vertical": "Legal",\n  "force_local_only": true\n}',
+    files: ['README.md', 'manifest.json', 'policy/privileged.local.json', 'mcp/document-parser.toml'],
+  },
+};
 
 export const mockHandlers: Record<
   string,
@@ -1101,6 +1118,71 @@ export const mockHandlers: Record<
       created: true,
     };
   },
+  starter_kit_details: async (args: Record<string, unknown>) => {
+    const kitId = String(args.kit_id ?? args.kitId ?? '');
+    const kit = MOCK_STARTER_KITS.find((item) => item.id === kitId) ?? MOCK_STARTER_KITS[0];
+    const details = MOCK_STARTER_KIT_DETAILS[kit.id] ?? {
+      readme: `# ${kit.name}\n\n${kit.description}`,
+      manifest: JSON.stringify(kit, null, 2),
+      files: ['README.md', 'manifest.json'],
+    };
+    return { kit_id: kit.id, ...details };
+  },
+
+  // --- Enterprise provisioning + evidence exports (snake_case wire) ---
+  scim_status: async () => ({
+    enabled: mockScimEnabled,
+    endpoint: mockScimEnabled ? 'https://idp.example.com/scim/v2' : null,
+    last_sync_at: mockScimEnabled ? now() : null,
+    last_error: null,
+  }),
+  scim_set_enabled: async (args: Record<string, unknown>) => {
+    mockScimEnabled = Boolean(args.enabled);
+    return {
+      enabled: mockScimEnabled,
+      endpoint: mockScimEnabled ? 'https://idp.example.com/scim/v2' : null,
+      last_sync_at: mockScimEnabled ? now() : null,
+      last_error: null,
+    };
+  },
+  generate_sbom: async () => {
+    const bomJson = JSON.stringify({
+      bomFormat: 'CycloneDX',
+      specVersion: '1.5',
+      version: 1,
+      components: [
+        { type: 'application', name: 'openllm-studio', version: '0.1.7' },
+        { type: 'library', name: '@tauri-apps/api', version: '2.12.0' },
+      ],
+      browser_mock: true,
+    }, null, 2);
+    return {
+      path: '/mock/evidence/sbom.json',
+      sha256: 'mock-sbom-sha256',
+      component_count: 2,
+      bom_json: bomJson,
+      status: 'generated',
+      generated: true,
+    };
+  },
+  generate_compliance_passport_pdf: async (args: Record<string, unknown>) =>
+    String(args.out_path ?? args.outPath ?? '/mock/openllm-compliance-passport.pdf'),
+  export_trace_evidence: async () => JSON.stringify({
+    exported_at: now(),
+    mapping: { TRACE: 'mock-mapping' },
+    signed_receipts: { events: [], valid: true },
+    browser_mock: true,
+  }, null, 2),
+  usage_attestation: async (args: Record<string, unknown>) => ({
+    generated_at: now(),
+    period: String(args.period ?? new Date().toISOString().slice(0, 7)),
+    billing_stats: { total_sessions: 42, total_messages: 245000 },
+    fleet_rollup: { queued: 0, running: 0, completed: 0, failed: 0, cancelled: 0, total: 0 },
+    attestation_hash: 'mock-attestation-hash',
+    signature: 'mock-signature',
+    signing_public_key: 'mock-public-key',
+    disclaimer: 'Browser mock attestation — not a real signature.',
+  }),
 
   // --- O3 GPU capacity pool (snake_case wire, see enterpriseIpc.ts) ---
   gpu_pool_list_nodes: async () => mockPoolNodes.slice(),

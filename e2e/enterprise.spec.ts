@@ -203,6 +203,7 @@ describe('Enterprise / ADOPT surfaces', () => {
       };
 
       const now = new Date().toISOString();
+      let scimEnabled = false;
       let routingPolicy = {
         allow_cloud_for_confidential: false,
         allowed_providers: ['local', 'on-prem', 'onprem'],
@@ -382,6 +383,60 @@ describe('Enterprise / ADOPT surfaces', () => {
             created: true,
           };
         },
+
+        // Enterprise provisioning + evidence exports (snake_case wire names).
+        starter_kit_details: (args) => {
+          const id = String(args?.kit_id ?? args?.kitId ?? '');
+          const kit = kitData.find((item) => item.id === id) ?? kitData[0];
+          return {
+            kit_id: kit?.id ?? '',
+            readme: `# ${String(kit?.name ?? '')}\n\n${String(kit?.description ?? '')}`,
+            manifest: JSON.stringify(kit ?? {}, null, 2),
+            files: ['README.md', 'manifest.json', 'policy.json'],
+          };
+        },
+        scim_status: () => ({
+          enabled: scimEnabled,
+          endpoint: scimEnabled ? 'https://idp.example.com/scim/v2' : null,
+          last_sync_at: scimEnabled ? now : null,
+          last_error: null,
+        }),
+        scim_set_enabled: (args) => {
+          scimEnabled = Boolean(args?.enabled);
+          return {
+            enabled: scimEnabled,
+            endpoint: scimEnabled ? 'https://idp.example.com/scim/v2' : null,
+            last_sync_at: scimEnabled ? now : null,
+            last_error: null,
+          };
+        },
+        generate_sbom: () => ({
+          path: '/mock/evidence/sbom.json',
+          sha256: 'mock-sbom-sha256',
+          component_count: 2,
+          bom_json: JSON.stringify({
+            bomFormat: 'CycloneDX', specVersion: '1.5', version: 1, components: [],
+          }, null, 2),
+          status: 'generated',
+          generated: true,
+        }),
+        generate_compliance_passport_pdf: (args) =>
+          String(args?.out_path ?? args?.outPath ?? '/mock/openllm-compliance-passport.pdf'),
+        export_trace_evidence: () => JSON.stringify({
+          exported_at: now,
+          mapping: { TRACE: 'e2e-mapping' },
+          signed_receipts: { events: [], valid: true },
+        }, null, 2),
+        usage_attestation: (args) => ({
+          generated_at: now,
+          period: String(args?.period ?? '2026-11'),
+          billing_stats: { total_sessions: 42 },
+          fleet_rollup: { queued: 0, running: 0, completed: 0, failed: 0, cancelled: 0, total: 0 },
+          attestation_hash: 'mock-attestation-hash',
+          signature: 'mock-signature',
+          signing_public_key: 'mock-public-key',
+          disclaimer: 'E2E mock attestation.',
+        }),
 
         // O3 GPU capacity pool — empty by default; mutating commands echo input.
         gpu_pool_list_nodes: () => [],
@@ -638,6 +693,25 @@ describe('Enterprise / ADOPT surfaces', () => {
     await scrollSettingsTop();
   });
 
+  it('does not contradict a starter-kit load error with an empty state', async () => {
+    // Leave the panel so re-entering it remounts and refetches the kit list.
+    const receiptsNav = await $(adoptNav('Receipts'));
+    await receiptsNav.click();
+    await setInvokeFailure('starter_kit_list', 'kits backend unavailable');
+    try {
+      const kitsNav = await $(adoptNav('Starter kits'));
+      await kitsNav.click();
+      const alert = await $('//*[@id="adopt-starter-kits"]//*[@role="alert"][contains(., "load starter kits")]');
+      await alert.waitForExist({ timeout: 10000 });
+      await expect(alert).toBeDisplayed();
+      const empty = await $('//*[@id="adopt-starter-kits"]//p[contains(., "No starter kits shipped")]');
+      expect(await empty.isExisting()).toBe(false);
+    } finally {
+      await setInvokeFailure('starter_kit_list', null);
+    }
+    await scrollSettingsTop();
+  });
+
   it('applies a Starter Kit from the confirm dialog and shows the checklist', async () => {
     // Remount with a deterministic two-kit list.
     const receiptsNav = await $(adoptNav('Receipts'));
@@ -666,6 +740,37 @@ describe('Enterprise / ADOPT surfaces', () => {
       await expect(checklist).toBeDisplayed();
       const steps = await $$('//*[@id="adopt-starter-kits"]//h4[contains(., "Setup checklist")]/following-sibling::ol/li');
       expect(steps.length).toBeGreaterThan(0);
+    } finally {
+      await clearInvokeResult('starter_kit_list');
+    }
+    await scrollSettingsTop();
+  });
+
+  it('loads real starter kit details from the backend', async () => {
+    // Remount with a deterministic two-kit list.
+    const receiptsNav = await $(adoptNav('Receipts'));
+    await receiptsNav.click();
+    await setInvokeResult('starter_kit_list', STARTER_KITS);
+    try {
+      const kitsNav = await $(adoptNav('Starter kits'));
+      await kitsNav.click();
+      const kitButton = await $('[data-testid="starter-kit-healthcare-clinical-documentation"]');
+      await kitButton.waitForExist({ timeout: 10000 });
+      await kitButton.click();
+
+      const load = await $('[data-testid="kit-load-details"]');
+      await load.waitForExist({ timeout: 10000 });
+      await load.click();
+      const details = await $('[data-testid="kit-details"]');
+      await details.waitForExist({ timeout: 10000 });
+      await expect(details).toBeDisplayed();
+      const readme = await $('[data-testid="kit-details-readme"]');
+      expect(await readme.getText()).toContain('# Clinical documentation');
+      expect(await details.getText()).toContain('README.md');
+      // The manifest lives inside a collapsed <details>; getText() returns ''
+      // for hidden content, so inspect the serialized HTML instead.
+      const manifest = await $('[data-testid="kit-details-manifest"]');
+      expect(await manifest.getHTML()).toContain('healthcare-clinical-documentation');
     } finally {
       await clearInvokeResult('starter_kit_list');
     }
@@ -722,6 +827,34 @@ describe('Enterprise / ADOPT surfaces', () => {
     await scrollSettingsTop();
   });
 
+  it('shows the backend-detected sensitivity in the Connect probe result', async () => {
+    await navigateTo('settings');
+    const teamTab = await $('[data-testid="settings-tab-team"]');
+    await teamTab.waitForExist({ timeout: 10000 });
+    await teamTab.click();
+
+    const connectNav = await $(adoptNav('Connect'));
+    await connectNav.waitForExist({ timeout: 10000 });
+    await connectNav.click();
+    await expect(await $('#adopt-connect')).toBeDisplayed();
+
+    // A local provider accepts confidential content, so the probe completes
+    // and the backend classifier's verdict is shown in the result panel.
+    const providerSelect = await $('#connect-probe-provider');
+    await providerSelect.waitForExist({ timeout: 10000 });
+    await providerSelect.selectByAttribute('value', 'local-llama');
+    await $('#connect-probe-prompt').setValue('Patient Jane Doe, MRN: 884219, ICD-10 E11.9. This is PHI.');
+    const probe = await $(panelButton('adopt-connect', 'Run probe'));
+    await probe.click();
+
+    const sensitivity = await $('[data-testid="probe-result-sensitivity"]');
+    await sensitivity.waitForExist({ timeout: 10000 });
+    expect((await sensitivity.getText()).trim()).toBe('confidential');
+    const route = await $('//*[@id="adopt-connect"]//*[@role="status"][contains(., "Routed confidential request to local provider")]');
+    await expect(route).toBeDisplayed();
+    await scrollSettingsTop();
+  });
+
   it('keeps the ADOPT panel actions interactive', async () => {
     await scrollSettingsTop();
     // Receipts: re-run the local receipt query and chain verification.
@@ -751,6 +884,40 @@ describe('Enterprise / ADOPT surfaces', () => {
     const notice = await $('//*[@id="adopt-fleet"]//*[@role="status"][contains(., "Task created")]');
     await notice.waitForExist({ timeout: 10000 });
     await expect(notice).toBeDisplayed();
+  });
+
+  it('exports SBOM, PDF passport, TRACE bundle and usage attestation', async () => {
+    await navigateTo('settings');
+    const teamTab = await $('[data-testid="settings-tab-team"]');
+    await teamTab.waitForExist({ timeout: 10000 });
+    await teamTab.click();
+    const passportNav = await $(adoptNav('Passport'));
+    await passportNav.waitForExist({ timeout: 10000 });
+    await passportNav.click();
+
+    // Generate first so the "Download PDF passport" control is enabled.
+    const generate = await $(panelButton('adopt-passport', 'Generate passport'));
+    await generate.waitForExist({ timeout: 10000 });
+    await generate.click();
+    const verify = await $(panelButton('adopt-passport', 'Verify passport'));
+    await verify.waitForEnabled({ timeout: 10000 });
+
+    const cases = [
+      { id: 'passport-export-sbom', text: 'SBOM saved' },
+      { id: 'passport-export-pdf', text: 'Passport PDF written to' },
+      { id: 'passport-export-trace', text: 'TRACE bundle saved' },
+      { id: 'passport-export-attestation', text: 'Usage attestation saved' },
+    ];
+    for (const item of cases) {
+      const button = await $(`[data-testid="${item.id}"]`);
+      await button.waitForExist({ timeout: 10000 });
+      await expect(button).toBeEnabled();
+      await button.click();
+      const notice = await $(`//*[@role="status"][contains(., "${item.text}")]`);
+      await notice.waitForExist({ timeout: 10000 });
+      await expect(notice).toBeDisplayed();
+    }
+    await scrollSettingsTop();
   });
 
   it('exposes Receipts, Passport and Fleet tabs on the Team admin page', async () => {
@@ -785,6 +952,30 @@ describe('Enterprise / ADOPT surfaces', () => {
       await expect(await $(panelHeading(id, item.heading))).toBeDisplayed();
       await expect(await $(panelButton(id, item.action))).toBeDisplayed();
     }
+  });
+
+  it('toggles SCIM provisioning from the Team admin page', async () => {
+    const teamNav = await $('[data-testid="nav-team"]');
+    await teamNav.waitForExist({ timeout: 10000 });
+    await teamNav.click();
+    const scimTab = await $('[data-testid="admin-tab-scim"]');
+    await scimTab.waitForExist({ timeout: 10000 });
+    await scimTab.click();
+    await expect(await $('#scim-panel')).toBeDisplayed();
+
+    const pill = await $('[data-testid="scim-status-pill"]');
+    await pill.waitForExist({ timeout: 10000 });
+    expect((await pill.getText()).trim()).toBe('Disabled');
+
+    const toggle = await $('[data-testid="scim-toggle"]');
+    await toggle.waitForExist({ timeout: 10000 });
+    await toggle.click();
+    await browser.waitUntil(async () => (await pill.getText()).trim() === 'Enabled', { timeout: 10000 });
+    expect(await (await $('[data-testid="scim-status-detail"]')).getText()).toContain('active');
+
+    await toggle.click();
+    await browser.waitUntil(async () => (await pill.getText()).trim() === 'Disabled', { timeout: 10000 });
+    await navigateTo('settings');
   });
 
   it('shows the client key once and redacts it from later Quickstart snippets', async () => {

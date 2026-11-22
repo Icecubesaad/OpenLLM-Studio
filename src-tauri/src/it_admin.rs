@@ -1272,11 +1272,20 @@ mod compliance_tests {
                 integrity_hash TEXT
             );"
         ).unwrap();
-        conn.execute(
-            "INSERT INTO audit_events (event_type, severity, details, timestamp, integrity_hash)
-             VALUES ('login', 'info', 'admin login', '2026-06-01T00:00:00Z', 'hash-1')",
-            [],
-        ).unwrap();
+        // Use a real signed receipt so the evidence package verifies cleanly.
+        audit_logger::log_receipt(
+            &conn,
+            "login",
+            audit_logger::AuditSeverity::Info,
+            Some("admin@example.com"),
+            None,
+            None,
+            None,
+            None,
+            None,
+            "admin login",
+        )
+        .expect("seed signed audit receipt");
     }
 
     fn setup_deployment_config(db_path: &std::path::Path) {
@@ -1363,6 +1372,11 @@ mod compliance_tests {
 
     #[test]
     fn soc2_governance_section_uses_real_roster_egress_and_chain_root() {
+        // Other tests mutate the trust-anchor env vars process-globally;
+        // serialize so this evidence package is verified against a stable anchor.
+        let _trust_guard = crate::signature_trust::TRUST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let db_path = temp_db_path();
         let _ = std::fs::remove_file(&db_path);
         setup_deployment_config(&db_path);

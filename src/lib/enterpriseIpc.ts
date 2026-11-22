@@ -793,3 +793,117 @@ export async function starterKitApply(input: {
     created: Boolean(r.created),
   };
 }
+
+// ---------------------------------------------------------------------------
+// Enterprise provisioning + evidence exports.
+//
+// Mirrors the wrappers in `lib/tauri.ts` but routes through the browser shim so
+// the controls render in `npm run dev` and in the WDIO suite. Wire arguments
+// stay snake_case to match the Rust command signatures.
+// ---------------------------------------------------------------------------
+
+export interface ScimStatusView {
+  enabled: boolean;
+  endpoint: string | null;
+  lastSyncAt: string | null;
+  lastError: string | null;
+}
+
+function normalizeScimStatus(raw: unknown): ScimStatusView {
+  const r = fromWire<Partial<ScimStatusView>>(raw ?? {});
+  return {
+    enabled: Boolean(r.enabled),
+    endpoint: r.endpoint ?? null,
+    lastSyncAt: r.lastSyncAt ?? null,
+    lastError: r.lastError ?? null,
+  };
+}
+
+export async function scimStatus(): Promise<ScimStatusView> {
+  return normalizeScimStatus(await invoke<unknown>('scim_status'));
+}
+
+export async function scimSetEnabled(enabled: boolean): Promise<ScimStatusView> {
+  const raw = await invoke<unknown>('scim_set_enabled', { enabled });
+  return normalizeScimStatus(raw ?? { enabled });
+}
+
+export interface SbomDocView {
+  path: string;
+  sha256: string;
+  componentCount: number;
+  bomJson: string;
+  status: string;
+  generated: boolean;
+}
+
+/** Real SBOM generated from Cargo.lock by the `generate_sbom` command. */
+export async function exportSbom(): Promise<SbomDocView> {
+  const r = fromWire<Partial<SbomDocView>>((await invoke<unknown>('generate_sbom')) ?? {});
+  return {
+    path: r.path ?? '',
+    sha256: r.sha256 ?? '',
+    componentCount: typeof r.componentCount === 'number' ? r.componentCount : 0,
+    bomJson: r.bomJson ?? '',
+    status: r.status ?? '',
+    generated: Boolean(r.generated),
+  };
+}
+
+/** Rust writes the signed PDF at `out_path` and returns the written path. */
+export async function exportPassportPdf(outPath: string): Promise<string> {
+  return invoke<string>('generate_compliance_passport_pdf', { out_path: outPath });
+}
+
+/** TRACE/RATS/EAT bundle with the real signed receipt ledger. */
+export async function exportTrace(): Promise<string> {
+  return invoke<string>('export_trace_evidence');
+}
+
+export interface UsageAttestationView {
+  generatedAt: string;
+  period: string;
+  attestationHash: string;
+  signature: string;
+  signingPublicKey: string;
+  disclaimer: string;
+  /** Untouched wire object — this is what gets saved as signed evidence. */
+  raw: Record<string, unknown>;
+}
+
+/** Signed metering attestation for a billing period. */
+export async function attestUsage(period?: string): Promise<UsageAttestationView> {
+  const raw = (await invoke<unknown>('usage_attestation', {
+    period: period ?? null,
+    seat_price_cents_per_month: null,
+  })) ?? {};
+  const r = fromWire<Partial<UsageAttestationView>>(raw);
+  return {
+    generatedAt: r.generatedAt ?? '',
+    period: r.period ?? '',
+    attestationHash: r.attestationHash ?? '',
+    signature: r.signature ?? '',
+    signingPublicKey: r.signingPublicKey ?? '',
+    disclaimer: r.disclaimer ?? '',
+    raw: raw as Record<string, unknown>,
+  };
+}
+
+export interface StarterKitDetailsView {
+  kitId: string;
+  readme: string;
+  manifest: string;
+  files: string[];
+}
+
+export async function starterKitDetails(kitId: string): Promise<StarterKitDetailsView> {
+  const r = fromWire<Partial<StarterKitDetailsView>>(
+    (await invoke<unknown>('starter_kit_details', { kit_id: kitId })) ?? {},
+  );
+  return {
+    kitId: r.kitId ?? '',
+    readme: r.readme ?? '',
+    manifest: r.manifest ?? '',
+    files: Array.isArray(r.files) ? r.files : [],
+  };
+}

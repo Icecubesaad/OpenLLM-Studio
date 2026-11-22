@@ -1,14 +1,17 @@
 //! Enforced egress guard.
 //!
-//! A process-global policy gates outbound network performed by the app. The
-//! legacy default is permissive (`enabled = false`) so existing installs keep
-//! working; operators who want a fresh, locked-down install can use
-//! [`EgressPolicy::strict_default`] (`enabled = true` + a safe allowlist) or
-//! [`EgressPolicy::permissive`] for the legacy behaviour. Policies can be
-//! persisted in the app database (`egress_policy` table), so an administrator's
-//! choice can survive restarts — *provided startup wiring registers the DB path
-//! and loads the persisted policy* (see [`set_egress_db_path`] and
-//! [`load_persisted_policy`]). Without that wiring the in-process default wins.
+//! A process-global policy gates outbound network performed by the app. A
+//! **fresh install** (no persisted `egress_policy` row) now starts in the strict
+//! mode: [`EgressPolicy::strict_default`] enables the guard with a safe
+//! first-party allowlist. This is the market-ready, air-gap-capable default.
+//!
+//! Dev escape hatch: set `OPENLLM_DEV_PERMISSIVE_EGRESS=1` to make a fresh
+//! install fall back to [`EgressPolicy::permissive`] (`enabled = false`) for
+//! local development and integration tests. An *explicitly persisted* policy —
+//! including a permissive one — is always honoured and is never overwritten by
+//! the fresh-install default. Startup wiring should call [`set_egress_db_path`]
+//! and [`load_persisted_policy`] so the persisted choice survives restarts.
+//! Without that wiring the in-process default wins.
 //!
 //! Hosts are parsed with a real URL parser — never substring matching — so
 //! `evil-example.com` cannot slip past an allowlist entry of `example.com`.
@@ -21,6 +24,10 @@ use rusqlite::{params, Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+
+/// Dev escape hatch: a fresh install stays permissive when this is `1`/`true`.
+/// Documented in the module header; never affects an explicitly persisted policy.
+pub const DEV_PERMISSIVE_EGRESS_ENV: &str = "OPENLLM_DEV_PERMISSIVE_EGRESS";
 
 /// Destinations required by the app's first-party features. Used by
 /// [`EgressPolicy::strict_default`] for a fresh air-gap-capable install.
@@ -199,16 +206,41 @@ fn read_policy_row(db_path: &Path) -> Option<EgressPolicy> {
     })
 }
 
-/// Load the persisted policy. First load with no row returns the permissive
-/// legacy default so existing installs are never broken by this upgrade.
-/// Fresh installs that want enforcement should explicitly persist
-/// [`EgressPolicy::strict_default`].
+/// Whether the documented dev escape hatch is enabled. Opt-in only: the string
+/// must be `1`, `true` or `yes` (case-insensitive).
+pub fn dev_permissive_egress_enabled() -> bool {
+    std::env::var(DEV_PERMISSIVE_EGRESS_ENV)
+        .ok()
+        .map(|value| {
+            let value = value.trim().to_ascii_lowercase();
+            value == "1" || value == "true" || value == "yes"
+        })
+        .unwrap_or(false)
+}
+
+/// Policy used when there is no persisted row (a fresh install). Strict by
+/// default; only `OPENLLM_DEV_PERMISSIVE_EGRESS=1` restores the legacy lax
+/// behaviour for development/tests.
+pub fn default_for_fresh_install() -> EgressPolicy {
+    if dev_permissive_egress_enabled() {
+        tracing::warn!(
+            "[egress] {DEV_PERMISSIVE_EGRESS_ENV} is set: fresh install uses the permissive dev policy"
+        );
+        EgressPolicy::permissive()
+    } else {
+        EgressPolicy::strict_default()
+    }
+}
+
+/// Load the persisted policy. A fresh install with no persisted row gets
+/// [`default_for_fresh_install`] (strict unless the dev escape hatch is set).
+/// An explicitly persisted row — permissive or otherwise — is always honoured.
 pub fn load_persisted_policy(db_path: &Path) -> EgressPolicy {
     match read_policy_row(db_path) {
         Some(policy) => policy,
         None => {
-            tracing::debug!("[egress] no persisted policy row; caller selects the default");
-            EgressPolicy::permissive()
+            tracing::debug!("[egress] no persisted policy row; applying fresh-install default");
+            default_for_fresh_install()
         }
     }
 }
@@ -374,6 +406,12 @@ fn is_allowed(policy: &EgressPolicy, target: &str) -> bool {
     allowed
 }
 
+/// Public form of the pure policy decision, for tests and diagnostics that
+/// want to evaluate a specific policy without touching process-global state.
+pub fn is_allowed_by(policy: &EgressPolicy, target: &str) -> bool {
+    is_allowed(policy, target)
+}
+
 fn ensure_with(policy: &EgressPolicy, target: &str) -> Result<(), AppError> {
     if is_allowed(policy, target) {
         Ok(())
@@ -435,6 +473,35 @@ pub fn egress_checked_redirect_policy() -> reqwest::redirect::Policy {
     })
 }
 
+/// Render a reqwest error including its full source chain.
+///
+/// A redirect blocked by [`egress_checked_redirect_policy`] is attached as a
+/// *source* error, so the top-level `Display` text alone hides the egress
+/// decision. IPC callers should use this helper when converting reqwest errors
+/// to user-facing strings so a blocked hop is reported honestly.
+pub fn describe_reqwest_error(error: &reqwest::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
+}
+
+/// Build a reqwest client whose redirect policy re-checks egress on every hop.
+///
+/// Every production HTTP client should be created through this helper (or an
+/// equivalent `Client::builder().redirect(egress_checked_redirect_policy())`)
+/// instead of `Client::new()` / a bare builder. A 302 to a denied host must
+/// never open a socket just because the initial URL was allowed.
+pub fn gated_client() -> Result<reqwest::Client, reqwest::Error> {
+    reqwest::Client::builder()
+        .redirect(egress_checked_redirect_policy())
+        .build()
+}
+
 /// Tauri command form of `check_url_allowed` semantics. Rings the same gate via
 /// `egress_allowed`; `commands.rs` can reuse `egress_allowed` directly.
 #[tauri::command]
@@ -445,6 +512,35 @@ pub fn check_egress_allowed(url: String) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fresh_install_defaults_to_strict_unless_dev_escape_hatch() {
+        // Env vars are process-global; serialize this test with itself.
+        static ENV_LOCK: Mutex<()> = Mutex::new(());
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("no-row.db");
+
+        std::env::remove_var(DEV_PERMISSIVE_EGRESS_ENV);
+        let fresh = load_persisted_policy(&db);
+        assert!(fresh.enabled, "a fresh install must be strict by default");
+        assert!(!fresh.deny_all);
+        assert_eq!(fresh.allowlist, EgressPolicy::strict_default().allowlist);
+        assert!(is_allowed(&fresh, "https://huggingface.co/api/models"));
+        assert!(!is_allowed(&fresh, "https://not-in-allowlist.example/x"));
+
+        // Documented dev escape hatch restores the legacy permissive policy.
+        std::env::set_var(DEV_PERMISSIVE_EGRESS_ENV, "1");
+        assert!(dev_permissive_egress_enabled());
+        assert_eq!(default_for_fresh_install(), EgressPolicy::permissive());
+        assert_eq!(load_persisted_policy(&db), EgressPolicy::permissive());
+        std::env::remove_var(DEV_PERMISSIVE_EGRESS_ENV);
+
+        // An explicitly persisted policy always wins, even a permissive one.
+        persist_policy(&db, &EgressPolicy::permissive()).unwrap();
+        assert_eq!(load_persisted_policy(&db), EgressPolicy::permissive());
+    }
 
     #[test]
     fn strict_default_is_enabled_with_safe_allowlist() {

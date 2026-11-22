@@ -56,17 +56,39 @@ fn config_unchanged_since_validation(
     enforce_mcp_governance(db_path, &current.servers)
 }
 
-/// `npx -y` downloads and executes whatever the registry currently serves.
-/// Under governance that is only acceptable with an exact version and a
-/// checksum recorded alongside the server entry.
+/// Detect well-known launchers that can fetch remote code at start time.
+///
+/// This is only used to make the governance error message more precise:
+/// [`validate_governed_servers`] requires an exact `version_pin` and `sha256`
+/// for **every** command form, because a local interpreter, an unpinned Docker
+/// tag or a plain `npx <pkg>` is just as mutable as `npx -y <pkg>`.
 fn is_unpinned_fetch(command: &str, args: &[String]) -> bool {
     let base = Path::new(command)
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or(command)
         .to_ascii_lowercase();
-    let is_npx = matches!(base.as_str(), "npx" | "npx.cmd" | "npx.exe");
-    is_npx && args.iter().any(|arg| arg == "-y" || arg == "--yes")
+    let base = base.strip_suffix(".exe").unwrap_or(&base);
+    let base = base.strip_suffix(".cmd").unwrap_or(base);
+
+    // Node/JS, Python, Rust, Go, Deno and container launchers.
+    const FETCHERS: &[&str] = &[
+        "npx", "bunx", "npm", "yarn", "pnpm", "bun", "uvx", "pipx", "pip",
+        "pip3", "cargo", "go", "deno", "docker", "podman",
+    ];
+    if FETCHERS.contains(&base) {
+        return true;
+    }
+    // `python -m pip ...` / `python -m <pkg>` can fetch at launch too.
+    if base.starts_with("python")
+        && args
+            .iter()
+            .any(|arg| arg == "pip" || arg.starts_with("install"))
+    {
+        return true;
+    }
+    // The classic `npx -y` / `npx --yes` form, including renamed binaries.
+    args.iter().any(|arg| arg == "-y" || arg == "--yes")
 }
 
 /// Pure validation of governed MCP registry entries. Standalone installs never
@@ -93,12 +115,32 @@ fn validate_governed_servers(servers: &[McpServerConfig]) -> Result<(), String> 
                 server.name
             ));
         }
-        if is_unpinned_fetch(&server.command, &server.args)
-            && (server.version_pin.as_deref().unwrap_or("").trim().is_empty()
-                || server.sha256.as_deref().unwrap_or("").trim().is_empty())
-        {
+        // Every server command form must be pinned under governance — not just
+        // detected `npx -y` fetches. An interpreter, local script or container
+        // image whose version is not pinned can pull different code on every
+        // launch, so there is no exempt launch path.
+        let pin_missing = server
+            .version_pin
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .is_empty();
+        let sha_missing = server.sha256.as_deref().unwrap_or("").trim().is_empty();
+        if pin_missing || sha_missing {
+            let missing = if pin_missing && sha_missing {
+                "a version_pin and sha256"
+            } else if pin_missing {
+                "a version_pin"
+            } else {
+                "a sha256"
+            };
+            let fetch_note = if is_unpinned_fetch(&server.command, &server.args) {
+                " (this is a package-fetch launcher such as 'npx -y')"
+            } else {
+                ""
+            };
             return Err(format!(
-                "MCP server '{}' uses 'npx -y' without a version_pin and sha256; pin and verify the package under governance.",
+                "MCP server '{}' is missing {missing}; every server must have a version_pin and sha256 under governance{fetch_note}.",
                 server.name
             ));
         }
@@ -592,11 +634,27 @@ mod tests {
     }
 
     #[test]
-    fn npx_without_yes_flag_is_not_a_fetch_command() {
-        let mut server = governed_server();
-        server.args = vec!["@scope/pkg@1.2.3".to_string()];
-        assert!(is_unpinned_fetch(&server.command, &server.args) == false);
-        assert!(validate_governed_servers(&[server]).is_ok());
+    fn every_command_form_requires_pins_under_governance() {
+        // A bare `npx <pkg>` (no -y) and a plain local interpreter are both
+        // mutable launch paths: governance must require pins for all of them.
+        let mut bare_npx = governed_server();
+        bare_npx.args = vec!["@scope/pkg@1.2.3".to_string()];
+        bare_npx.version_pin = None;
+        let error = validate_governed_servers(&[bare_npx]).unwrap_err();
+        assert!(error.contains("version_pin and sha256"), "{error}");
+
+        let mut local_node = governed_server();
+        local_node.command = "node".to_string();
+        local_node.args = vec!["server.js".to_string()];
+        local_node.sha256 = None;
+        let error = validate_governed_servers(&[local_node]).unwrap_err();
+        assert!(error.contains("sha256"), "{error}");
+
+        // With both pins present, any command form is accepted.
+        let mut pinned_node = governed_server();
+        pinned_node.command = "node".to_string();
+        pinned_node.args = vec!["server.js".to_string()];
+        assert!(validate_governed_servers(&[pinned_node]).is_ok());
     }
 
     #[test]

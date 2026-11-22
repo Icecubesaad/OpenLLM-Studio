@@ -1,3 +1,8 @@
+> **DEPRECATED — historical snapshot only.** Kept for provenance; not maintained
+> and not an operating procedure. Current build, install and operations guidance
+> lives in `docs/` — start with `docs/BUILD_SETUP.md`, `docs/ENVIRONMENT.md`,
+> `docs/OPS_RUNBOOK.md` and `docs/PRODUCTION_RELEASE_PLAN.md`.
+
 # Production & Wiring Audit — OPENLLM Studio v0.1.8 candidate
 Date: 2026-08-22 · Static audits (3 parallel) + my own spot-verification + fixes applied
 

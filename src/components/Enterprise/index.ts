@@ -8,3 +8,4 @@ export { FleetConsole } from './FleetConsole';
 export { GpuPoolPanel } from './GpuPoolPanel';
 export { ConnectPanel } from './ConnectPanel';
 export { ClassificationPanel } from './ClassificationPanel';
+export { ScimPanel } from './ScimPanel';

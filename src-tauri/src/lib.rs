@@ -348,6 +348,9 @@ fn merge_legacy_database(
                 let select_list = columns
                     .iter()
                     .map(|column| match column.as_str() {
+                        // Imported IDs can collide with the native database's
+                        // existing rows. Let SQLite assign fresh ones.
+                        "id" => "NULL".to_string(),
                         "chain_index" => "NULL".to_string(),
                         "integrity_hash" => {
                             format!("COALESCE(legacy_row.\"integrity_hash\", '{genesis}')")
@@ -883,20 +886,25 @@ pub fn run() {
                 egress_policy.enabled, egress_policy.deny_all, egress_policy.allowlist.len()
             );
 
-            // Append-only receipt triggers are opt-in: normal maintenance
-            // (legacy dedup, schema repairs) still needs UPDATEs on the ledger
-            // in dev installs. Governance deployments can opt in explicitly.
-            let audit_readonly = std::env::var("OPENLLM_AUDIT_READONLY")
+            // Append-only receipt triggers (migration 044) are ON BY DEFAULT:
+            // an evidence ledger that can be silently edited is not evidence.
+            // Only an explicit developer escape hatch disables them for legacy
+            // maintenance / dedup work on a local install.
+            let dev_allow_edit = std::env::var("OPENLLM_DEV_ALLOW_AUDIT_EDIT")
                 .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
                 .unwrap_or(false);
-            if audit_readonly {
+            if !dev_allow_edit {
                 if let Err(error) = evidence::set_audit_readonly(&db_path, true) {
                     eprintln!("[STARTUP] failed to enable append-only audit receipts: {error}");
                 } else {
-                    println!("[STARTUP] append-only audit receipts: enabled");
+                    println!("[STARTUP] append-only audit receipts: ENABLED BY DEFAULT \
+                              (set OPENLLM_DEV_ALLOW_AUDIT_EDIT=1 only for local maintenance)");
                 }
             } else {
-                println!("[STARTUP] append-only audit receipts: disabled (default)");
+                eprintln!(
+                    "[STARTUP][SECURITY] OPENLLM_DEV_ALLOW_AUDIT_EDIT=1 — append-only audit \
+                     triggers are DISABLED. Do not use this build to generate evidence."
+                );
             }
 
             // Fleet task commands are independently testable, so their RBAC
@@ -1479,6 +1487,8 @@ pub fn run() {
             commands::get_usage_by_model,
             commands::get_team_billing_stats,
             commands::get_usage_recent,
+            usage_tracker::usage_attestation,
+            usage_tracker::attest_usage,
             // User profile
             commands::get_user_profile,
             commands::set_user_profile,
@@ -1546,6 +1556,12 @@ pub fn run() {
             evidence::verify_passport_json,
             evidence::verify_audit_chain,
             evidence::export_signed_receipts,
+            evidence::generate_sbom,
+            evidence::generate_compliance_passport_pdf,
+            evidence::export_trace_evidence,
+            evidence::export_sbom,
+            evidence::export_passport_pdf,
+            evidence::export_trace,
             notary::notary_hash_file,
             notary::notary_sign_file,
             notary::notary_verify_file,
@@ -1593,6 +1609,8 @@ pub fn run() {
             it_admin::get_siem_webhook_url_command,
             it_admin::set_siem_webhook_url_command,
             it_admin::send_evidence_to_siem,
+            team_host::scim_set_enabled,
+            team_host::scim_status,
             // ─── OPERATE: GPU pool + vertical starter kits ───
             gpu_pool::gpu_pool_register_node,
             gpu_pool::gpu_pool_heartbeat,
@@ -1603,6 +1621,7 @@ pub fn run() {
             gpu_pool::gpu_pool_stats,
             starter_kits::starter_kit_list,
             starter_kits::starter_kit_apply,
+            starter_kits::starter_kit_details,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

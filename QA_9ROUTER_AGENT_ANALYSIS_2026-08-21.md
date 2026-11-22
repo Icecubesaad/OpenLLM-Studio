@@ -1,3 +1,8 @@
+> **DEPRECATED — historical snapshot only.** Kept for provenance; not maintained
+> and not an operating procedure. Current build, install and operations guidance
+> lives in `docs/` — start with `docs/BUILD_SETUP.md`, `docs/ENVIRONMENT.md`,
+> `docs/OPS_RUNBOOK.md` and `docs/PRODUCTION_RELEASE_PLAN.md`.
+
 # QA Analysis — 9router model (`oc/x-preview-f-free`) inside the OpenLLM Agent
 
 **Date:** 2026-08-21

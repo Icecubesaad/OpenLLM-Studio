@@ -35,16 +35,19 @@ export interface FleetCreateTaskInput {
   title: string;
   prompt: string;
   /** Required actor identity. Pass a validated identity from the host. */
-  createdBy: string;
-  maxAttempts?: number | null;
+  created_by: string;
+  max_attempts?: number | null;
 }
 
 export async function fleetCreateTask(input: FleetCreateTaskInput): Promise<FleetTask> {
   return invoke<FleetTask>('fleet_create_task', {
     title: input.title,
     prompt: input.prompt,
-    createdBy: input.createdBy,
-    maxAttempts: input.maxAttempts ?? null,
+    // The Rust command uses rename_all = "snake_case"; camelCase keys are
+    // silently ignored by Tauri, which made the actor default to an empty
+    // identity on a governed install.
+    created_by: input.created_by,
+    max_attempts: input.max_attempts ?? null,
   });
 }
 

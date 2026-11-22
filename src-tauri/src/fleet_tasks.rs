@@ -74,19 +74,35 @@ pub fn set_claim_resolver(resolver: FleetClaimResolver) {
 
 /// Resolve the actor a command should act as. Under governance the resolver
 /// (wired to `rbac::resolve_authoritative_claim`) ignores the renderer claim
-/// in favour of the signed licence / validated identity. An empty resolution
-/// falls back to the claim so local-only installs keep working.
-pub fn effective_actor(conn: &Connection, claimed: &str) -> String {
-    match CLAIM_RESOLVER.get() {
+/// in favour of the signed licence / validated identity. If a resolver is
+/// registered but returns nothing, the operation is DENIED — never fall back
+/// to the renderer-supplied `claimed` identity, which is attacker-controlled.
+/// Only a local-only install with no resolver registered uses the raw claim.
+pub fn effective_actor(conn: &Connection, claimed: &str) -> Result<String, String> {
+    resolve_actor_with(CLAIM_RESOLVER.get(), conn, claimed)
+}
+
+/// Pure form of [`effective_actor`], taking the resolver explicitly so the
+/// empty-resolution denial can be tested without mutating process-global hooks.
+pub fn resolve_actor_with(
+    resolver: Option<&FleetClaimResolver>,
+    conn: &Connection,
+    claimed: &str,
+) -> Result<String, String> {
+    match resolver {
         Some(resolve) => {
             let resolved = resolve(conn, claimed);
             if resolved.trim().is_empty() {
-                claimed.to_string()
+                Err(
+                    "Unable to resolve an authoritative identity for this fleet operation; \
+                     refusing to trust the renderer-supplied actor"
+                        .to_string(),
+                )
             } else {
-                resolved
+                Ok(resolved)
             }
         }
-        None => claimed.to_string(),
+        None => Ok(claimed.to_string()),
     }
 }
 
@@ -715,7 +731,7 @@ pub fn fleet_create_task(
     idempotency_key: Option<String>,
 ) -> Result<FleetTask, String> {
     let conn = open_connection(db_path.as_path())?;
-    let actor = effective_actor(&conn, &created_by);
+    let actor = effective_actor(&conn, &created_by)?;
     authorize(&conn, &actor, "fleet:task_create")?;
     create_task(
         &conn,
@@ -734,7 +750,7 @@ pub fn fleet_list_tasks(
     limit: Option<i64>,
 ) -> Result<Vec<FleetTask>, String> {
     let conn = open_connection(db_path.as_path())?;
-    let actor = effective_actor(&conn, "");
+    let actor = effective_actor(&conn, "")?;
     authorize(&conn, &actor, "fleet:task_read")?;
     list_tasks(&conn, status.as_deref(), limit)
 }
@@ -746,7 +762,7 @@ pub fn fleet_claim_task(
     actor: String,
 ) -> Result<Option<FleetTask>, String> {
     let conn = open_connection(db_path.as_path())?;
-    let actor = effective_actor(&conn, &actor);
+    let actor = effective_actor(&conn, &actor)?;
     authorize(&conn, &actor, "fleet:task_create")?;
     claim_task(&conn, &node, &actor)
 }
@@ -759,7 +775,7 @@ pub fn fleet_complete_task(
     actor: String,
 ) -> Result<FleetTask, String> {
     let conn = open_connection(db_path.as_path())?;
-    let actor = effective_actor(&conn, &actor);
+    let actor = effective_actor(&conn, &actor)?;
     authorize(&conn, &actor, "fleet:task_create")?;
     complete_task(&conn, &id, &result, &actor)
 }
@@ -772,7 +788,7 @@ pub fn fleet_fail_task(
     actor: String,
 ) -> Result<FleetTask, String> {
     let conn = open_connection(db_path.as_path())?;
-    let actor = effective_actor(&conn, &actor);
+    let actor = effective_actor(&conn, &actor)?;
     authorize(&conn, &actor, "fleet:task_create")?;
     fail_task(&conn, &id, &error, &actor)
 }
@@ -784,7 +800,7 @@ pub fn fleet_cancel_task(
     actor: String,
 ) -> Result<FleetTask, String> {
     let conn = open_connection(db_path.as_path())?;
-    let actor = effective_actor(&conn, &actor);
+    let actor = effective_actor(&conn, &actor)?;
     authorize(&conn, &actor, "fleet:task_create")?;
     cancel_task(&conn, &id, &actor)
 }
@@ -794,7 +810,7 @@ pub fn fleet_task_stats(
     db_path: tauri::State<'_, std::path::PathBuf>,
 ) -> Result<FleetTaskStats, String> {
     let conn = open_connection(db_path.as_path())?;
-    let actor = effective_actor(&conn, "");
+    let actor = effective_actor(&conn, "")?;
     authorize(&conn, &actor, "fleet:task_read")?;
     task_stats(&conn)
 }

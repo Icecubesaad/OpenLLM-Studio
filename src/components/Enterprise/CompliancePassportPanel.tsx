@@ -6,6 +6,12 @@ import {
   verifyPassportJson,
   type PassportVerification,
 } from '../../lib/tauri';
+import {
+  attestUsage,
+  exportPassportPdf,
+  exportSbom,
+  exportTrace,
+} from '../../lib/enterpriseIpc';
 import { useAppStore } from '../../store/appStore';
 import {
   Button,
@@ -71,8 +77,9 @@ export function CompliancePassportPanel() {
   const [raw, setRaw] = useState<string | null>(null);
   const [parsed, setParsed] = useState<Record<string, unknown> | null>(null);
   const [verification, setVerification] = useState<PassportVerification | null>(null);
-  const [busy, setBusy] = useState<'generate' | 'verify' | null>(null);
+  const [busy, setBusy] = useState<'generate' | 'verify' | 'sbom' | 'pdf' | 'trace' | 'attest' | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [acknowledged, setAcknowledged] = useState(false);
 
   const handleGenerate = async () => {
@@ -130,6 +137,28 @@ export function CompliancePassportPanel() {
     }
   };
 
+  type ExportKind = 'sbom' | 'pdf' | 'trace' | 'attest';
+
+  /** Shared busy / error / notice flow for every backend evidence export. */
+  const runExport = async (kind: ExportKind, label: string, work: () => Promise<void>) => {
+    setBusy(kind);
+    setError(null);
+    setExportNotice(null);
+    try {
+      await work();
+    } catch (e) {
+      setError(`Couldn’t export ${label}: ${errorMessage(e)}`);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const saveExport = (filename: string, content: string, label: string) => {
+    downloadFile(filename, content, 'application/json');
+    setExportNotice(`${label} saved to your downloads folder.`);
+    addToast(`${label} exported`, 'success');
+  };
+
   const errorView = error ? presentBackendError(error) : null;
 
   const controls = (
@@ -138,6 +167,60 @@ export function CompliancePassportPanel() {
       <Button onClick={() => void handleVerify()} disabled={!raw || busy !== null} loading={busy === 'verify'}>Verify passport</Button>
       <Button onClick={handleDownload} disabled={!raw || !acknowledged}>Download JSON</Button>
       <Button variant="ghost" onClick={() => void handleCopy()} disabled={!raw || !acknowledged}>Copy JSON</Button>
+    </div>
+  );
+
+  const evidenceControls = (
+    <div className="mt-2 flex flex-wrap items-center gap-2" aria-label="Evidence exports">
+      <Button
+        data-testid="passport-export-sbom"
+        onClick={() => void runExport('sbom', 'SBOM', async () => {
+          const sbom = await exportSbom();
+          saveExport(`openllm-sbom-${fileDateStamp()}.json`, sbom.bomJson, 'SBOM');
+        })}
+        loading={busy === 'sbom'}
+        disabled={busy !== null}
+      >
+        Download SBOM
+      </Button>
+      <Button
+        data-testid="passport-export-pdf"
+        onClick={() => void runExport('pdf', 'Passport PDF', async () => {
+          const path = await exportPassportPdf(`openllm-compliance-passport-${fileDateStamp()}.pdf`);
+          setExportNotice(`Passport PDF written to ${path}`);
+          addToast('Passport PDF written', 'success');
+        })}
+        loading={busy === 'pdf'}
+        disabled={!raw || busy !== null}
+      >
+        Download PDF passport
+      </Button>
+      <Button
+        data-testid="passport-export-trace"
+        onClick={() => void runExport('trace', 'TRACE bundle', async () => {
+          const bundle = await exportTrace();
+          saveExport(`openllm-trace-${fileDateStamp()}.json`, bundle, 'TRACE bundle');
+        })}
+        loading={busy === 'trace'}
+        disabled={busy !== null}
+      >
+        Export TRACE
+      </Button>
+      <Button
+        data-testid="passport-export-attestation"
+        onClick={() => void runExport('attest', 'Usage attestation', async () => {
+          const attestation = await attestUsage();
+          saveExport(
+            `openllm-usage-attestation-${fileDateStamp()}.json`,
+            JSON.stringify(attestation.raw, null, 2),
+            'Usage attestation',
+          );
+        })}
+        loading={busy === 'attest'}
+        disabled={busy !== null}
+      >
+        Attest usage
+      </Button>
     </div>
   );
 
@@ -158,6 +241,13 @@ export function CompliancePassportPanel() {
       <Notice tone="info" title="What this is — and isn’t">{DISCLAIMER}</Notice>
 
       <div className="mt-4">{controls}</div>
+      {evidenceControls}
+
+      {exportNotice && (
+        <div className="mt-4">
+          <Notice tone="ok">{exportNotice}</Notice>
+        </div>
+      )}
 
       {error && (
         <div className="mt-4">

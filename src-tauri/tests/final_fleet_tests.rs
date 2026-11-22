@@ -28,12 +28,12 @@ fn final_fleet_actor_resolution_and_authorization() {
 
     // Renderer-supplied identity is replaced by the authoritative one.
     assert_eq!(
-        fleet_tasks::effective_actor(&conn, "attacker@example.com"),
+        fleet_tasks::effective_actor(&conn, "attacker@example.com").unwrap(),
         "licensed-owner@example.com"
     );
     // Empty claim (list/stats) still resolves to the authoritative identity.
     assert_eq!(
-        fleet_tasks::effective_actor(&conn, ""),
+        fleet_tasks::effective_actor(&conn, "").unwrap(),
         "licensed-owner@example.com"
     );
 
@@ -43,4 +43,30 @@ fn final_fleet_actor_resolution_and_authorization() {
     );
     assert!(fleet_tasks::authorize(&conn, "licensed-owner@example.com", "fleet:task_create").is_ok());
     assert!(fleet_tasks::authorize(&conn, "licensed-owner@example.com", "fleet:task_read").is_ok());
+}
+
+#[test]
+fn final_fleet_empty_authoritative_claim_denies_instead_of_trusting_renderer() {
+    let conn = Connection::open_in_memory().expect("in-memory db");
+
+    // A registered resolver that returns nothing must deny — the renderer's
+    // claimed email is never used as a fallback under governance.
+    fn empty_resolver(_conn: &Connection, _claimed: &str) -> String {
+        String::new()
+    }
+    let resolver: fleet_tasks::FleetClaimResolver = empty_resolver;
+    assert!(
+        fleet_tasks::resolve_actor_with(Some(&resolver), &conn, "attacker@example.com").is_err(),
+        "empty authoritative resolution must deny"
+    );
+    assert!(
+        fleet_tasks::resolve_actor_with(Some(&resolver), &conn, "").is_err(),
+        "empty authoritative resolution must deny even for an empty claim"
+    );
+
+    // Without a resolver (local-only install) the raw claim is still allowed.
+    assert_eq!(
+        fleet_tasks::resolve_actor_with(None, &conn, "local@example.com").unwrap(),
+        "local@example.com"
+    );
 }

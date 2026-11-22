@@ -519,7 +519,7 @@ In addition to the standalone desktop app, the repository includes a VS Code ext
 
 ```bash
 # Install frontend dependencies
-npm install
+npm ci
 
 # Run in development mode (Vite dev server + Tauri window)
 npm run tauri dev

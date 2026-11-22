@@ -1,3 +1,8 @@
+> **DEPRECATED — historical snapshot only.** Kept for provenance; not maintained
+> and not an operating procedure. Current build, install and operations guidance
+> lives in `docs/` — start with `docs/BUILD_SETUP.md`, `docs/ENVIRONMENT.md`,
+> `docs/OPS_RUNBOOK.md` and `docs/PRODUCTION_RELEASE_PLAN.md`.
+
 # OpenLLM Studio — Production Hardening Roadmap
 
 > **Date:** 2026-07-18

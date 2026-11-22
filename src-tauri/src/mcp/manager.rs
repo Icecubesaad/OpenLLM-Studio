@@ -1230,9 +1230,12 @@ mod tests {
             .activate_workspace(Some(second.path().to_str().unwrap()))
             .await
             .unwrap();
+        // `activate_workspace` stores a canonical path, which on Windows is
+        // `\\?\`-prefixed. Compare against the canonical form.
+        let expected = second.path().canonicalize().unwrap();
         assert_eq!(
             manager.active_workspace.read().await.as_deref(),
-            Some(second.path())
+            Some(expected.as_path())
         );
         assert!(manager.tools_cache.read().await.is_none());
         assert!(manager.circuit_breaker.read().await.is_empty());

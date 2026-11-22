@@ -6,7 +6,7 @@
 //! This is evidence for an assessor, not a certification.
 
 use crate::audit_logger::{
-    self, AuditExportFormat, ChainVerification,
+    self, AuditEvent, AuditExportFormat, AuditSeverity, ChainVerification,
 };
 use crate::compliance_reports;
 use crate::egress;
@@ -16,18 +16,162 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const DISCLAIMER: &str = "This Compliance Passport is a device-generated evidence summary. It is not a certification or legal advice. Controls marked 'self-attested' were not independently verified at generation time.";
 
-/// The SBOM pipeline is not wired into the build yet. The digest derived from
-/// this marker is intentionally unsigned-as-evidence: `sbom_generated: false`
-/// and `sbom_status: "placeholder"` travel with it so no consumer can present
-/// the hash as a real software bill of materials.
+/// Embedded, immutable input for the runtime SBOM. Parsing happens at runtime
+/// (see `build_sbom`), so the BOM reflects the exact dependency lock of the
+/// shipped binary and needs no new crates or build-time codegen.
+const CARGO_LOCK: &str = include_str!("../Cargo.lock");
+
+/// Last-resort digest used ONLY if runtime BOM generation fails. It is always
+/// accompanied by `sbom_generated: false` and `sbom_status: "placeholder"` so
+/// no consumer can present it as a real software bill of materials.
 const SBOM_PLACEHOLDER_MARKER: &[u8] = b"SBOM_NOT_GENERATED_PLACEHOLDER";
 
 /// Surfaced by `verify_passport` whenever the SBOM status is not `"generated"`.
 const SBOM_PLACEHOLDER_REASON: &str = "SBOM not generated (placeholder digest)";
+
+/// A software bill of materials produced at runtime from the embedded
+/// `Cargo.lock`. Intentionally deterministic: no timestamp or random serial is
+/// included, so the SHA-256 of `sbom.json` is reproducible across runs of the
+/// same build. That reproducibility is what makes the hash usable as evidence.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SbomResult {
+    /// Filesystem path the BOM was written to (alongside the evidence/DB).
+    pub path: String,
+    /// SHA-256 of the exact bytes written to `path`.
+    pub sha256: String,
+    /// Number of `[[package]]` components parsed from the lock file.
+    pub component_count: usize,
+    /// The CycloneDX-like BOM document (pretty JSON).
+    pub bom_json: String,
+    pub status: String,
+    pub generated: bool,
+}
+
+/// Parse `name`/`version` pairs from a Cargo.lock `[[package]]` block stream.
+/// No TOML crate needed — only the two flat lines we care about are read.
+fn parse_lock_packages(lock: &str) -> Vec<(String, String)> {
+    let mut packages: Vec<(String, String)> = Vec::new();
+    let (mut name, mut version) = (String::new(), String::new());
+    let flush = |name: &mut String, version: &mut String, out: &mut Vec<(String, String)>| {
+        if !name.is_empty() && !version.is_empty() {
+            out.push((std::mem::take(name), std::mem::take(version)));
+        } else {
+            name.clear();
+            version.clear();
+        }
+    };
+    for raw in lock.lines() {
+        let line = raw.trim();
+        if line == "[[package]]" {
+            flush(&mut name, &mut version, &mut packages);
+            continue;
+        }
+        if name.is_empty() {
+            if let Some(value) = line.strip_prefix("name = ") {
+                name = value.trim().trim_matches('"').to_string();
+            }
+        }
+        if version.is_empty() {
+            if let Some(value) = line.strip_prefix("version = ") {
+                version = value.trim().trim_matches('"').to_string();
+            }
+        }
+    }
+    flush(&mut name, &mut version, &mut packages);
+    packages.sort();
+    packages
+}
+
+/// Build a deterministic, CycloneDX-like JSON BOM from the embedded lock file
+/// and return `(bom_json, sha256_of_bytes, component_count)`.
+fn build_sbom_document() -> Result<(String, String, usize), AppError> {
+    let packages = parse_lock_packages(CARGO_LOCK);
+    if packages.is_empty() {
+        return Err(AppError::RuntimeError(
+            "SBOM generation failed: no packages parsed from Cargo.lock".to_string(),
+        ));
+    }
+    let components: Vec<Value> = packages
+        .iter()
+        .map(|(name, version)| {
+            let purl = format!("pkg:cargo/{name}@{version}");
+            json!({
+                "type": "library",
+                "bom-ref": purl,
+                "name": name,
+                "version": version,
+                "purl": purl,
+            })
+        })
+        .collect();
+    let count = components.len();
+    let bom = json!({
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.4",
+        "version": 1,
+        "metadata": {
+            "component": {
+                "type": "application",
+                "name": env!("CARGO_PKG_NAME"),
+                "version": env!("CARGO_PKG_VERSION"),
+                "bom-ref": format!("pkg:cargo/{}@{}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION")),
+            },
+            // No `timestamp`/`serialNumber`: keeping the document deterministic
+            // makes its SHA-256 reproducible and therefore evidence-grade.
+            "tools": [{ "vendor": "OpenLLM Studio", "name": "evidence::build_sbom_document" }],
+        },
+        "components": components,
+    });
+    let bom_json = serde_json::to_string_pretty(&bom)?;
+    let hash = sha256_hex(bom_json.as_bytes());
+    Ok((bom_json, hash, count))
+}
+
+/// Directory that holds evidence artifacts for a database (its parent folder).
+fn evidence_dir(db_path: &Path) -> PathBuf {
+    db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Generate a real SBOM, write `sbom.json` alongside the evidence and return
+/// its hash plus the document. Used by both the `generate_sbom` command and the
+/// production passport path.
+pub fn generate_sbom_for_db(db_path: &Path) -> Result<SbomResult, AppError> {
+    let (bom_json, sha256, component_count) = build_sbom_document()?;
+    let path = evidence_dir(db_path).join("sbom.json");
+    std::fs::write(&path, bom_json.as_bytes())?;
+    Ok(SbomResult {
+        path: path.to_string_lossy().to_string(),
+        sha256,
+        component_count,
+        bom_json,
+        status: "generated".to_string(),
+        generated: true,
+    })
+}
+
+/// Result of SBOM resolution for a passport: the real hash on success, or a
+/// clearly-labelled placeholder on failure (never silently substituted).
+fn passport_sbom(db_path: &Path) -> (String, String, bool) {
+    match generate_sbom_for_db(db_path) {
+        Ok(sbom) => (sbom.sha256, "generated".to_string(), true),
+        Err(e) => {
+            eprintln!("[EVIDENCE] SBOM generation failed, using labelled placeholder: {e}");
+            (
+                sha256_hex(SBOM_PLACEHOLDER_MARKER),
+                "placeholder".to_string(),
+                false,
+            )
+        }
+    }
+}
 
 /// P3/P1 hardening: append-only triggers for the receipt ledger. Included here
 /// (rather than in the startup migration runner) so normal UPDATE-based
@@ -77,6 +221,9 @@ pub struct CompliancePassport {
     /// `pinned` when a trust anchor is configured, otherwise `self-attested`.
     #[serde(default)]
     pub signature_trust: String,
+    /// Mapping of signed receipt fields to TRACE / RATS / EAT concepts.
+    #[serde(default)]
+    pub trace_evidence_mapping: Value,
     pub disclaimer: String,
     /// Base64 Ed25519 signature over the canonical JSON of every field above.
     pub signature: Option<String>,
@@ -171,6 +318,60 @@ fn column_exists(conn: &Connection, table: &str, column: &str) -> bool {
         Err(_) => return false,
     };
     names.iter().any(|name| name == column)
+}
+
+/// TRACE / RATS / EAT mapping for the receipt ledger.
+///
+/// "Verifiable runtime evidence" (TRACE) is expressed here as the chain of
+/// signed receipts the device actually emitted at runtime. IETF RATS
+/// (Remote ATtestation ProcedureS) defines the roles and artefacts; IETF EAT
+/// (Entity Attestation Token) defines the claim vocabulary. Mapping one signed
+/// passport onto all three lets an assessor see exactly which runtime
+/// observation backs which attestation claim:
+///
+/// | Receipt field         | TRACE concept         | RATS artefact / role | EAT claim              |
+/// |-----------------------|-----------------------|----------------------|------------------------|
+/// | `id`, `chain_index`   | evidence sequence     | Evidence             | `seq`, `nonce`         |
+/// | `event_type`          | measured event        | Evidence (claim)     | `event`                |
+/// | `actor_id`            | attesting subject     | Attester             | `sub`                  |
+/// | `created_at`          | observation time      | Evidence             | `iat`                  |
+/// | `integrity_hash`      | measurement / digest  | Evidence             | `measurement`          |
+/// | `receipt_sig`         | signed evidence       | Attester signature   | `sig`                  |
+/// | `prev_hash` link      | evidence chain        | Evidence             | `chain`                |
+/// | `audit_chain.valid`   | appraisal result      | Verifier / Results   | `verification_result`  |
+///
+/// `export_trace_evidence` bundles this mapping with the *real* signed ledger,
+/// so each claim above is backed by a receipt the device signed — not by a
+/// claim that the capability merely exists.
+fn trace_evidence_mapping(chain: &ChainVerification) -> Value {
+    json!({
+        "standard_profiles": {
+            "trace": "Verifiable runtime evidence (signed receipt chain emitted by this device)",
+            "rats": "IETF RATS: Attester produces Evidence; Verifier produces Attestation Results",
+            "eat": "IETF EAT: Entity Attestation Token claim vocabulary",
+        },
+        "receipt_field_mapping": {
+            "id":          { "trace": "evidence identifier",   "rats": "Evidence",           "eat": "nonce" },
+            "chain_index": { "trace": "evidence sequence",      "rats": "Evidence",           "eat": "seq" },
+            "event_type":  { "trace": "measured runtime event", "rats": "Evidence (claim)",   "eat": "event" },
+            "actor_id":    { "trace": "attesting subject",      "rats": "Attester",           "eat": "sub" },
+            "created_at":  { "trace": "observation time",       "rats": "Evidence",           "eat": "iat" },
+            "integrity_hash": { "trace": "measurement digest",  "rats": "Evidence",           "eat": "measurement" },
+            "receipt_sig": { "trace": "signed evidence",        "rats": "Attester signature", "eat": "sig" },
+            "prev_hash":   { "trace": "evidence chain link",    "rats": "Evidence",           "eat": "chain" },
+        },
+        "appraisal": {
+            "trace": "chain verification result",
+            "rats": "Verifier / Attestation Results",
+            "eat": "verification_result",
+            "checked_receipts": chain.checked,
+            "chain_valid": chain.valid,
+            "signature_valid": chain.signature_valid,
+            "root_hash": chain.root_hash,
+            "failed_indexes": chain.failed_indexes,
+        },
+        "evidence_source": "audit_events (append-only signed receipt ledger on this device)",
+    })
 }
 
 /// Control statuses are derived from real runtime checks where one exists.
@@ -307,12 +508,11 @@ pub fn build_compliance_passport(db_path: &Path) -> Result<String, AppError> {
 
     let chain = audit_logger::verify_chain(&conn)?;
     let public_key = audit_logger::receipt_public_key_hex()?;
-    // SBOM hash is a placeholder until a reproducible SBOM pipeline is wired
-    // into the build. The status flags are signed alongside it so a consumer
-    // cannot quietly relabel the placeholder digest as real evidence.
-    let sbom_hash = sha256_hex(SBOM_PLACEHOLDER_MARKER);
-    let sbom_status = "placeholder".to_string();
-    let sbom_generated = false;
+    // Generate a REAL, reproducible SBOM from the embedded Cargo.lock and sign
+    // its digest into the passport. On the unlikely event of a BOM failure we
+    // fall back to a clearly-labelled placeholder (never a silent substitution).
+    let (sbom_hash, sbom_status, sbom_generated) = passport_sbom(db_path);
+    let trace_map = trace_evidence_mapping(&chain);
 
     // Real runtime facts. Each is covered by the signature below.
     let signature_trust = crate::signature_trust::trust_level().to_string();
@@ -372,6 +572,7 @@ pub fn build_compliance_passport(db_path: &Path) -> Result<String, AppError> {
         egress_policy,
         installed_models,
         signature_trust,
+        trace_evidence_mapping: trace_map,
         disclaimer: DISCLAIMER.to_string(),
         signature: None,
         signing_public_key: public_key,
@@ -495,6 +696,15 @@ pub fn verify_passport(json: &str) -> Result<PassportVerification, AppError> {
         reasons.push(SBOM_PLACEHOLDER_REASON.to_string());
     }
 
+    let has_trace_mapping = value
+        .get("trace_evidence_mapping")
+        .and_then(|v| v.get("receipt_field_mapping"))
+        .map(|v| v.is_object())
+        .unwrap_or(false);
+    if !has_trace_mapping {
+        reasons.push("Passport is missing the TRACE/RATS/EAT evidence mapping".to_string());
+    }
+
     let parsed: CompliancePassport = serde_json::from_value(value)?;
     if parsed.controls.is_empty() {
         reasons.push("Passport has no control mappings".to_string());
@@ -508,6 +718,7 @@ pub fn verify_passport(json: &str) -> Result<PassportVerification, AppError> {
         && chain_valid
         && has_disclaimer
         && trust_ok
+        && has_trace_mapping
         && !parsed.controls.is_empty()
         && !reasons.iter().any(|reason| reason != SBOM_PLACEHOLDER_REASON);
 
@@ -626,6 +837,356 @@ pub fn export_signed_receipts(
     audit_logger::export_chain(&conn, format).map_err(|e| e.to_string())
 }
 
+// ── Minimal hand-written PDF 1.4 writer (no PDF crate) ─────────────────────
+
+fn pdf_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '(' => out.push_str("\\("),
+            ')' => out.push_str("\\)"),
+            '\n' | '\r' => out.push(' '),
+            c if (c as u32) < 32 || (c as u32) > 126 => out.push('?'),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Flatten the signed passport into printable lines for the PDF page.
+fn passport_pdf_lines(value: &Value) -> Vec<String> {
+    let mut lines = vec![
+        "OPENLLM STUDIO - COMPLIANCE PASSPORT".to_string(),
+        "Device-generated evidence. Not a certification or legal advice.".to_string(),
+        format!("Generated: {}", value["generated_at"].as_str().unwrap_or("unknown")),
+        String::new(),
+    ];
+    let fields = [
+        ("product", "Product"),
+        ("data_inventory", "Data inventory"),
+        ("posture", "Posture"),
+        ("controls", "Controls"),
+        ("audit_chain", "Audit chain"),
+        ("approved_models", "Approved models"),
+        ("classification_policy", "Classification policy"),
+        ("egress_policy", "Egress policy"),
+        ("installed_models", "Installed models"),
+        ("signature_trust", "Signature trust"),
+        ("sbom_hash", "SBOM SHA-256"),
+        ("sbom_status", "SBOM status"),
+        ("trace_evidence_mapping", "TRACE/RATS/EAT mapping"),
+        ("signing_public_key", "Signing public key"),
+        ("signature", "Signature"),
+    ];
+    for (key, label) in fields {
+        let mut rendered = match &value[key] {
+            Value::String(s) => s.clone(),
+            Value::Null => "-".to_string(),
+            other => serde_json::to_string(other).unwrap_or_else(|_| "?".to_string()),
+        }
+        .replace('\n', " ");
+        if rendered.chars().count() > 160 {
+            rendered = rendered.chars().take(157).collect::<String>() + "...";
+        }
+        lines.push(format!("{label}: {rendered}"));
+    }
+    lines.push(String::new());
+    lines.push("Signature covers every field above; verify with the accompanying JSON.".to_string());
+    lines
+}
+
+/// Write a minimal but valid PDF 1.4 document containing the passport fields.
+/// Five objects (catalog, pages, page, Helvetica font, content stream), a
+/// correct xref table and trailer. Byte offsets are tracked as bytes are
+/// appended so the xref entries are exact.
+fn write_passport_pdf(path: &Path, lines: &[String]) -> Result<(), AppError> {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut offsets: Vec<usize> = Vec::with_capacity(6);
+
+    buf.extend_from_slice(b"%PDF-1.4\n");
+
+    offsets.push(buf.len());
+    buf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+
+    offsets.push(buf.len());
+    buf.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
+
+    offsets.push(buf.len());
+    buf.extend_from_slice(
+        b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+          /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n",
+    );
+
+    offsets.push(buf.len());
+    buf.extend_from_slice(
+        b"4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica \
+          /Encoding /WinAnsiEncoding >>\nendobj\n",
+    );
+
+    let mut content = String::new();
+    let mut y: f64 = 752.0;
+    for line in lines {
+        if y < 40.0 {
+            break;
+        }
+        content.push_str(&format!(
+            "BT /F1 9 Tf 40 {:.2} Td ({}) Tj ET\n",
+            y,
+            pdf_escape(line)
+        ));
+        y -= 13.0;
+    }
+    offsets.push(buf.len());
+    buf.extend_from_slice(
+        format!("5 0 obj\n<< /Length {} >>\nstream\n", content.as_bytes().len()).as_bytes(),
+    );
+    buf.extend_from_slice(content.as_bytes());
+    buf.extend_from_slice(b"endstream\nendobj\n");
+
+    let xref_offset = buf.len();
+    buf.extend_from_slice(format!("xref\n0 {}\n", offsets.len() + 1).as_bytes());
+    buf.extend_from_slice(b"0000000000 65535 f \n");
+    for offset in &offsets {
+        buf.extend_from_slice(format!("{:010} 00000 n \n", offset).as_bytes());
+    }
+    buf.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
+            offsets.len() + 1,
+            xref_offset
+        )
+        .as_bytes(),
+    );
+
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, buf)?;
+    Ok(())
+}
+
+// ── Atomic receipts: transaction-scoped outbox helper ──────────────────────
+
+/// Emit a signed receipt **inside the caller's open DB transaction**.
+///
+/// This is the outbox primitive for atomic state changes (fleet tasks,
+/// transitions, etc.). The receipt row is inserted and signed by
+/// `audit_logger::log_receipt` on the very same `Transaction`, so it commits or
+/// rolls back atomically with the state change:
+///
+/// ```text
+/// let mut conn = Connection::open(db_path)?;
+/// let tx = conn.transaction()?;
+/// // ... mutate fleet_tasks / other state in `tx` ...
+/// evidence::emit_receipt_in_tx(&tx, "fleet.completed", AuditSeverity::Info,
+///                              Some(actor), Some(correlation_id), "ok")?; // <-- integration line
+/// tx.commit()?; // if the helper returns Err, the tx is dropped and rolls back
+/// ```
+///
+/// Callers MUST propagate `Err` (do not swallow it) so the transaction rolls
+/// back when receipt emission fails. No direct edits to `fleet_tasks.rs` are
+/// needed — add the line above at each state-change site.
+///
+/// The insert is performed directly on `tx` (rather than via
+/// `audit_logger::log_receipt`, which opens its own `BEGIN IMMEDIATE`) using
+/// the same public hash/sign primitives. That is what keeps the receipt in the
+/// caller's transaction instead of a nested one.
+pub fn emit_receipt_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    event_type: &str,
+    severity: AuditSeverity,
+    actor_id: Option<&str>,
+    correlation_id: Option<&str>,
+    details: &str,
+) -> Result<AuditEvent, AppError> {
+    emit_receipt_on(tx, event_type, severity, actor_id, correlation_id, details)
+}
+
+/// Hook-compatible outbox logger matching `fleet_tasks::FleetReceiptLogger`:
+/// `fn(&Connection, &str, Option<&str>, Option<&str>, &str) -> Result<(), String>`.
+/// Pass `&tx` (a `&Transaction` derefs to `&Connection`) from inside the state
+/// transaction so the receipt commits atomically with the state change.
+pub fn emit_receipt_outbox(
+    conn: &Connection,
+    event_type: &str,
+    actor_id: Option<&str>,
+    correlation_id: Option<&str>,
+    details: &str,
+) -> Result<(), String> {
+    emit_receipt_on(
+        conn,
+        event_type,
+        AuditSeverity::Info,
+        actor_id,
+        correlation_id,
+        details,
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+fn emit_receipt_on(
+    conn: &Connection,
+    event_type: &str,
+    severity: AuditSeverity,
+    actor_id: Option<&str>,
+    correlation_id: Option<&str>,
+    details: &str,
+) -> Result<AuditEvent, AppError> {
+    audit_logger::ensure_table(conn)?;
+
+    // Same sequence/prev-hash derivation as the standalone logger, but on the
+    // caller's transaction so the write lock is held until commit.
+    let (chain_index, prev_hash): (i64, String) = conn.query_row(
+        "SELECT COALESCE(MAX(chain_index), 0) + 1,
+                COALESCE((SELECT integrity_hash FROM audit_events ORDER BY id DESC LIMIT 1), ?1)
+         FROM audit_events",
+        [audit_logger::GENESIS_HASH],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+
+    let mut event = AuditEvent {
+        id: 0,
+        event_type: event_type.to_string(),
+        severity,
+        user_id: actor_id.map(String::from),
+        session_id: None,
+        conversation_id: None,
+        details: details.to_string(),
+        ip_address: None,
+        timestamp: chrono::Utc::now().to_rfc3339(),
+        integrity_hash: None,
+        prev_hash: Some(prev_hash),
+        receipt_sig: None,
+        chain_index: Some(chain_index),
+        correlation_id: correlation_id.map(String::from),
+        actor_id: actor_id.map(String::from),
+        tool_name: None,
+        decision: None,
+    };
+    event.integrity_hash = Some(event.compute_integrity_hash());
+    let key = audit_logger::load_or_create_signing_key()?;
+    event.receipt_sig = Some(audit_logger::sign_hash(
+        &key,
+        event.integrity_hash.as_ref().unwrap(),
+    )?);
+
+    conn.execute(
+        "INSERT INTO audit_events
+         (event_type, severity, user_id, session_id, conversation_id, details, ip_address, timestamp,
+          integrity_hash, prev_hash, receipt_sig, chain_index, correlation_id, actor_id, tool_name, decision)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+        rusqlite::params![
+            event.event_type,
+            event.severity.to_string(),
+            event.user_id,
+            event.session_id,
+            event.conversation_id,
+            event.details,
+            event.ip_address,
+            event.timestamp,
+            event.integrity_hash,
+            event.prev_hash,
+            event.receipt_sig,
+            event.chain_index,
+            event.correlation_id,
+            event.actor_id,
+            event.tool_name,
+            event.decision,
+        ],
+    )?;
+    event.id = conn.last_insert_rowid();
+    Ok(event)
+}
+
+// ── Additional Tauri commands ──────────────────────────────────────────────
+
+/// Generate a real SBOM from the embedded Cargo.lock, write `sbom.json`
+/// alongside the evidence, and return its hash and document.
+#[tauri::command(rename_all = "snake_case")]
+pub fn generate_sbom(db_path: tauri::State<'_, PathBuf>) -> Result<SbomResult, String> {
+    require_evidence_permission(db_path.as_path(), crate::team_host::rbac::Permission::ComplianceExport)?;
+    generate_sbom_for_db(db_path.as_path()).map_err(|e| e.to_string())
+}
+
+/// Generate a printable PDF passport at `out_path` and return the written path.
+#[tauri::command(rename_all = "snake_case")]
+pub fn generate_compliance_passport_pdf(
+    db_path: tauri::State<'_, PathBuf>,
+    out_path: String,
+) -> Result<String, String> {
+    require_evidence_permission(db_path.as_path(), crate::team_host::rbac::Permission::ComplianceExport)?;
+    let json = build_compliance_passport(db_path.as_path()).map_err(|e| e.to_string())?;
+    let value: Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+    let lines = passport_pdf_lines(&value);
+    let path = PathBuf::from(&out_path);
+    write_passport_pdf(&path, &lines).map_err(|e| e.to_string())?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+/// Build the TRACE/RATS/EAT bundle with the real signed ledger.
+pub fn build_trace_bundle(db_path: &Path) -> Result<String, AppError> {
+    let conn = Connection::open(db_path)?;
+    audit_logger::ensure_table(&conn)?;
+    let chain = audit_logger::verify_chain(&conn)?;
+    let mapping = trace_evidence_mapping(&chain);
+    let signed_ledger = audit_logger::export_chain(&conn, AuditExportFormat::Json)?;
+    let ledger: Value =
+        serde_json::from_str(&signed_ledger).unwrap_or_else(|_| json!({ "raw": signed_ledger }));
+    let bundle = json!({
+        "exported_at": chrono::Utc::now().to_rfc3339(),
+        "mapping": mapping,
+        "signed_receipts": ledger,
+        "disclaimer": DISCLAIMER,
+    });
+    Ok(serde_json::to_string_pretty(&bundle)?)
+}
+
+/// Export the TRACE/RATS/EAT mapping together with the real signed ledger so
+/// every attestation claim is backed by a device-signed receipt.
+#[tauri::command(rename_all = "snake_case")]
+pub fn export_trace_evidence(db_path: tauri::State<'_, PathBuf>) -> Result<String, String> {
+    require_evidence_permission(db_path.as_path(), crate::team_host::rbac::Permission::ComplianceExport)?;
+    build_trace_bundle(db_path.as_path()).map_err(|e| e.to_string())
+}
+
+/// Render the passport to PDF bytes for the frontend download wrapper.
+pub fn passport_pdf_bytes(db_path: &Path) -> Result<Vec<u8>, AppError> {
+    let json = build_compliance_passport(db_path)?;
+    let value: Value = serde_json::from_str(&json)?;
+    let path = std::env::temp_dir().join(format!("openllm-passport-{}.pdf", uuid::Uuid::new_v4()));
+    write_passport_pdf(&path, &passport_pdf_lines(&value))?;
+    let bytes = std::fs::read(&path)?;
+    let _ = std::fs::remove_file(&path);
+    Ok(bytes)
+}
+
+// ── Frontend-compatible aliases (enterpriseIpc command names) ─────────────
+
+/// Alias used by the Compliance Passport panel: SBOM as a JSON string.
+#[tauri::command(rename_all = "snake_case")]
+pub fn export_sbom(db_path: tauri::State<'_, PathBuf>) -> Result<String, String> {
+    require_evidence_permission(db_path.as_path(), crate::team_host::rbac::Permission::ComplianceExport)?;
+    Ok(generate_sbom_for_db(db_path.as_path())
+        .map_err(|e| e.to_string())?
+        .bom_json)
+}
+
+/// Alias used by the panel: passport PDF as raw bytes (number[] on the wire).
+#[tauri::command(rename_all = "snake_case")]
+pub fn export_passport_pdf(db_path: tauri::State<'_, PathBuf>) -> Result<Vec<u8>, String> {
+    require_evidence_permission(db_path.as_path(), crate::team_host::rbac::Permission::ComplianceExport)?;
+    passport_pdf_bytes(db_path.as_path()).map_err(|e| e.to_string())
+}
+
+/// Alias used by the panel: TRACE bundle as a JSON string.
+#[tauri::command(rename_all = "snake_case")]
+pub fn export_trace(db_path: tauri::State<'_, PathBuf>) -> Result<String, String> {
+    require_evidence_permission(db_path.as_path(), crate::team_host::rbac::Permission::ComplianceExport)?;
+    build_trace_bundle(db_path.as_path()).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -687,30 +1248,148 @@ mod tests {
     }
 
     #[test]
-    fn passport_flags_placeholder_sbom_and_verifier_surfaces_the_reason() {
+    fn passport_carries_a_real_reproducible_sbom() {
         let db = seeded();
         let json = build_compliance_passport(db.path()).unwrap();
         let value: Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(value["sbom_status"], "placeholder");
-        assert_eq!(value["sbom_generated"], false);
+        assert_eq!(value["sbom_status"], "generated");
+        assert_eq!(value["sbom_generated"], true);
+
+        // The hash is the SHA-256 of the exact sbom.json bytes written beside
+        // the evidence, and is reproducible across independent generations.
+        let sbom1 = generate_sbom_for_db(db.path()).unwrap();
+        let sbom2 = generate_sbom_for_db(db.path()).unwrap();
+        assert_eq!(sbom1.sha256, sbom2.sha256);
+        assert_eq!(sbom1.sha256, value["sbom_hash"].as_str().unwrap());
+        assert_eq!(sbom1.component_count, sbom2.component_count);
+        assert!(sbom1.component_count > 10);
+        assert!(sbom1.bom_json.contains("CycloneDX"));
+        assert!(Path::new(&sbom1.path).exists());
         assert_eq!(
-            value["sbom_hash"],
-            sha256_hex(SBOM_PLACEHOLDER_MARKER)
+            sha256_hex(sbom1.bom_json.as_bytes()),
+            sbom1.sha256
         );
+        // A placeholder is never silently used on the production path.
+        assert_ne!(value["sbom_hash"], sha256_hex(SBOM_PLACEHOLDER_MARKER));
 
         let verification = verify_passport(&json).unwrap();
-        assert_eq!(verification.sbom_generated, false);
+        assert_eq!(verification.sbom_generated, true);
         assert!(
-            verification
-                .reasons
-                .iter()
-                .any(|reason| reason == SBOM_PLACEHOLDER_REASON),
+            !verification.reasons.iter().any(|r| r == SBOM_PLACEHOLDER_REASON),
             "{:?}",
             verification.reasons
         );
-        // A correctly signed passport still verifies cryptographically; the
-        // SBOM caveat is reported separately rather than faking a failure.
         assert!(verification.valid, "{:?}", verification.reasons);
+    }
+
+    #[test]
+    fn verifier_surfaces_a_placeholder_when_one_is_supplied() {
+        let db = seeded();
+        let json = build_compliance_passport(db.path()).unwrap();
+        let mut value: Value = serde_json::from_str(&json).unwrap();
+        // Simulate a legacy passport that still carries the old placeholder.
+        value["sbom_generated"] = json!(false);
+        value["sbom_status"] = json!("placeholder");
+        value["sbom_hash"] = json!(sha256_hex(SBOM_PLACEHOLDER_MARKER));
+        // Re-sign so the only failing signal is the SBOM status. The verifier
+        // excludes `signature` from the digest, so do the same here.
+        value["signature"] = Value::Null;
+        let digest = sha256_hex(canonical_json(&value).as_bytes());
+        let key = audit_logger::load_or_create_signing_key().unwrap();
+        value["signature"] = json!(audit_logger::sign_hash(&key, &digest).unwrap());
+        let verification = verify_passport(&serde_json::to_string(&value).unwrap()).unwrap();
+        assert_eq!(verification.sbom_generated, false);
+        assert!(
+            verification.reasons.iter().any(|r| r == SBOM_PLACEHOLDER_REASON),
+            "{:?}",
+            verification.reasons
+        );
+    }
+
+    #[test]
+    fn passport_carries_trace_evidence_mapping() {
+        let db = seeded();
+        let json = build_compliance_passport(db.path()).unwrap();
+        let value: Value = serde_json::from_str(&json).unwrap();
+        let mapping = &value["trace_evidence_mapping"];
+        assert!(mapping["receipt_field_mapping"]["integrity_hash"]["eat"]
+            .as_str()
+            .unwrap()
+            .contains("measurement"));
+        assert!(mapping["appraisal"]["rats"]
+            .as_str()
+            .unwrap()
+            .contains("Verifier"));
+        assert_eq!(mapping["appraisal"]["checked_receipts"], 1);
+    }
+
+    #[test]
+    fn written_pdf_is_valid_and_contains_passport_fields() {
+        let db = seeded();
+        let json = build_compliance_passport(db.path()).unwrap();
+        let value: Value = serde_json::from_str(&json).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("passport.pdf");
+        write_passport_pdf(&path, &passport_pdf_lines(&value)).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(bytes.starts_with(b"%PDF-1.4"));
+        assert!(bytes.windows(5).any(|w| w == b"%%EOF"));
+        // lopdf is already a dependency; parsing proves structural validity.
+        let doc = lopdf::Document::load(&path).expect("lopdf parses our PDF");
+        assert_eq!(doc.get_pages().len(), 1);
+    }
+
+    #[test]
+    fn outbox_receipt_commits_in_tx_and_rolls_back_with_state() {
+        let db = seeded();
+        let mut conn = Connection::open(db.path()).unwrap();
+        audit_logger::ensure_table(&conn).unwrap();
+        let before = audit_logger::verify_chain(&conn).unwrap().checked;
+
+        // Commit path: receipt and state change land together.
+        {
+            let tx = conn.transaction().unwrap();
+            tx.execute("INSERT INTO conversations (id) VALUES ('receipt-tx')", [])
+                .unwrap();
+            emit_receipt_in_tx(
+                &tx,
+                "fleet.completed",
+                AuditSeverity::Info,
+                Some("alice"),
+                Some("corr-1"),
+                "atomic receipt",
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+        let after = audit_logger::verify_chain(&conn).unwrap().checked;
+        assert_eq!(after, before + 1);
+
+        // Rollback path: dropping the tx removes both the state and the receipt.
+        {
+            let tx = conn.transaction().unwrap();
+            tx.execute("INSERT INTO conversations (id) VALUES ('rolled-back')", [])
+                .unwrap();
+            emit_receipt_in_tx(
+                &tx,
+                "fleet.failed",
+                AuditSeverity::Warning,
+                Some("bob"),
+                None,
+                "rolled back",
+            )
+            .unwrap();
+            // No commit -> transaction rolls back on drop.
+        }
+        assert_eq!(audit_logger::verify_chain(&conn).unwrap().checked, after);
+        let rolled: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM conversations WHERE id = 'rolled-back'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rolled, 0);
     }
 
     #[test]

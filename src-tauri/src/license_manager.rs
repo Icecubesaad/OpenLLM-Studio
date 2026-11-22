@@ -405,13 +405,13 @@ impl LicenseManager {
         Some(info)
     }
 
-    /// Whether subscription gating is enforced. The app ships fully free
-    /// (see SUBSCRIPTION_GATING.md), so enforcement is off by default and the
-    /// product team flips it on with `OPENLLM_ENFORCE_GATING=1` (or the
-    /// `gating_enabled` enterprise_config key). When OFF, every gate is a
-    /// pass-through and no usage is counted — zero behavior change for the
-    /// free product. When ON, the same call sites enforce in Rust and a
-    /// DevTools user cannot bypass them.
+    /// Whether the optional *usage-quota* counter is active and whether the UI
+    /// shows the "upgrade" banner. This is NOT a bypass for tier checks:
+    /// [`Self::require_feature`] always enforces the signed tier. It exists so
+    /// operators can optionally cap Free-tier monthly sessions (and so the
+    /// frontend can render upgrade prompts) without changing which features a
+    /// tier grants. Fresh installs resolve to the Free tier, whose local-first
+    /// features (agent sessions, MCP servers) remain available to everyone.
     pub fn gating_enabled(&self) -> bool {
         if let Ok(v) = std::env::var("OPENLLM_ENFORCE_GATING") {
             let v = v.to_lowercase();
@@ -442,11 +442,14 @@ impl LicenseManager {
 
     /// Check if the given feature is available at the current tier.
     /// This is the primary gating function — commands call this early.
-    /// Pass-through (no error) while `gating_enabled()` is false.
+    ///
+    /// Tier checks are ALWAYS enforced: a Free/Pro/Team/Enterprise licence
+    /// grants exactly the features in [`LicenseTier::features`], regardless of
+    /// `gating_enabled()`. That flag only controls the optional usage counter
+    /// and the UI upgrade banner; it must never let a DevTools user unlock a
+    /// paid tier. A missing/invalid licence resolves to Free, so every local-
+    /// first feature (agent sessions, MCP servers) stays free on fresh installs.
     pub fn require_feature(&self, feature: Feature) -> Result<(), String> {
-        if !self.gating_enabled() {
-            return Ok(());
-        }
         let tier = self.current_tier();
         let features = tier.features();
         if features.contains(&feature) {
@@ -468,7 +471,10 @@ impl LicenseManager {
 
     /// For free tier: check and increment usage counter for a feature.
     /// Returns error if the monthly quota is exceeded.
-    /// No-op (no counting, no cap) while `gating_enabled()` is false.
+    ///
+    /// Quota *counting* is opt-in via `gating_enabled()` (it changes metered
+    /// behaviour, not which features a tier grants). Feature availability is
+    /// enforced unconditionally by [`Self::require_feature`].
     pub fn check_usage(&self, feature: Feature) -> Result<(), String> {
         if !self.gating_enabled() {
             return Ok(());

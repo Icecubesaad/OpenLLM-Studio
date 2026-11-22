@@ -431,7 +431,13 @@ export function ConnectPanel() {
         {probeResult && (
           <div className="mt-4 space-y-2" role="status" aria-label="Probe result">
             <p className="text-[12.5px] text-[#a09d96]">
-              Classification: <StatusPill tone={probeResult.sensitivity === 'confidential' ? 'warn' : 'neutral'} dot={false}>{probeResult.sensitivity}</StatusPill>
+              Classification:{' '}
+              <StatusPill
+                tone={probeResult.sensitivity === 'confidential' ? 'warn' : 'neutral'}
+                dot={false}
+              >
+                <span data-testid="probe-result-sensitivity">{probeResult.sensitivity}</span>
+              </StatusPill>
             </p>
             <p className="text-[12.5px] text-[#e8e4dc]">{probeResult.route}</p>
             <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-[rgba(14,14,13,0.6)] p-3 font-mono text-[12px] text-[#a09d96]">

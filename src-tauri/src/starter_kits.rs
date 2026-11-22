@@ -9,6 +9,10 @@
 //!
 //! The module is self-contained (no `crate::` paths) so it can be unit tested
 //! in place and `#[path]`-included by standalone tests.
+//!
+//! Model ids are curated local-GGUF filenames; MCP server ids are real ids
+//! from `src/data/mcpMarketplace.json` (asserted by the unit tests), so every
+//! kit is directly actionable rather than an empty manifest.
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -78,8 +82,8 @@ pub fn list_kits() -> Vec<StarterKit> {
                 "Qwen2.5-7B-Instruct-Q4_K_M.gguf".to_string(),
             ],
             mcp_servers: vec![
-                "filesystem-readonly".to_string(),
-                "local-transcription".to_string(),
+                "filesystem".to_string(),
+                "sqlite".to_string(),
             ],
             policy: json_object(&[
                 ("data_classification", serde_json::Value::String("phi".to_string())),
@@ -110,8 +114,8 @@ pub fn list_kits() -> Vec<StarterKit> {
                 "Mistral-Nemo-12B-Instruct-Q4_K_M.gguf".to_string(),
             ],
             mcp_servers: vec![
-                "filesystem-readonly".to_string(),
-                "local-document-parser".to_string(),
+                "filesystem".to_string(),
+                "memory".to_string(),
             ],
             policy: json_object(&[
                 ("data_classification", serde_json::Value::String("privileged".to_string())),
@@ -142,8 +146,8 @@ pub fn list_kits() -> Vec<StarterKit> {
                 "Llama-3.1-8B-Instruct-Q4_K_M.gguf".to_string(),
             ],
             mcp_servers: vec![
-                "filesystem-readonly".to_string(),
-                "local-document-parser".to_string(),
+                "filesystem".to_string(),
+                "memory".to_string(),
             ],
             policy: json_object(&[
                 ("data_classification", serde_json::Value::String("confidential".to_string())),
@@ -174,7 +178,7 @@ pub fn list_kits() -> Vec<StarterKit> {
                 "Phi-3-mini-4k-instruct-Q4_K_M.gguf".to_string(),
             ],
             mcp_servers: vec![
-                "filesystem-readonly".to_string(),
+                "filesystem".to_string(),
             ],
             policy: json_object(&[
                 ("data_classification", serde_json::Value::String("cui".to_string())),
@@ -333,6 +337,46 @@ pub fn starter_kit_apply(
     )
 }
 
+/// Full reviewable details for a shipped kit (README, manifest, file list).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct StarterKitDetailsView {
+    pub kit_id: String,
+    pub readme: String,
+    pub manifest: String,
+    pub files: Vec<String>,
+}
+
+pub fn starter_kit_details_impl(kit_id: &str) -> Result<StarterKitDetailsView, String> {
+    let kit = find_kit(kit_id).ok_or_else(|| format!("Unknown starter kit: {kit_id}"))?;
+    let readme = format!(
+        "# {}\n\n{}\n\nVertical: {}\n\nCurated models: {}\nMCP servers: {}\n\nCompliance controls to evidence:\n{}\n",
+        kit.name,
+        kit.description,
+        kit.vertical,
+        kit.models.join(", "),
+        kit.mcp_servers.join(", "),
+        kit.compliance_controls
+            .iter()
+            .map(|c| format!("- {c}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    let manifest = serde_json::to_string_pretty(&kit)
+        .map_err(|e| format!("Failed to encode starter kit manifest: {e}"))?;
+    let files = vec![".openllm/starter-kit.json".to_string()];
+    Ok(StarterKitDetailsView {
+        kit_id: kit.id,
+        readme,
+        manifest,
+        files,
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn starter_kit_details(kit_id: String) -> Result<StarterKitDetailsView, String> {
+    starter_kit_details_impl(&kit_id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,6 +404,51 @@ mod tests {
             assert!(kit.policy.get("force_local_only").is_some());
             assert!(!setup_checklist(kit).is_empty());
         }
+    }
+
+    #[test]
+    fn kits_use_real_marketplace_mcp_ids_and_curated_content() {
+        // Mirror the frontend marketplace so a kit can never point at a server
+        // the product does not actually ship.
+        let marketplace: serde_json::Value =
+            serde_json::from_str(include_str!("../../src/data/mcpMarketplace.json")).unwrap();
+        let real_ids: Vec<&str> = marketplace
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|entry| entry["id"].as_str())
+            .collect();
+
+        for kit in list_kits() {
+            assert!(!kit.models.is_empty(), "{} has no models", kit.id);
+            assert!(!kit.mcp_servers.is_empty(), "{} has no MCP servers", kit.id);
+            assert!(!kit.compliance_controls.is_empty(), "{} has no controls", kit.id);
+            assert!(kit.policy.is_object(), "{} has no policy fragment", kit.id);
+            for model in &kit.models {
+                assert!(model.ends_with(".gguf") && !model.is_empty());
+            }
+            for server in &kit.mcp_servers {
+                assert!(
+                    real_ids.contains(&server.as_str()),
+                    "{} references unknown MCP server '{}'",
+                    kit.id,
+                    server
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn details_are_populated_for_every_kit() {
+        for kit in list_kits() {
+            let details = starter_kit_details_impl(&kit.id).unwrap();
+            assert_eq!(details.kit_id, kit.id);
+            assert!(details.readme.contains(&kit.name));
+            assert!(details.readme.contains("Compliance controls"));
+            assert!(details.manifest.contains("\"models\""));
+            assert_eq!(details.files, vec![".openllm/starter-kit.json"]);
+        }
+        assert!(starter_kit_details_impl("unknown").is_err());
     }
 
     #[test]

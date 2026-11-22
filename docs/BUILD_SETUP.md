@@ -44,7 +44,7 @@ GitHub Actions handles the rest. Go to **Actions → Release** to watch the buil
 ### Windows
 
 ```powershell
-npm install
+npm ci
 npm run build:tauri
 # Output: src-tauri/target/release/bundle/msi/*.msi
 ```
@@ -52,7 +52,7 @@ npm run build:tauri
 ### macOS (Universal — Intel + Apple Silicon)
 
 ```bash
-npm install
+npm ci
 # Build for current architecture:
 npm run build:tauri
 # Or specify target:
@@ -66,7 +66,7 @@ npm run tauri -- build --target x86_64-apple-darwin
 sudo apt-get update
 sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev rpm
 
-npm install
+npm ci
 npm run build:tauri
 # Output: src-tauri/target/release/bundle/appimage/*.AppImage
 #         src-tauri/target/release/bundle/deb/*.deb

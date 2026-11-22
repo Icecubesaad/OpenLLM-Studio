@@ -195,14 +195,15 @@ pub fn verify_against_trust(signature: &str, payload: &[u8]) -> bool {
     }
 }
 
+/// Env mutations are process-global; serialize every test that reads or writes
+/// the trust-anchor environment across the whole crate.
+#[cfg(test)]
+pub(crate) static TRUST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
-    use std::sync::Mutex;
-
-    /// Env mutations are process-global; serialize tests that touch the anchor.
-    static TRUST_ENV_LOCK: Mutex<()> = Mutex::new(());
 
     fn fixed_key(byte: u8) -> SigningKey {
         SigningKey::from_bytes(&[byte; 32])

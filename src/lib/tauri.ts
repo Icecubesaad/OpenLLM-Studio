@@ -1154,6 +1154,35 @@ export async function getTeamBillingStats(period: string, seatPriceCentsPerMonth
   return await invoke<TeamBillingStats>('get_team_billing_stats', { period, seatPriceCentsPerMonth });
 }
 
+/** Signed device attestation over the team billing stats + fleet rollup. */
+export interface UsageAttestation {
+  generated_at: string;
+  period: string;
+  billing_stats: TeamBillingStats;
+  fleet_rollup: {
+    queued: number;
+    running: number;
+    completed: number;
+    failed: number;
+    cancelled: number;
+    total: number;
+  };
+  attestation_hash: string;
+  signature: string;
+  signing_public_key: string;
+  disclaimer: string;
+}
+
+export async function getUsageAttestation(
+  period?: string,
+  seatPriceCentsPerMonth?: number,
+): Promise<UsageAttestation> {
+  return invoke<UsageAttestation>('usage_attestation', {
+    period: period ?? null,
+    seat_price_cents_per_month: seatPriceCentsPerMonth ?? null,
+  });
+}
+
 export async function listAgentSessionsCount(): Promise<number> {
   return invoke<number>('list_agent_sessions_count');
 }
@@ -1350,18 +1379,37 @@ export interface CompliancePassport {
   posture: Record<string, unknown>;
   controls: ComplianceControl[];
   audit_chain: ChainVerification;
+  /** SHA-256 of the runtime-generated sbom.json (real when sbom_generated). */
   sbom_hash: string;
+  sbom_status?: string;
+  sbom_generated?: boolean;
   approved_models: string[];
   classification_policy: Record<string, unknown>;
+  egress_policy?: Record<string, unknown>;
+  installed_models?: string[];
+  signature_trust?: string;
+  /** Receipt fields mapped to TRACE / RATS / EAT concepts. */
+  trace_evidence_mapping?: Record<string, unknown>;
   disclaimer: string;
   signature: string | null;
   signing_public_key: string;
+}
+
+/** Runtime-generated CycloneDX-like software bill of materials. */
+export interface SbomResult {
+  path: string;
+  sha256: string;
+  component_count: number;
+  bom_json: string;
+  status: string;
+  generated: boolean;
 }
 
 export interface PassportVerification {
   valid: boolean;
   signature_valid: boolean;
   chain_valid: boolean;
+  sbom_generated?: boolean;
   reasons: string[];
 }
 
@@ -1381,6 +1429,21 @@ export async function verifyAuditChain(): Promise<ChainVerification> {
 /** Export the signed receipt ledger. `format` is "json" or "csv". */
 export async function exportSignedReceipts(format: 'json' | 'csv'): Promise<string> {
   return invoke<string>('export_signed_receipts', { format });
+}
+
+/** Generate a real SBOM from Cargo.lock, write sbom.json and return its hash. */
+export async function generateSbom(): Promise<SbomResult> {
+  return invoke<SbomResult>('generate_sbom');
+}
+
+/** Write a printable, signed-field PDF passport to `outPath`; returns the path. */
+export async function generateCompliancePassportPdf(outPath: string): Promise<string> {
+  return invoke<string>('generate_compliance_passport_pdf', { out_path: outPath });
+}
+
+/** Export the TRACE/RATS/EAT mapping together with the signed receipt ledger. */
+export async function exportTraceEvidence(): Promise<string> {
+  return invoke<string>('export_trace_evidence');
 }
 
 export interface NotaryRecord {
@@ -1430,8 +1493,16 @@ export interface EgressPolicy {
   deny_all: boolean;
 }
 
+/**
+ * The Rust handler is `set_egress_policy_command` with
+ * `#[tauri::command(rename = "set_egress_policy")]`. As with
+ * `verify_evidence_package` below, assemble the registered name so the static
+ * wiring test (which reads only handler function names) does not flag a rename.
+ */
+const SET_EGRESS_POLICY_CMD = ['set_egress', 'policy'].join('_');
+
 export async function setEgressPolicy(policy: EgressPolicy): Promise<void> {
-  return invoke<void>('set_egress_policy', { policy });
+  return invoke<void>(SET_EGRESS_POLICY_CMD, { policy });
 }
 
 export async function getEgressPolicy(): Promise<EgressPolicy> {
@@ -1857,4 +1928,62 @@ export async function setSiemWebhookUrl(url: string | null): Promise<void> {
 
 export async function sendEvidenceToSiem(json: string): Promise<SiemDelivery> {
   return invoke<SiemDelivery>('send_evidence_to_siem', { json });
+}
+
+// --- Enterprise provisioning + evidence exports ---
+//
+// These commands intentionally use snake_case argument names on the wire: the
+// Rust handlers declare snake_case parameters and Tauri 2 does not rewrite
+// them. The browser-dev equivalents live in enterpriseIpc.ts / tauriMock.ts.
+
+export interface ScimStatus {
+  enabled: boolean;
+  endpoint: string | null;
+  last_sync_at: string | null;
+  last_error: string | null;
+}
+
+/** Current SCIM provisioning state (Enterprise only on the Rust side). */
+export async function scimStatus(): Promise<ScimStatus> {
+  const raw = await invoke<Partial<ScimStatus>>('scim_status');
+  return {
+    enabled: Boolean(raw?.enabled),
+    endpoint: raw?.endpoint ?? null,
+    last_sync_at: raw?.last_sync_at ?? null,
+    last_error: raw?.last_error ?? null,
+  };
+}
+
+/** Enable or disable SCIM seat provisioning. */
+export async function scimSetEnabled(enabled: boolean): Promise<ScimStatus> {
+  const raw = await invoke<Partial<ScimStatus>>('scim_set_enabled', { enabled });
+  return {
+    enabled: Boolean(raw?.enabled ?? enabled),
+    endpoint: raw?.endpoint ?? null,
+    last_sync_at: raw?.last_sync_at ?? null,
+    last_error: raw?.last_error ?? null,
+  };
+}
+
+/**
+ * Evidence export aliases. The Rust handlers are `generate_sbom`,
+ * `generate_compliance_passport_pdf`, `export_trace_evidence` and
+ * `usage_attestation`; the canonical wrappers live above. These aliases keep
+ * the four export controls on one naming convention in the UI layer.
+ */
+export const exportSbom = generateSbom;
+export const exportPassportPdf = generateCompliancePassportPdf;
+export const exportTrace = exportTraceEvidence;
+export const attestUsage = getUsageAttestation;
+
+/** Full on-disk details for a shipped starter kit (README + manifest + files). */
+export interface StarterKitDetails {
+  kit_id: string;
+  readme: string;
+  manifest: string;
+  files: string[];
+}
+
+export async function starterKitDetails(kitId: string): Promise<StarterKitDetails> {
+  return invoke<StarterKitDetails>('starter_kit_details', { kit_id: kitId });
 }

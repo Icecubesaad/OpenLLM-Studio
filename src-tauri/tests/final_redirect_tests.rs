@@ -56,16 +56,12 @@ async fn owned_web_fetch_client_blocks_redirect_to_denied_host() {
     let _ = stub.join();
 
     let error = result.expect_err("a 302 to a denied host must not be followed");
-    let mut chain = String::new();
-    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(&error);
-    while let Some(cause) = current {
-        chain.push_str(&cause.to_string());
-        chain.push('\n');
-        current = cause.source();
-    }
+    // `web_fetch` returns `Result<_, String>` to the IPC boundary, so there is
+    // no `Error::source()` chain to walk — the redirect-gate message is the
+    // error string itself.
     assert!(
-        chain.contains("Egress policy blocked redirect"),
-        "redirect was not re-gated: {chain}"
+        error.contains("Egress policy blocked redirect"),
+        "redirect was not re-gated: {error}"
     );
 }
 

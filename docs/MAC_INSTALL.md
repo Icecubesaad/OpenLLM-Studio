@@ -31,7 +31,7 @@ If you have Xcode and Rust installed:
 ```bash
 git clone https://github.com/Icecubesaad/OpenLLM-Studio
 cd OpenLLM-Studio
-npm install
+npm ci
 npm run tauri build
 ```
 

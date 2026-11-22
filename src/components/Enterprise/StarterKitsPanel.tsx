@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   starterKitApply,
+  starterKitDetails,
   starterKitList,
   userProfile,
   type StarterKitApplyView,
+  type StarterKitDetailsView,
   type StarterKitView,
 } from '../../lib/enterpriseIpc';
 import {
@@ -34,6 +36,9 @@ export function StarterKitsPanel() {
   const [applying, setApplying] = useState(false);
   const [result, setResult] = useState<StarterKitApplyView | null>(null);
   const [notice, setNotice] = useState<{ tone: 'ok' | 'danger'; text: string; raw?: string | null } | null>(null);
+  const [details, setDetails] = useState<StarterKitDetailsView | null>(null);
+  const [detailsLoading, setDetailsLoading] = useState(false);
+  const [detailsError, setDetailsError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -84,6 +89,21 @@ export function StarterKitsPanel() {
     }
   }, [selected, workspace, actor, force]);
 
+  /** Fetch the kit's real on-disk README / manifest / file list from Rust. */
+  const loadDetails = useCallback(async () => {
+    if (!selected) return;
+    setDetailsLoading(true);
+    setDetailsError(null);
+    setDetails(null);
+    try {
+      setDetails(await starterKitDetails(selected.id));
+    } catch (e) {
+      setDetailsError(errorMessage(e));
+    } finally {
+      setDetailsLoading(false);
+    }
+  }, [selected]);
+
   const errorView = loadError ? presentBackendError(loadError) : null;
 
   return (
@@ -123,7 +143,7 @@ export function StarterKitsPanel() {
                     type="button"
                     aria-pressed={active}
                     data-testid={`starter-kit-${kit.id}`}
-                    onClick={() => { setSelectedId(kit.id); setResult(null); }}
+                    onClick={() => { setSelectedId(kit.id); setResult(null); setDetails(null); setDetailsError(null); }}
                     className={`w-full rounded-xl border px-3.5 py-3 text-left transition-colors motion-reduce:transition-none ${
                       active
                         ? 'border-[rgba(193,95,60,0.55)] bg-[rgba(193,95,60,0.14)]'
@@ -184,6 +204,49 @@ export function StarterKitsPanel() {
                   </pre>
                 </details>
 
+                <div className="mt-4 rounded-xl border border-[rgba(250,249,245,0.08)] bg-[rgba(14,14,13,0.4)] p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="text-[13px] font-medium text-[#e8e4dc]">Kit files &amp; README</h4>
+                    <Button
+                      size="sm"
+                      data-testid="kit-load-details"
+                      onClick={() => void loadDetails()}
+                      loading={detailsLoading}
+                    >
+                      Load kit details
+                    </Button>
+                  </div>
+                  {detailsError && (
+                    <p className="mt-2 text-[12px] text-[#ec8a86]" role="alert">{detailsError}</p>
+                  )}
+                  {details && (
+                    <div className="mt-3 space-y-3" data-testid="kit-details">
+                      <div>
+                        <h5 className="mb-1 text-[11.5px] font-semibold uppercase tracking-wide text-[#8a877f]">Files</h5>
+                        <ul className="flex flex-wrap gap-1.5">
+                          {details.files.map((file) => (
+                            <li key={file} className="rounded-md bg-[rgba(250,249,245,0.06)] px-2 py-1 font-mono text-[11px] text-[#a09d96]">
+                              {file}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                      <div>
+                        <h5 className="mb-1 text-[11.5px] font-semibold uppercase tracking-wide text-[#8a877f]">README</h5>
+                        <pre className="max-h-44 overflow-auto whitespace-pre-wrap break-words text-[11.5px] leading-relaxed text-[#a09d96]" data-testid="kit-details-readme">
+                          {details.readme}
+                        </pre>
+                      </div>
+                      <details>
+                        <summary className="cursor-pointer text-[12px] text-[#a09d96]">manifest.json</summary>
+                        <pre className="mt-2 max-h-44 overflow-auto whitespace-pre-wrap break-words font-mono text-[11.5px] leading-relaxed text-[#a09d96]" data-testid="kit-details-manifest">
+                          {details.manifest}
+                        </pre>
+                      </details>
+                    </div>
+                  )}
+                </div>
+
                 <div className="mt-5 space-y-3 border-t border-[rgba(250,249,245,0.08)] pt-5">
                   <Field label="Workspace path" htmlFor="kit-workspace" hint="The kit is written to <workspace>/.openllm/starter-kit.json.">
                     <TextInput
@@ -238,6 +301,10 @@ export function StarterKitsPanel() {
             )}
           </div>
         </div>
+      ) : loadError ? (
+        // The load-error notice above already explains the failure; showing
+        // "No starter kits shipped" here would contradict it.
+        null
       ) : (
         <EmptyState title="No starter kits shipped" description="This build has no packaged vertical kits." compact />
       )}

@@ -1,6 +1,6 @@
 use axum::{
     body::Body,
-    extract::State,
+    extract::{Path as AxumPath, State},
     http::{
         header::{AUTHORIZATION, CONTENT_TYPE},
         HeaderValue, Method, StatusCode,
@@ -10,12 +10,12 @@ use axum::{
         sse::{Event, Sse},
         IntoResponse, Response,
     },
-    routing::{get, post},
+    routing::{delete, get, post},
     Extension, Json, Router,
 };
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::path::PathBuf;
@@ -278,7 +278,7 @@ fn build_cors_layer() -> CorsLayer {
         .collect::<Vec<_>>();
     CorsLayer::new()
         .allow_origin(AllowOrigin::list(allow))
-        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+        .allow_methods([Method::GET, Method::POST, Method::DELETE, Method::OPTIONS])
         .allow_headers([AUTHORIZATION, CONTENT_TYPE])
 }
 
@@ -295,6 +295,17 @@ pub fn create_router(state: AppState) -> Router {
         .route("/v1/config", get(get_team_config))
         .route("/v1/config/push", post(push_team_config))
         .route("/v1/usage", get(get_usage_report))
+        // SCIM 2.0 user provisioning. Bearer-gated by the shared middleware;
+        // every handler additionally checks the persisted `scim_enabled` flag
+        // and returns 404 when the integration is switched off.
+        .route(
+            "/scim/v2/Users",
+            get(scim_list_users).post(scim_create_user),
+        )
+        .route(
+            "/scim/v2/Users/:id",
+            get(scim_get_user).delete(scim_delete_user),
+        )
         .layer(build_cors_layer())
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -1409,6 +1420,238 @@ pub fn delete_shared_inference_endpoint(conn: &Connection, id: &str) -> Result<(
 }
 
 // ---------------------------------------------------------------------------
+// SCIM 2.0 — minimal /Users resource backed by team_members
+// ---------------------------------------------------------------------------
+
+const SCIM_ENABLED_KEY: &str = "scim_enabled";
+const SCIM_LIST_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:ListResponse";
+const SCIM_USER_SCHEMA: &str = "urn:ietf:params:scim:schemas:core:2.0:User";
+
+/// Persist the SCIM integration toggle in `enterprise_config`.
+pub fn set_scim_enabled(conn: &Connection, enabled: bool) -> Result<(), String> {
+    let now = chrono::Utc::now().timestamp_millis();
+    conn.execute(
+        "INSERT OR REPLACE INTO enterprise_config (key, value, applied_at) VALUES (?1, ?2, ?3)",
+        rusqlite::params![SCIM_ENABLED_KEY, if enabled { "1" } else { "0" }, now],
+    )
+    .map(|_| ())
+    .map_err(|e| format!("Insert error: {e}"))
+}
+
+fn scim_enabled(conn: &Connection) -> bool {
+    conn.query_row(
+        "SELECT value FROM enterprise_config WHERE key = ?1 ORDER BY applied_at DESC LIMIT 1",
+        [SCIM_ENABLED_KEY],
+        |row| row.get::<_, String>(0),
+    )
+    .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    .unwrap_or(false)
+}
+
+fn scim_user_json(id: &str, email: &str, name: &str, active: bool) -> Value {
+    json!({
+        "schemas": [SCIM_USER_SCHEMA],
+        "id": id,
+        "userName": email,
+        "displayName": name,
+        "emails": [{ "value": email, "primary": true }],
+        "active": active,
+    })
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ScimEmail {
+    value: String,
+    #[serde(default)]
+    primary: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ScimUserRequest {
+    #[serde(default)]
+    schemas: Vec<String>,
+    #[serde(default)]
+    user_name: Option<String>,
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    emails: Vec<ScimEmail>,
+    #[serde(default)]
+    active: Option<bool>,
+}
+
+/// Open the DB and reject the request with 404 unless SCIM is enabled.
+fn scim_guard(state: &AppState) -> Result<Connection, Response> {
+    let conn = open_team_database(&state.db_path)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
+    if !scim_enabled(&conn) {
+        return Err(StatusCode::NOT_FOUND.into_response());
+    }
+    Ok(conn)
+}
+
+async fn scim_list_users(State(state): State<AppState>) -> Response {
+    let conn = match scim_guard(&state) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let mut stmt = match conn.prepare("SELECT id, email, name, status FROM team_members ORDER BY email") {
+        Ok(s) => s,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let rows = match stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+        ))
+    }) {
+        Ok(r) => r,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let resources: Vec<Value> = rows
+        .flatten()
+        .map(|(id, email, name, status)| scim_user_json(&id, &email, &name, status == "active"))
+        .collect();
+    let total = resources.len();
+    Json(json!({
+        "schemas": [SCIM_LIST_SCHEMA],
+        "totalResults": total,
+        "startIndex": 1,
+        "itemsPerPage": total,
+        "Resources": resources,
+    }))
+    .into_response()
+}
+
+async fn scim_get_user(State(state): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
+    let conn = match scim_guard(&state) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    match conn.query_row(
+        "SELECT id, email, name, status FROM team_members WHERE id = ?1",
+        [&id],
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        },
+    ) {
+        Ok((id, email, name, status)) => {
+            Json(scim_user_json(&id, &email, &name, status == "active")).into_response()
+        }
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn scim_create_user(
+    State(state): State<AppState>,
+    Json(req): Json<ScimUserRequest>,
+) -> Response {
+    let conn = match scim_guard(&state) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let email = req
+        .user_name
+        .clone()
+        .or_else(|| {
+            req.emails
+                .iter()
+                .find(|e| e.primary.unwrap_or(false))
+                .map(|e| e.value.clone())
+        })
+        .or_else(|| req.emails.first().map(|e| e.value.clone()))
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if email.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "schemas": ["urn:ietf:params:scim:api:messages:2.0:Error"],
+                "detail": "userName or emails[].value is required",
+                "status": "400",
+            })),
+        )
+            .into_response();
+    }
+    let id = Uuid::new_v4().to_string();
+    let name = req.display_name.clone().unwrap_or_else(|| email.clone());
+    let status = if req.active.unwrap_or(true) {
+        "active"
+    } else {
+        "suspended"
+    };
+    let now = chrono::Utc::now().to_rfc3339();
+    if let Err(e) = conn.execute(
+        "INSERT INTO team_members (id, email, name, role, status, joined_at)
+         VALUES (?1, ?2, ?3, 'member', ?4, ?5)",
+        rusqlite::params![id, email, name, status, now],
+    ) {
+        let code = if e.to_string().to_lowercase().contains("unique") {
+            StatusCode::CONFLICT
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
+        };
+        return code.into_response();
+    }
+    (
+        StatusCode::CREATED,
+        Json(scim_user_json(&id, &email, &name, status == "active")),
+    )
+        .into_response()
+}
+
+async fn scim_delete_user(State(state): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
+    let conn = match scim_guard(&state) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    match conn.execute("DELETE FROM team_members WHERE id = ?1", [&id]) {
+        Ok(0) => StatusCode::NOT_FOUND.into_response(),
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+fn scim_status_value(db_path: &std::path::Path) -> Result<Value, String> {
+    let conn = open_native_connection(db_path).map_err(|e| format!("DB error: {e}"))?;
+    ensure_team_schema(&conn)?;
+    Ok(json!({
+        "enabled": scim_enabled(&conn),
+        "endpoint": "/scim/v2/Users",
+        "last_sync_at": Value::Null,
+        "last_error": Value::Null,
+    }))
+}
+
+/// Tauri command: current SCIM 2.0 provisioning state.
+#[tauri::command(rename_all = "snake_case")]
+pub fn scim_status(db_path: tauri::State<'_, PathBuf>) -> Result<Value, String> {
+    scim_status_value(db_path.as_path())
+}
+
+/// Tauri command: enable or disable the SCIM 2.0 endpoint at runtime.
+#[tauri::command(rename_all = "snake_case")]
+pub fn scim_set_enabled(
+    db_path: tauri::State<'_, PathBuf>,
+    enabled: bool,
+) -> Result<Value, String> {
+    let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    ensure_team_schema(&conn)?;
+    set_scim_enabled(&conn, enabled)?;
+    scim_status_value(db_path.as_path())
+}
+
+// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
@@ -1660,6 +1903,110 @@ mod tests {
     fn role_no_profile_defaults_to_not_admin() {
         let conn = Connection::open_in_memory().expect("in-memory db");
         assert!(!is_team_admin(&conn).expect("query should succeed"));
+    }
+
+    mod scim_tests {
+        use super::*;
+        use axum::body::to_bytes;
+        use axum::http::{header, Request};
+        use tower::ServiceExt;
+
+        fn scim_db() -> (tempfile::TempDir, PathBuf) {
+            let dir = tempfile::tempdir().unwrap();
+            let db = dir.path().join("team.db");
+            let conn = open_team_database(&db).unwrap();
+            set_scim_enabled(&conn, true).unwrap();
+            (dir, db)
+        }
+
+        async fn call(
+            router: Router,
+            method: &str,
+            uri: &str,
+            body: Option<&str>,
+            token: &str,
+        ) -> Response {
+            let builder = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(header::AUTHORIZATION, format!("Bearer {token}"));
+            let req = if let Some(b) = body {
+                builder
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(b.to_string()))
+                    .unwrap()
+            } else {
+                builder.body(Body::empty()).unwrap()
+            };
+            router.oneshot(req).await.unwrap()
+        }
+
+        #[tokio::test]
+        async fn scim_crud_users_is_bearer_gated() {
+            let (_dir, db) = scim_db();
+            let state = AppState::new(db, Arc::new("secret-token".to_string()));
+            let router = create_router(state);
+
+            // Missing bearer token is rejected before any handler runs.
+            let resp = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/scim/v2/Users")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+            let resp = call(router.clone(), "GET", "/scim/v2/Users", None, "secret-token").await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let v: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(v["totalResults"], 0);
+
+            let payload = r#"{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"userName":"scim@example.com","displayName":"SCIM User","active":true}"#;
+            let resp = call(
+                router.clone(),
+                "POST",
+                "/scim/v2/Users",
+                Some(payload),
+                "secret-token",
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::CREATED);
+            let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let v: Value = serde_json::from_slice(&body).unwrap();
+            let id = v["id"].as_str().unwrap().to_string();
+            assert_eq!(v["userName"], "scim@example.com");
+
+            let uri = format!("/scim/v2/Users/{id}");
+            let resp = call(router.clone(), "GET", &uri, None, "secret-token").await;
+            assert_eq!(resp.status(), StatusCode::OK);
+
+            let resp = call(router.clone(), "GET", "/scim/v2/Users", None, "secret-token").await;
+            let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let v: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(v["totalResults"], 1);
+
+            let resp = call(router.clone(), "DELETE", &uri, None, "secret-token").await;
+            assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+            let resp = call(router, "GET", &uri, None, "secret-token").await;
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        }
+
+        #[tokio::test]
+        async fn scim_returns_404_when_disabled() {
+            let dir = tempfile::tempdir().unwrap();
+            let db = dir.path().join("team.db");
+            let conn = open_team_database(&db).unwrap();
+            set_scim_enabled(&conn, false).unwrap();
+            let state = AppState::new(db, Arc::new("secret-token".to_string()));
+            let router = create_router(state);
+            let resp = call(router, "GET", "/scim/v2/Users", None, "secret-token").await;
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        }
     }
 }
 

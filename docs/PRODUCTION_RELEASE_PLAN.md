@@ -250,7 +250,7 @@ jobs:
           node-version: 20
 
       - name: Install frontend dependencies
-        run: npm install
+        run: npm ci
 
       - name: Build and release
         uses: tauri-apps/tauri-action@v0

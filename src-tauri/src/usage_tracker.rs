@@ -1,5 +1,6 @@
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
+use sha2::Digest;
 use std::path::Path;
 
 // ---------------------------------------------------------------------------
@@ -32,7 +33,7 @@ pub struct UsageStats {
     pub total_cost_cents: f64,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UsageByMember {
     pub user_id: String,
     pub completions: i64,
@@ -41,7 +42,7 @@ pub struct UsageByMember {
     pub last_active: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UsageByModel {
     pub model_name: String,
     pub completions: i64,
@@ -72,7 +73,7 @@ pub struct TeamUsageReport {
     pub total_cost_cents: f64,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TeamBillingStats {
     pub period: String,
     pub seats: i64,
@@ -84,6 +85,24 @@ pub struct TeamBillingStats {
     pub total_due_cents: f64,
     pub by_member: Vec<UsageByMember>,
     pub by_model: Vec<UsageByModel>,
+}
+
+/// Signed attestation over the current team billing stats plus the fleet task
+/// rollup. The device key signs a stable JSON claim so a meter reader can prove
+/// the figures came from this device and were not edited in the database.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UsageAttestation {
+    pub generated_at: String,
+    pub period: String,
+    pub billing_stats: TeamBillingStats,
+    /// Fleet task state rollup, included so metering covers distributed work.
+    pub fleet_rollup: crate::fleet_tasks::FleetTaskStats,
+    /// SHA-256 of the signed claim (all fields above except the signature).
+    pub attestation_hash: String,
+    /// Base64 Ed25519 signature over `attestation_hash`.
+    pub signature: String,
+    pub signing_public_key: String,
+    pub disclaimer: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -433,6 +452,98 @@ impl UsageTracker {
     }
 }
 
+/// Build a signed metering attestation for `period`. The claim bundles the
+/// team billing stats with the live fleet rollup and is signed with the same
+/// device Ed25519 key used for action receipts.
+pub fn build_usage_attestation(
+    db_path: &Path,
+    period: &str,
+    seat_price_cents_per_month: f64,
+) -> Result<UsageAttestation, String> {
+    let billing = UsageTracker::team_billing_stats(db_path, period, seat_price_cents_per_month)?;
+    let conn = Connection::open(db_path).map_err(|e| format!("DB error: {e}"))?;
+    let fleet = crate::fleet_tasks::task_stats(&conn)?;
+    let generated_at = chrono::Utc::now().to_rfc3339();
+    let signing_public_key = crate::audit_logger::receipt_public_key_hex()
+        .map_err(|e| e.to_string())?;
+
+    let claim = serde_json::json!({
+        "generated_at": generated_at,
+        "period": period,
+        "billing_stats": billing,
+        "fleet_rollup": fleet,
+    });
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(claim.to_string().as_bytes());
+    let digest = hex::encode(hasher.finalize());
+
+    let key = crate::audit_logger::load_or_create_signing_key().map_err(|e| e.to_string())?;
+    let signature = crate::audit_logger::sign_hash(&key, &digest).map_err(|e| e.to_string())?;
+
+    Ok(UsageAttestation {
+        generated_at,
+        period: period.to_string(),
+        billing_stats: billing,
+        fleet_rollup: fleet,
+        attestation_hash: digest,
+        signature,
+        signing_public_key,
+        disclaimer: "Device-generated metering evidence, signed by this device key. Not an invoice."
+            .to_string(),
+    })
+}
+
+/// Verify that an attestation's claim hash still matches its fields AND that
+/// the device signature is valid over that hash. Recomputing the claim digest
+/// catches edits to the billing/rollup figures, not just to the signature.
+pub fn verify_usage_attestation(att: &UsageAttestation) -> Result<bool, String> {
+    let claim = serde_json::json!({
+        "generated_at": att.generated_at,
+        "period": att.period,
+        "billing_stats": att.billing_stats,
+        "fleet_rollup": att.fleet_rollup,
+    });
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(claim.to_string().as_bytes());
+    if hex::encode(hasher.finalize()) != att.attestation_hash {
+        return Ok(false);
+    }
+    crate::audit_logger::verify_signature_with_public_key(
+        &att.signing_public_key,
+        &att.attestation_hash,
+        &att.signature,
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// Tauri command: signed metering attestation for a billing period.
+#[tauri::command(rename_all = "snake_case")]
+pub fn usage_attestation(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    period: Option<String>,
+    seat_price_cents_per_month: Option<f64>,
+) -> Result<UsageAttestation, String> {
+    let period = period
+        .filter(|p| !p.trim().is_empty())
+        .unwrap_or_else(|| chrono::Utc::now().format("%Y-%m").to_string());
+    build_usage_attestation(
+        db_path.as_path(),
+        &period,
+        seat_price_cents_per_month.unwrap_or(0.0),
+    )
+}
+
+/// Alias used by the panel: signed attestation as a JSON string.
+#[tauri::command(rename_all = "snake_case")]
+pub fn attest_usage(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    period: Option<String>,
+    seat_price_cents_per_month: Option<f64>,
+) -> Result<String, String> {
+    let att = usage_attestation(db_path, period, seat_price_cents_per_month)?;
+    serde_json::to_string(&att).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -580,5 +691,48 @@ mod tests {
             )
             .unwrap();
         assert_eq!(table_count, 1);
+    }
+
+    #[test]
+    fn usage_attestation_signs_billing_and_fleet_rollup() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("attest.db");
+        let conn = Connection::open(&db_path).unwrap();
+        seed_usage(&conn);
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS team_members (
+                 id TEXT PRIMARY KEY, email TEXT, name TEXT, role TEXT, status TEXT, joined_at TEXT
+             );
+             INSERT INTO team_members (id, email, name, role, status, joined_at)
+             VALUES ('m1', 'alice@example.com', 'Alice', 'admin', 'active', '2026-07-01T00:00:00Z');",
+        )
+        .unwrap();
+        drop(conn);
+        UsageTracker::rollup_period(&db_path, "2026-07").unwrap();
+
+        // Seed one fleet task so the rollup is non-trivial.
+        let conn = Connection::open(&db_path).unwrap();
+        crate::fleet_tasks::ensure_tables(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO fleet_tasks (id, title, prompt, status, created_by, created_at, updated_at)
+             VALUES ('t1', 'task', 'prompt', 'completed', 'alice', '2026-07-01T00:00:00Z', '2026-07-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let att = build_usage_attestation(&db_path, "2026-07", 3000.0).unwrap();
+        assert_eq!(att.period, "2026-07");
+        assert_eq!(att.billing_stats.total_tokens, 550);
+        assert_eq!(att.billing_stats.seats, 1);
+        assert_eq!(att.fleet_rollup.completed, 1);
+        assert_eq!(att.attestation_hash.len(), 64);
+        assert!(!att.signature.is_empty());
+        assert!(verify_usage_attestation(&att).unwrap());
+
+        // Tampering with the claim invalidates the signature.
+        let mut tampered = att.clone();
+        tampered.billing_stats.total_tokens += 1;
+        assert!(!verify_usage_attestation(&tampered).unwrap());
     }
 }

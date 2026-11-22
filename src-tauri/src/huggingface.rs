@@ -25,7 +25,12 @@ impl HfClient {
                 .timeout(Duration::from_secs(20))
                 .redirect(crate::egress::egress_checked_redirect_policy())
                 .build()
-                .unwrap_or_else(|_| reqwest::Client::new()),
+                .unwrap_or_else(|error| {
+                    // Never degrade to an ungated `Client::new()`: that would
+                    // leave redirects to denied hosts unchecked.
+                    tracing::warn!("[huggingface] timed client build failed ({error}); using egress-gated client");
+                    crate::egress::gated_client().expect("egress-gated reqwest client must build")
+                }),
             token,
         }
     }

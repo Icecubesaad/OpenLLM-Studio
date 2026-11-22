@@ -262,15 +262,32 @@ pub fn sign_manifest(artifacts: Vec<NotaryRecord>) -> Result<NotaryManifest, App
     sign_manifest_with_key(artifacts, &key)
 }
 
-/// Verify both the manifest hash and its Ed25519 signature. The verifying key
-/// is taken from the first signed artifact, keeping verification independent
-/// of any local key-file state.
+/// Verify both the manifest hash and its Ed25519 signature.
+///
+/// When a trust anchor is pinned, the manifest signature must verify against
+/// that anchor — a self-consistent manifest signed by another key is rejected.
+/// With no anchor configured, the verifying key is taken from the first signed
+/// artifact (legacy self-attested behaviour, independent of local key-file
+/// state). A malformed anchor is a hard error, never "no anchor".
 pub fn verify_manifest(manifest: &NotaryManifest) -> bool {
     if manifest.version != 1 || manifest.artifacts.is_empty() {
         return false;
     }
     if compute_manifest_hash(&manifest.artifacts) != manifest.manifest_hash {
         return false;
+    }
+    match crate::signature_trust::pinned_anchor_status() {
+        crate::signature_trust::AnchorStatus::Configured(_) => {
+            return crate::signature_trust::verify_against_trust(
+                &manifest.signature,
+                manifest.manifest_hash.as_bytes(),
+            );
+        }
+        crate::signature_trust::AnchorStatus::Malformed(error) => {
+            tracing::warn!(%error, "[notary] refusing manifest verification: pinned trust anchor is malformed");
+            return false;
+        }
+        crate::signature_trust::AnchorStatus::NotConfigured { .. } => {}
     }
     let sig_bytes = match hex::decode(&manifest.signature) {
         Ok(b) => b,
@@ -446,12 +463,36 @@ pub fn write_sidecar(record: &NotaryRecord) -> Result<PathBuf, AppError> {
 /// * An optional `expected_sha256` from a download manifest is enforced too.
 /// * No signed record produces `Warn` so local development and existing
 ///   downloads keep working — but only on self-attested installs. When a pinned
-///   trust anchor is configured, a missing sidecar produces `Deny`.
+///   trust anchor is configured, a missing sidecar **or a missing artifact**
+///   produces `Deny`.
 pub fn verify_before_load(
     path: &Path,
     expected_sha256: Option<&str>,
 ) -> Result<NotaryDecision, AppError> {
     if !path.is_file() {
+        // A self-attested dev install keeps the historical Warn flow, but when
+        // an operator pinned a trust anchor there is no way to verify an
+        // artifact that is not on disk: fail closed. A malformed anchor is a
+        // hard trust-configuration error and is treated the same way.
+        match crate::signature_trust::pinned_anchor_status() {
+            crate::signature_trust::AnchorStatus::Configured(_) => {
+                return Ok(NotaryDecision::Deny {
+                    reason: format!(
+                        "Artifact '{}' is missing while a pinned trust anchor is configured; refusing unverified artifact",
+                        path.display()
+                    ),
+                });
+            }
+            crate::signature_trust::AnchorStatus::Malformed(error) => {
+                return Ok(NotaryDecision::Deny {
+                    reason: format!(
+                        "Pinned trust anchor is malformed ({error}); refusing missing artifact '{}'",
+                        path.display()
+                    ),
+                });
+            }
+            crate::signature_trust::AnchorStatus::NotConfigured { .. } => {}
+        }
         return Ok(NotaryDecision::Warn {
             reason: format!(
                 "Artifact '{}' is not present on disk; notary verification skipped",
