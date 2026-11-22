@@ -278,7 +278,7 @@ fn build_cors_layer() -> CorsLayer {
         .collect::<Vec<_>>();
     CorsLayer::new()
         .allow_origin(AllowOrigin::list(allow))
-        .allow_methods([Method::GET, Method::POST, Method::DELETE, Method::OPTIONS])
+        .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::DELETE, Method::OPTIONS])
         .allow_headers([AUTHORIZATION, CONTENT_TYPE])
 }
 
@@ -295,17 +295,24 @@ pub fn create_router(state: AppState) -> Router {
         .route("/v1/config", get(get_team_config))
         .route("/v1/config/push", post(push_team_config))
         .route("/v1/usage", get(get_usage_report))
-        // SCIM 2.0 user provisioning. Bearer-gated by the shared middleware;
-        // every handler additionally checks the persisted `scim_enabled` flag
-        // and returns 404 when the integration is switched off.
+        // SCIM 2.0 provisioning. Bearer-gated by the shared middleware; every
+        // handler additionally checks the persisted `scim_enabled` flag and
+        // returns 404 when the integration is switched off.
         .route(
             "/scim/v2/Users",
             get(scim_list_users).post(scim_create_user),
         )
         .route(
             "/scim/v2/Users/:id",
-            get(scim_get_user).delete(scim_delete_user),
+            get(scim_get_user)
+                .delete(scim_delete_user)
+                .patch(scim_patch_user),
         )
+        .route("/scim/v2/Groups", get(scim_list_groups))
+        .route("/scim/v2/Groups/:id", get(scim_get_group))
+        .route("/scim/v2/ServiceProviderConfig", get(scim_service_provider_config))
+        .route("/scim/v2/ResourceTypes", get(scim_resource_types))
+        .route("/scim/v2/Schemas", get(scim_schemas))
         .layer(build_cors_layer())
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -1426,6 +1433,73 @@ pub fn delete_shared_inference_endpoint(conn: &Connection, id: &str) -> Result<(
 const SCIM_ENABLED_KEY: &str = "scim_enabled";
 const SCIM_LIST_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:ListResponse";
 const SCIM_USER_SCHEMA: &str = "urn:ietf:params:scim:schemas:core:2.0:User";
+const SCIM_GROUP_SCHEMA: &str = "urn:ietf:params:scim:schemas:core:2.0:Group";
+const SCIM_ERROR_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:Error";
+const SCIM_PATCH_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:PatchOp";
+const SCIM_SERVICE_PROVIDER_SCHEMA: &str =
+    "urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig";
+const SCIM_RESOURCE_TYPE_SCHEMA: &str = "urn:ietf:params:scim:schemas:core:2.0:ResourceType";
+const SCIM_SCHEMA_SCHEMA: &str = "urn:ietf:params:scim:schemas:core:2.0:Schema";
+/// Roles exposed as read-only SCIM groups. Their membership is derived from the
+/// live `team_members.role` column, so provisioning never writes a second,
+/// stale copy of the roster.
+const SCIM_GROUP_ROLES: [&str; 4] = ["owner", "admin", "member", "viewer"];
+
+/// SCIM-flavoured error body (RFC 7644 §3.12), including the numeric status
+/// both as an HTTP code and as the `status` string.
+fn scim_error(status: StatusCode, detail: impl Into<String>) -> Response {
+    let code = status.as_u16().to_string();
+    (
+        status,
+        Json(json!({
+            "schemas": [SCIM_ERROR_SCHEMA],
+            "detail": detail.into(),
+            "status": code,
+        })),
+    )
+        .into_response()
+}
+
+fn scim_group_id(role: &str) -> String {
+    format!("team-role-{role}")
+}
+
+fn scim_group_json(role: &str, members: &[(String, String)]) -> Value {
+    let id = scim_group_id(role);
+    let display = match role {
+        "owner" => "Owners",
+        "admin" => "Admins",
+        "viewer" => "Viewers",
+        _ => "Members",
+    };
+    json!({
+        "schemas": [SCIM_GROUP_SCHEMA],
+        "id": id,
+        "displayName": display,
+        "members": members.iter().map(|(member_id, email)| json!({
+            "value": member_id,
+            "display": email,
+            "$ref": format!("/scim/v2/Users/{member_id}"),
+        })).collect::<Vec<_>>(),
+        "meta": {
+            "resourceType": "Group",
+            "location": format!("/scim/v2/Groups/{id}"),
+        },
+    })
+}
+
+/// SCIM list envelope shared by Users, Groups, ResourceTypes and Schemas.
+fn scim_list(resources: Vec<Value>) -> Response {
+    let total = resources.len();
+    Json(json!({
+        "schemas": [SCIM_LIST_SCHEMA],
+        "totalResults": total,
+        "startIndex": 1,
+        "itemsPerPage": total,
+        "Resources": resources,
+    }))
+    .into_response()
+}
 
 /// Persist the SCIM integration toggle in `enterprise_config`.
 pub fn set_scim_enabled(conn: &Connection, enabled: bool) -> Result<(), String> {
@@ -1620,6 +1694,364 @@ async fn scim_delete_user(State(state): State<AppState>, AxumPath(id): AxumPath<
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
+}
+
+/// Extract the primary value from a SCIM multi-valued attribute. Accepts a
+/// plain string, `{ "value": "..." }` or an array of either.
+fn scim_value_as_string(value: Option<&Value>) -> Option<String> {
+    match value? {
+        Value::String(s) => Some(s.trim().to_string()).filter(|s| !s.is_empty()),
+        Value::Object(map) => map
+            .get("value")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        Value::Array(items) => items.iter().find_map(|item| scim_value_as_string(Some(item))),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ScimPatchOp {
+    op: String,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    value: Option<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ScimPatchRequest {
+    #[serde(default)]
+    schemas: Vec<String>,
+    /// SCIM uses `Operations`; JSON-Patch clients often send `ops`.
+    #[serde(default, alias = "Operations", alias = "ops")]
+    operations: Vec<ScimPatchOp>,
+}
+
+/// PATCH /scim/v2/Users/{id} — JSON-Patch-style `add`/`replace`/`remove`
+/// operations on `active`, `role`, `userName` and `displayName`. `emails`
+/// (including paths such as `emails[type eq \"work\"].value`) is accepted as a
+/// scalar/object/array and updates the primary email. Role values are checked
+/// against the roles the local RBAC module understands.
+async fn scim_patch_user(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<ScimPatchRequest>,
+) -> Response {
+    let conn = match scim_guard(&state) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if !req.schemas.is_empty()
+        && !req.schemas.iter().any(|schema| schema == SCIM_PATCH_SCHEMA)
+    {
+        return scim_error(StatusCode::BAD_REQUEST, "PATCH schemas must include PatchOp");
+    }
+    if req.operations.is_empty() {
+        return scim_error(StatusCode::BAD_REQUEST, "PATCH requires at least one operation");
+    }
+
+    let (uid, mut email, mut name, mut role, mut status): (String, String, String, String, String) =
+        match conn.query_row(
+            "SELECT id, email, name, role, status FROM team_members WHERE id = ?1",
+            [&id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        ) {
+            Ok(row) => row,
+            Err(_) => {
+                return scim_error(StatusCode::NOT_FOUND, format!("SCIM user '{id}' not found"))
+            }
+        };
+
+    for op in &req.operations {
+        let op_name = op.op.trim().to_ascii_lowercase();
+        if !matches!(op_name.as_str(), "add" | "replace" | "remove") {
+            return scim_error(StatusCode::BAD_REQUEST, format!("Unsupported PATCH op: {}", op.op));
+        }
+        let path = op.path.as_deref().unwrap_or("").trim();
+        let normalized = path.trim_start_matches('/').to_ascii_lowercase();
+        match normalized.as_str() {
+            "active" => {
+                if op_name == "remove" {
+                    status = "suspended".to_string();
+                } else {
+                    match op.value.as_ref().and_then(Value::as_bool) {
+                        Some(active) => {
+                            status = if active { "active" } else { "suspended" }.to_string()
+                        }
+                        None => {
+                            return scim_error(
+                                StatusCode::BAD_REQUEST,
+                                "PATCH path 'active' requires a boolean value",
+                            )
+                        }
+                    }
+                }
+            }
+            "role" => {
+                if op_name == "remove" {
+                    role = "member".to_string();
+                } else {
+                    let candidate = op
+                        .value
+                        .as_ref()
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase();
+                    if !SCIM_GROUP_ROLES.contains(&candidate.as_str()) {
+                        return scim_error(
+                            StatusCode::BAD_REQUEST,
+                            format!("Unsupported SCIM role: {candidate}"),
+                        );
+                    }
+                    role = candidate;
+                }
+            }
+            "username" => {
+                if op_name == "remove" {
+                    return scim_error(StatusCode::BAD_REQUEST, "userName cannot be removed");
+                }
+                match scim_value_as_string(op.value.as_ref()) {
+                    Some(value) => email = value,
+                    None => {
+                        return scim_error(StatusCode::BAD_REQUEST, "userName requires a value")
+                    }
+                }
+            }
+            "displayname" => {
+                if op_name == "remove" {
+                    name = email.clone();
+                } else {
+                    match scim_value_as_string(op.value.as_ref()) {
+                        Some(value) => name = value,
+                        None => {
+                            return scim_error(StatusCode::BAD_REQUEST, "displayName requires a value")
+                        }
+                    }
+                }
+            }
+            p if p == "emails" || p.starts_with("emails.") || p.starts_with("emails[") => {
+                if op_name == "remove" {
+                    return scim_error(StatusCode::BAD_REQUEST, "The primary email cannot be removed");
+                }
+                match scim_value_as_string(op.value.as_ref()) {
+                    Some(value) => email = value,
+                    None => return scim_error(StatusCode::BAD_REQUEST, "emails requires a value"),
+                }
+            }
+            _ => {
+                return scim_error(
+                    StatusCode::BAD_REQUEST,
+                    format!("Unsupported PATCH path: {path}"),
+                )
+            }
+        }
+    }
+
+    if let Err(e) = conn.execute(
+        "UPDATE team_members SET email = ?1, name = ?2, role = ?3, status = ?4 WHERE id = ?5",
+        rusqlite::params![email, name, role, status, uid],
+    ) {
+        let code = if e.to_string().to_lowercase().contains("unique") {
+            StatusCode::CONFLICT
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
+        };
+        return scim_error(code, format!("Could not update SCIM user: {e}"));
+    }
+    Json(scim_user_json(&uid, &email, &name, status == "active")).into_response()
+}
+
+/// GET /scim/v2/Groups — role-backed groups derived from the live roster.
+async fn scim_list_groups(State(state): State<AppState>) -> Response {
+    let conn = match scim_guard(&state) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let mut stmt = match conn.prepare("SELECT id, email, role FROM team_members ORDER BY email") {
+        Ok(s) => s,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let rows = match stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    }) {
+        Ok(r) => r,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let mut by_role: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    for row in rows.flatten() {
+        by_role.entry(row.2).or_default().push((row.0, row.1));
+    }
+    let groups = SCIM_GROUP_ROLES
+        .iter()
+        .map(|role| {
+            scim_group_json(
+                role,
+                by_role.get(*role).map(Vec::as_slice).unwrap_or(&[]),
+            )
+        })
+        .collect();
+    scim_list(groups)
+}
+
+/// GET /scim/v2/Groups/{id} — `id` is `team-role-<role>`.
+async fn scim_get_group(State(state): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
+    let conn = match scim_guard(&state) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let role = id
+        .strip_prefix("team-role-")
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if !SCIM_GROUP_ROLES.contains(&role.as_str()) {
+        return scim_error(StatusCode::NOT_FOUND, format!("SCIM group '{id}' not found"));
+    }
+    let mut stmt = match conn.prepare(
+        "SELECT id, email FROM team_members WHERE lower(role) = ?1 ORDER BY email",
+    ) {
+        Ok(s) => s,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let members = match stmt.query_map([&role], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    }) {
+        Ok(rows) => rows.flatten().collect::<Vec<_>>(),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    Json(scim_group_json(&role, &members)).into_response()
+}
+
+/// GET /scim/v2/ServiceProviderConfig — RFC 7644 §4 capability document.
+async fn scim_service_provider_config(State(state): State<AppState>) -> Response {
+    if let Err(response) = scim_guard(&state) {
+        return response;
+    }
+    Json(json!({
+        "schemas": [SCIM_SERVICE_PROVIDER_SCHEMA],
+        "documentationUri": "/scim/v2/Schemas",
+        "patch": { "supported": true },
+        "bulk": { "supported": false, "maxOperations": 0, "maxPayloadSize": 0 },
+        "filter": { "supported": true, "maxResults": 200 },
+        "changePassword": { "supported": false },
+        "sort": { "supported": false },
+        "etag": { "supported": false },
+        "authenticationSchemes": [{
+            "type": "oauthbearertoken",
+            "name": "OAuth Bearer Token",
+            "description": "Team-host bearer token supplied in the Authorization header",
+            "specUri": "https://www.rfc-editor.org/rfc/rfc6750",
+            "primary": true,
+        }],
+        "meta": {
+            "resourceType": "ServiceProviderConfig",
+            "location": "/scim/v2/ServiceProviderConfig",
+        },
+    }))
+    .into_response()
+}
+
+/// GET /scim/v2/ResourceTypes — RFC 7644 §4 resource-type catalogue.
+async fn scim_resource_types(State(state): State<AppState>) -> Response {
+    if let Err(response) = scim_guard(&state) {
+        return response;
+    }
+    scim_list(vec![
+        json!({
+            "schemas": [SCIM_RESOURCE_TYPE_SCHEMA],
+            "id": "User",
+            "name": "User",
+            "description": "Team member provisioned through SCIM",
+            "endpoint": "/scim/v2/Users",
+            "schema": SCIM_USER_SCHEMA,
+            "schemaExtensions": [],
+            "meta": { "resourceType": "ResourceType", "location": "/scim/v2/ResourceTypes/User" },
+        }),
+        json!({
+            "schemas": [SCIM_RESOURCE_TYPE_SCHEMA],
+            "id": "Group",
+            "name": "Group",
+            "description": "Read-only role-backed team group",
+            "endpoint": "/scim/v2/Groups",
+            "schema": SCIM_GROUP_SCHEMA,
+            "schemaExtensions": [],
+            "meta": { "resourceType": "ResourceType", "location": "/scim/v2/ResourceTypes/Group" },
+        }),
+    ])
+}
+
+/// GET /scim/v2/Schemas — the core User and Group schema definitions.
+async fn scim_schemas(State(state): State<AppState>) -> Response {
+    if let Err(response) = scim_guard(&state) {
+        return response;
+    }
+    let attribute = |name: &str, kind: &str, required: bool| {
+        json!({
+            "name": name,
+            "type": kind,
+            "multiValued": false,
+            "required": required,
+            "caseExact": false,
+            "mutability": "readWrite",
+            "returned": "default",
+            "uniqueness": "none",
+        })
+    };
+    scim_list(vec![
+        json!({
+            "schemas": [SCIM_SCHEMA_SCHEMA],
+            "id": SCIM_USER_SCHEMA,
+            "name": "User",
+            "description": "OpenLLM team member",
+            "attributes": [
+                attribute("userName", "string", true),
+                attribute("displayName", "string", false),
+                attribute("active", "boolean", false),
+                attribute("role", "string", false),
+            ],
+            "meta": { "resourceType": "Schema", "location": "/scim/v2/Schemas/User" },
+        }),
+        json!({
+            "schemas": [SCIM_SCHEMA_SCHEMA],
+            "id": SCIM_GROUP_SCHEMA,
+            "name": "Group",
+            "description": "Role-backed team group (read-only)",
+            "attributes": [
+                attribute("displayName", "string", true),
+                json!({
+                    "name": "members",
+                    "type": "complex",
+                    "multiValued": true,
+                    "required": false,
+                    "caseExact": false,
+                    "mutability": "readOnly",
+                    "returned": "default",
+                    "uniqueness": "none",
+                    "subAttributes": [
+                        attribute("value", "string", true),
+                        attribute("display", "string", false),
+                        attribute("$ref", "reference", false),
+                    ],
+                }),
+            ],
+            "meta": { "resourceType": "Schema", "location": "/scim/v2/Schemas/Group" },
+        }),
+    ])
 }
 
 fn scim_status_value(db_path: &std::path::Path) -> Result<Value, String> {
@@ -2004,7 +2436,174 @@ mod tests {
             set_scim_enabled(&conn, false).unwrap();
             let state = AppState::new(db, Arc::new("secret-token".to_string()));
             let router = create_router(state);
-            let resp = call(router, "GET", "/scim/v2/Users", None, "secret-token").await;
+            for uri in [
+                "/scim/v2/Users",
+                "/scim/v2/Groups",
+                "/scim/v2/ServiceProviderConfig",
+                "/scim/v2/ResourceTypes",
+                "/scim/v2/Schemas",
+            ] {
+                let resp = call(router.clone(), "GET", uri, None, "secret-token").await;
+                assert_eq!(resp.status(), StatusCode::NOT_FOUND, "disabled endpoint {uri}");
+            }
+        }
+
+        #[tokio::test]
+        async fn scim_metadata_and_groups_are_bearer_gated_and_populated() {
+            let (_dir, db) = scim_db();
+            let conn = open_team_database(&db).unwrap();
+            conn.execute(
+                "INSERT INTO team_members (id, email, name, role, status, joined_at)
+                 VALUES ('m1', 'admin@example.com', 'Admin', 'admin', 'active', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+            drop(conn);
+            let router = create_router(AppState::new(db, Arc::new("secret-token".to_string())));
+
+            // The shared middleware protects the new endpoints too.
+            let resp = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/scim/v2/ServiceProviderConfig")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+            for (uri, schema) in [
+                (
+                    "/scim/v2/ServiceProviderConfig",
+                    SCIM_SERVICE_PROVIDER_SCHEMA,
+                ),
+                ("/scim/v2/ResourceTypes", SCIM_LIST_SCHEMA),
+                ("/scim/v2/Schemas", SCIM_LIST_SCHEMA),
+                ("/scim/v2/Groups", SCIM_LIST_SCHEMA),
+            ] {
+                let resp = call(router.clone(), "GET", uri, None, "secret-token").await;
+                assert_eq!(resp.status(), StatusCode::OK, "endpoint {uri}");
+                let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+                let v: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(v["schemas"][0], schema, "schema for {uri}");
+                if uri == "/scim/v2/ServiceProviderConfig" {
+                    assert_eq!(v["patch"]["supported"], true);
+                    assert_eq!(v["authenticationSchemes"][0]["type"], "oauthbearertoken");
+                }
+            }
+
+            let resp = call(router.clone(), "GET", "/scim/v2/Groups", None, "secret-token").await;
+            let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let v: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(v["totalResults"], 4);
+            let admins = v["Resources"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|g| g["displayName"] == "Admins")
+                .expect("Admins group is listed");
+            assert_eq!(admins["schemas"][0], SCIM_GROUP_SCHEMA);
+            assert_eq!(admins["members"][0]["value"], "m1");
+
+            let resp = call(
+                router.clone(),
+                "GET",
+                "/scim/v2/Groups/team-role-admin",
+                None,
+                "secret-token",
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let v: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(v["id"], "team-role-admin");
+            assert_eq!(v["members"][0]["display"], "admin@example.com");
+
+            let resp = call(
+                router,
+                "GET",
+                "/scim/v2/Groups/not-a-role",
+                None,
+                "secret-token",
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        }
+
+        #[tokio::test]
+        async fn scim_patch_user_replaces_active_role_and_adds_email() {
+            let (_dir, db) = scim_db();
+            let router = create_router(AppState::new(db, Arc::new("secret-token".to_string())));
+            let payload = r#"{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"userName":"patch@example.com","displayName":"Patch User","active":true}"#;
+            let resp = call(
+                router.clone(),
+                "POST",
+                "/scim/v2/Users",
+                Some(payload),
+                "secret-token",
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::CREATED);
+            let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let v: Value = serde_json::from_slice(&body).unwrap();
+            let id = v["id"].as_str().unwrap().to_string();
+            let uri = format!("/scim/v2/Users/{id}");
+
+            let patch = r#"{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[
+                {"op":"replace","path":"active","value":false},
+                {"op":"replace","path":"role","value":"admin"},
+                {"op":"add","path":"emails","value":{"value":"new@example.com","primary":true}}
+            ]}"#;
+            let resp = call(
+                router.clone(),
+                "PATCH",
+                &uri,
+                Some(patch),
+                "secret-token",
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::OK, "PATCH must return the updated user");
+            let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let v: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(v["active"], false);
+            assert_eq!(v["userName"], "new@example.com");
+
+            // The role change is visible through the group resource.
+            let resp = call(
+                router.clone(),
+                "GET",
+                "/scim/v2/Groups/team-role-admin",
+                None,
+                "secret-token",
+            )
+            .await;
+            let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let v: Value = serde_json::from_slice(&body).unwrap();
+            assert!(v["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["value"] == id));
+
+            // Invalid paths/ops are SCIM errors, unknown users are 404.
+            let bad = r#"{"Operations":[{"op":"replace","path":"unknown","value":true}]}"#;
+            let resp = call(router.clone(), "PATCH", &uri, Some(bad), "secret-token").await;
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let v: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(v["schemas"][0], SCIM_ERROR_SCHEMA);
+            assert_eq!(v["status"], "400");
+
+            let resp = call(
+                router,
+                "PATCH",
+                "/scim/v2/Users/does-not-exist",
+                Some(patch),
+                "secret-token",
+            )
+            .await;
             assert_eq!(resp.status(), StatusCode::NOT_FOUND);
         }
     }

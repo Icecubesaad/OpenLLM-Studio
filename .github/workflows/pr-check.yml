@@ -71,17 +71,13 @@ jobs:
         if: matrix.platform == 'ubuntu-22.04'
         run: npx vitest run --no-file-parallelism
 
-  # Targeted Rust tests — Linux only, on purpose.
-  #
-  # WHY NOT `cargo test --lib`: the full lib suite has known PRE-EXISTING
-  # failures unrelated to any given PR; adding it would make every CI run red.
-  # The filters below are the green, security-relevant subsets of the same
-  # suite. WHY NOT Windows: the integration-test targets currently fail to
-  # compile on Windows because of a reqwest rlib/bin-target issue, so they are
-  # exercised on Ubuntu only (cross-platform compile is still covered by the
-  # `compile` matrix above).
+  # Rust tests — Linux only for integration targets (a reqwest rlib/bin-target
+  # quirk affects Windows integration builds; cross-platform compile is covered
+  # by the `compile` matrix). The full lib suite is green via
+  # src-tauri/.cargo/config.toml (RUST_TEST_THREADS=1 prevents process-global
+  # env races), so the complete suite is gated here, not a subset.
   rust-tests:
-    name: Rust targeted tests (Ubuntu)
+    name: Rust tests (Ubuntu)
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -98,6 +94,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Full lib suite (577 tests; 3 env-dependent tests ignored)
+        working-directory: src-tauri
+        run: cargo test --lib
+
+      - name: License tier enforcement (74 tests)
+        working-directory: src-tauri
+        run: cargo test --lib command_gating_tests
 
       - name: Unit tests — audit_logger (hash-chain receipts, audit kill switch)
         working-directory: src-tauri

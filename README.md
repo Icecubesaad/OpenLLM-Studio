@@ -176,7 +176,7 @@ cd OpenLLM-Studio
 
 2. Install dependencies:
 ```bash
-npm install
+npm ci
 ```
 
 3. Run in development mode:
@@ -339,7 +339,7 @@ npm run build
 ### Build Errors
 
 1. Ensure Node.js version is 20.19+ or 22.12+
-2. Clear node_modules: `rm -rf node_modules && npm install`
+2. Clear node_modules: `rm -rf node_modules && npm ci`
 3. Clear Rust build cache: `cd src-tauri && cargo clean`
 4. Install system dependencies (see above)
 

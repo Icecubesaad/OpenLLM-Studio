@@ -18,6 +18,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+
 const DISCLAIMER: &str = "This Compliance Passport is a device-generated evidence summary. It is not a certification or legal advice. Controls marked 'self-attested' were not independently verified at generation time.";
 
 /// Embedded, immutable input for the runtime SBOM. Parsing happens at runtime
@@ -247,6 +249,17 @@ pub struct PassportVerification {
     pub sbom_generated: bool,
     /// All verification observations, including the SBOM placeholder caveat.
     pub reasons: Vec<String>,
+}
+
+/// Outcome of verifying the self-contained signature block appended to a PDF
+/// passport. `reason` is empty when `valid` is true; `trust` reports the trust
+/// anchor actually used by the verifier (`pinned` or `self-attested`), never a
+/// claim read out of the document.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PdfVerification {
+    pub valid: bool,
+    pub reason: String,
+    pub trust: String,
 }
 
 /// Deterministic JSON serialization: objects sorted by key, arrays in order.
@@ -892,7 +905,7 @@ fn passport_pdf_lines(value: &Value) -> Vec<String> {
         lines.push(format!("{label}: {rendered}"));
     }
     lines.push(String::new());
-    lines.push("Signature covers every field above; verify with the accompanying JSON.".to_string());
+    lines.push("Standalone signed: verify this PDF with verify_passport_pdf (no JSON needed).".to_string());
     lines
 }
 
@@ -964,6 +977,243 @@ fn write_passport_pdf(path: &Path, lines: &[String]) -> Result<(), AppError> {
     }
     std::fs::write(path, buf)?;
     Ok(())
+}
+
+// ── Standalone signed PDF passport ─────────────────────────────────────────
+
+/// Marker lines of the signed manifest block appended after the PDF `%%EOF`.
+/// PDF readers ignore trailing comment lines, so the document remains a valid
+/// PDF while the block travels with the file when it is copied or emailed.
+const PDF_SIG_BEGIN: &[u8] = b"%%OPENLLM_SIGNED_BEGIN\n";
+const PDF_SIG_END: &[u8] = b"%%OPENLLM_SIGNED_END\n";
+const PDF_SIG_ALG: &str = "Ed25519+SHA256";
+
+/// The final `startxref/%%EOF` lines of a PDF. lopdf (and other readers) look
+/// for the last `%%EOF` near the end of the file, so the signed block is
+/// followed by a byte-for-byte copy of this tail to keep the file parseable.
+fn pdf_eof_tail(body: &[u8]) -> Option<Vec<u8>> {
+    let eof = body.windows(5).rposition(|w| w == b"%%EOF")?;
+    let start = body[..eof].windows(9).rposition(|w| w == b"startxref")?;
+    Some(body[start..].to_vec())
+}
+
+/// Split a signed PDF into `(signed_bytes, base64_manifest)`.
+///
+/// `signed_bytes` is every byte of the file **except** the base64 manifest
+/// itself, so its hash covers the printable document, the marker lines and the
+/// duplicated EOF tail. Changing any byte outside the manifest breaks that
+/// hash; changing a byte inside the manifest breaks its signature/canonical
+/// base64 checks. There is no unsigned gap.
+fn split_pdf_signature(bytes: &[u8]) -> Option<(Vec<u8>, &[u8])> {
+    let begin = bytes
+        .windows(PDF_SIG_BEGIN.len())
+        .position(|w| w == PDF_SIG_BEGIN)?;
+    if begin == 0 || bytes[begin - 1] != b'\n' {
+        return None;
+    }
+    let block_start = begin + PDF_SIG_BEGIN.len();
+    let end_rel = bytes[block_start..]
+        .windows(PDF_SIG_END.len())
+        .position(|w| w == PDF_SIG_END)?;
+    let end = block_start + end_rel;
+    if end == 0 || bytes[end - 1] != b'\n' {
+        return None;
+    }
+    let tail_start = end + PDF_SIG_END.len();
+    let mut signed = Vec::with_capacity(begin + bytes.len() - tail_start);
+    signed.extend_from_slice(&bytes[..begin]);
+    signed.extend_from_slice(&bytes[tail_start..]);
+    Some((signed, &bytes[block_start..end - 1]))
+}
+
+fn pdf_invalid(reason: impl Into<String>) -> PdfVerification {
+    PdfVerification {
+        valid: false,
+        reason: reason.into(),
+        trust: crate::signature_trust::trust_level().to_string(),
+    }
+}
+
+/// Append a self-contained, independently verifiable signature manifest to an
+/// already-written passport PDF.
+///
+/// The manifest carries (a) the canonical unsigned passport payload and its
+/// SHA-256 (the same digest the JSON passport signs), (b) the SHA-256 of the
+/// exact PDF body bytes, and (c) a fresh Ed25519 signature over the canonical
+/// manifest. Both hashes are therefore covered by (c): changing a visible byte
+/// in the PDF or a byte in the manifest invalidates verification. The existing
+/// JSON passport signature is embedded unchanged and is checked as well.
+pub fn sign_passport_pdf(path: &Path, value: &Value) -> Result<(), AppError> {
+    let body = std::fs::read(path)?;
+    if split_pdf_signature(&body).is_some() {
+        return Err(AppError::RuntimeError(
+            "PDF passport already carries an OPENLLM signature block".to_string(),
+        ));
+    }
+    let tail = pdf_eof_tail(&body).ok_or_else(|| {
+        AppError::ParseError("PDF passport is missing its startxref/EOF trailer".to_string())
+    })?;
+    if !value.is_object() {
+        return Err(AppError::ParseError(
+            "Passport must be a JSON object to sign a PDF".to_string(),
+        ));
+    }
+    let mut unsigned = value.clone();
+    unsigned["signature"] = Value::Null;
+    let payload = canonical_json(&unsigned);
+    let payload_hash = sha256_hex(payload.as_bytes());
+    let signature = value
+        .get("signature")
+        .and_then(Value::as_str)
+        .ok_or_else(|| AppError::ParseError("Passport is missing its signature".to_string()))?
+        .to_string();
+    let public_key = value
+        .get("signing_public_key")
+        .and_then(Value::as_str)
+        .ok_or_else(|| AppError::ParseError("Passport is missing its public key".to_string()))?
+        .to_string();
+
+    // Hash the exact bytes the verifier will reconstruct (original PDF + EOF
+    // tail), i.e. everything except the base64 manifest written below.
+    let signed_bytes = [body.as_slice(), tail.as_slice()].concat();
+    let manifest = json!({
+        "schema_version": 1,
+        "alg": PDF_SIG_ALG,
+        "payload_sha256": payload_hash,
+        "payload_base64": B64.encode(payload.as_bytes()),
+        "payload_signature": signature,
+        "pdf_sha256": sha256_hex(&signed_bytes),
+        "signing_public_key": public_key,
+        "signature_trust": crate::signature_trust::trust_level(),
+    });
+    let manifest_hash = sha256_hex(canonical_json(&manifest).as_bytes());
+    let key = audit_logger::load_or_create_signing_key()?;
+    let mut signed = manifest;
+    signed["manifest_sha256"] = json!(manifest_hash);
+    signed["signature"] = json!(audit_logger::sign_hash(&key, &manifest_hash)?);
+    let encoded = B64.encode(serde_json::to_string(&signed)?.as_bytes());
+
+    let mut out = body;
+    out.extend_from_slice(PDF_SIG_BEGIN);
+    out.extend_from_slice(encoded.as_bytes());
+    out.push(b'\n');
+    out.extend_from_slice(PDF_SIG_END);
+    // Keep the file a valid PDF: readers find the last %%EOF near the end.
+    out.extend_from_slice(&tail);
+    std::fs::write(path, out)?;
+    Ok(())
+}
+
+/// Verify a PDF passport without the accompanying JSON file.
+///
+/// Checks, in order: presence of the block, the PDF body hash, the embedded
+/// canonical payload hash, the manifest's own hash, the manifest signature and
+/// the unchanged JSON passport signature, and finally the configured trust
+/// anchor (pinned when one exists, otherwise honestly `self-attested`).
+pub fn verify_passport_pdf(path: &Path) -> Result<PdfVerification, AppError> {
+    let bytes = std::fs::read(path)?;
+    let Some((body, block)) = split_pdf_signature(&bytes) else {
+        return Ok(pdf_invalid("PDF passport has no OPENLLM signature block"));
+    };
+    if !body.starts_with(b"%PDF-1.") || !body.windows(5).any(|w| w == b"%%EOF") {
+        return Ok(pdf_invalid("Signed bytes are not a PDF 1.x document"));
+    }
+
+    let block_text = std::str::from_utf8(block).unwrap_or("");
+    let manifest_bytes = match B64.decode(block_text.trim()) {
+        Ok(bytes) => bytes,
+        Err(_) => return Ok(pdf_invalid("Signature manifest is not valid base64")),
+    };
+    // Reject any non-canonical spelling of the base64 block (e.g. a changed
+    // padding bit that would decode to the same bytes).
+    if B64.encode(&manifest_bytes) != block_text.trim() {
+        return Ok(pdf_invalid("Signature manifest encoding was modified"));
+    }
+    let manifest: Value = match serde_json::from_slice(&manifest_bytes) {
+        Ok(value) => value,
+        Err(_) => return Ok(pdf_invalid("Signature manifest is not valid JSON")),
+    };
+    if manifest.get("alg").and_then(Value::as_str) != Some(PDF_SIG_ALG) {
+        return Ok(pdf_invalid("Unsupported PDF passport signature algorithm"));
+    }
+
+    let actual_pdf_hash = sha256_hex(&body);
+    if manifest.get("pdf_sha256").and_then(Value::as_str) != Some(actual_pdf_hash.as_str()) {
+        return Ok(pdf_invalid("PDF document bytes were modified after signing"));
+    }
+    let payload_bytes = match manifest
+        .get("payload_base64")
+        .and_then(Value::as_str)
+        .and_then(|s| B64.decode(s).ok())
+    {
+        Some(bytes) => bytes,
+        None => return Ok(pdf_invalid("Embedded passport payload is missing or corrupt")),
+    };
+    let payload_hash = sha256_hex(&payload_bytes);
+    if manifest.get("payload_sha256").and_then(Value::as_str) != Some(payload_hash.as_str()) {
+        return Ok(pdf_invalid("Embedded passport payload hash does not match"));
+    }
+    let payload: Value = match serde_json::from_slice::<Value>(&payload_bytes) {
+        Ok(value) if value.is_object() => value,
+        _ => return Ok(pdf_invalid("Embedded passport payload is not a JSON object")),
+    };
+
+    let mut unsigned = manifest.clone();
+    if let Some(map) = unsigned.as_object_mut() {
+        map.remove("signature");
+        map.remove("manifest_sha256");
+    }
+    let manifest_hash = sha256_hex(canonical_json(&unsigned).as_bytes());
+    if manifest.get("manifest_sha256").and_then(Value::as_str) != Some(manifest_hash.as_str()) {
+        return Ok(pdf_invalid("Signature manifest hash does not match"));
+    }
+
+    let public_key = manifest
+        .get("signing_public_key")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let signature = manifest.get("signature").and_then(Value::as_str).unwrap_or("");
+    let payload_signature = manifest
+        .get("payload_signature")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if !audit_logger::verify_signature_with_public_key(public_key, &manifest_hash, signature)? {
+        return Ok(pdf_invalid("PDF passport signature is invalid"));
+    }
+    if !audit_logger::verify_signature_with_public_key(public_key, &payload_hash, payload_signature)? {
+        return Ok(pdf_invalid("Embedded JSON passport signature is invalid"));
+    }
+
+    let trust = crate::signature_trust::trust_level().to_string();
+    if let Ok(pinned) = crate::signature_trust::pinned_public_key_hex() {
+        let manifest_digest = hex::decode(&manifest_hash).unwrap_or_default();
+        let payload_digest = hex::decode(&payload_hash).unwrap_or_default();
+        if !crate::signature_trust::verify_with_pinned_key(&pinned, signature, &manifest_digest)
+            || !crate::signature_trust::verify_with_pinned_key(&pinned, payload_signature, &payload_digest)
+        {
+            return Ok(pdf_invalid("PDF passport signer is not the pinned trust anchor"));
+        }
+    }
+    if manifest.get("signature_trust").and_then(Value::as_str) != Some(trust.as_str()) {
+        return Ok(pdf_invalid("PDF passport trust claim does not match this verifier"));
+    }
+    // Keep the parsed payload in scope: it is the evidence an assessor reads.
+    let _ = payload;
+
+    Ok(PdfVerification {
+        valid: true,
+        reason: String::new(),
+        trust,
+    })
+}
+
+/// Build a passport, render it to PDF and append the standalone signature
+/// block. Shared by the Tauri command, the byte export and integration tests.
+pub fn build_signed_passport_pdf(db_path: &Path, out_path: &Path) -> Result<(), AppError> {
+    let json = build_compliance_passport(db_path)?;
+    let value: Value = serde_json::from_str(&json)?;
+    write_passport_pdf(out_path, &passport_pdf_lines(&value))?;
+    sign_passport_pdf(out_path, &value)
 }
 
 // ── Atomic receipts: transaction-scoped outbox helper ──────────────────────
@@ -1117,12 +1367,19 @@ pub fn generate_compliance_passport_pdf(
     out_path: String,
 ) -> Result<String, String> {
     require_evidence_permission(db_path.as_path(), crate::team_host::rbac::Permission::ComplianceExport)?;
-    let json = build_compliance_passport(db_path.as_path()).map_err(|e| e.to_string())?;
-    let value: Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
-    let lines = passport_pdf_lines(&value);
     let path = PathBuf::from(&out_path);
-    write_passport_pdf(&path, &lines).map_err(|e| e.to_string())?;
+    build_signed_passport_pdf(db_path.as_path(), &path).map_err(|e| e.to_string())?;
     Ok(path.to_string_lossy().to_string())
+}
+
+/// Verify the standalone signature block of a PDF passport on disk.
+///
+/// Exposed to the frontend as `verify_passport_pdf` (the Rust-level function of
+/// that name takes a `&Path`). Register the generated handler centrally in
+/// lib.rs::generate_handler! together with the other evidence commands.
+#[tauri::command(rename = "verify_passport_pdf")]
+pub fn verify_passport_pdf_command(path: String) -> Result<PdfVerification, String> {
+    verify_passport_pdf(Path::new(path.trim())).map_err(|e| e.to_string())
 }
 
 /// Build the TRACE/RATS/EAT bundle with the real signed ledger.
@@ -1153,10 +1410,8 @@ pub fn export_trace_evidence(db_path: tauri::State<'_, PathBuf>) -> Result<Strin
 
 /// Render the passport to PDF bytes for the frontend download wrapper.
 pub fn passport_pdf_bytes(db_path: &Path) -> Result<Vec<u8>, AppError> {
-    let json = build_compliance_passport(db_path)?;
-    let value: Value = serde_json::from_str(&json)?;
     let path = std::env::temp_dir().join(format!("openllm-passport-{}.pdf", uuid::Uuid::new_v4()));
-    write_passport_pdf(&path, &passport_pdf_lines(&value))?;
+    build_signed_passport_pdf(db_path, &path)?;
     let bytes = std::fs::read(&path)?;
     let _ = std::fs::remove_file(&path);
     Ok(bytes)
@@ -1337,6 +1592,31 @@ mod tests {
         // lopdf is already a dependency; parsing proves structural validity.
         let doc = lopdf::Document::load(&path).expect("lopdf parses our PDF");
         assert_eq!(doc.get_pages().len(), 1);
+    }
+
+    #[test]
+    fn signed_pdf_verifies_standalone_and_detects_byte_tampering() {
+        let db = seeded();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("passport.pdf");
+        build_signed_passport_pdf(db.path(), &path).unwrap();
+
+        let good = verify_passport_pdf(&path).unwrap();
+        assert!(good.valid, "{good:?}");
+        assert!(good.reason.is_empty());
+        assert!(!good.trust.is_empty());
+
+        // The signed PDF is still structurally valid for ordinary readers.
+        lopdf::Document::load(&path).expect("signed PDF still parses");
+
+        let mut bytes = std::fs::read(&path).unwrap();
+        let body_len = split_pdf_signature(&bytes).unwrap().0.len();
+        bytes[body_len / 2] ^= 0x01; // flip one byte of the printable document
+        let tampered = dir.path().join("tampered.pdf");
+        std::fs::write(&tampered, bytes).unwrap();
+        let bad = verify_passport_pdf(&tampered).unwrap();
+        assert!(!bad.valid);
+        assert!(bad.reason.contains("modified"), "{bad:?}");
     }
 
     #[test]

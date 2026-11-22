@@ -7,8 +7,9 @@
 //! manifest unless `force` is passed. Compliance controls are phrased as
 //! controls to *evidence*, never as certification claims.
 //!
-//! The module is self-contained (no `crate::` paths) so it can be unit tested
-//! in place and `#[path]`-included by standalone tests.
+//! The kit catalogue and file-writing logic are self-contained and unit tested
+//! in place; only the governance-aware apply path (`apply_kit_with_db`, used by
+//! the Tauri command) depends on `crate::team_host::rbac`.
 //!
 //! Model ids are curated local-GGUF filenames; MCP server ids are real ids
 //! from `src/data/mcpMarketplace.json` (asserted by the unit tests), so every
@@ -248,8 +249,41 @@ fn validate_actor(actor: &str) -> Result<String, String> {
     if actor.is_empty() || actor.len() > MAX_ACTOR_LEN {
         return Err("A valid actor is required to apply a starter kit.".to_string());
     }
-    tracing::info!(actor = %actor, kit_apply = true, "starter_kits audit: actor accepted; RBAC validation pending");
+    tracing::info!(actor = %actor, kit_apply = true, "starter_kits audit: actor accepted");
     Ok(actor.to_string())
+}
+
+/// Governance gate for applying a kit. A kit writes a policy fragment, so it
+/// requires `policy:write`. The actor is never the renderer-supplied
+/// `created_by`: under governance the signed licence / SSO identity resolved by
+/// `rbac::resolve_authoritative_claim` is authoritative. Ungoverned dev
+/// installs keep the historical local-operator behaviour (with a WARN log).
+pub fn enforce_starter_kit_rbac(db_path: &Path) -> Result<(), String> {
+    use crate::team_host::rbac as rbac;
+
+    let conn = rbac::open_governance_db(db_path)?;
+    if !rbac::governed_install(&conn) {
+        tracing::warn!(
+            "No team governance configured; allowing starter-kit apply for the local operator"
+        );
+        return Ok(());
+    }
+    let actor = rbac::resolve_authoritative_claim(&conn);
+    rbac::require_permission(&conn, &actor, rbac::Permission::PolicyWrite)
+        .map_err(|e| e.to_string())
+}
+
+/// Apply a kit through the governance-aware path used by the Tauri command.
+/// Authorization happens before any file is written.
+pub fn apply_kit_with_db(
+    db_path: &Path,
+    workspace: &Path,
+    kit_id: &str,
+    force: bool,
+    created_by: &str,
+) -> Result<KitApplyResult, String> {
+    enforce_starter_kit_rbac(db_path)?;
+    apply_kit(workspace, kit_id, force, created_by)
 }
 
 /// Apply a kit to a workspace by writing `.openllm/starter-kit.json`.
@@ -324,12 +358,14 @@ pub fn starter_kit_list() -> Result<Vec<StarterKit>, String> {
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn starter_kit_apply(
+    db_path: tauri::State<'_, std::path::PathBuf>,
     workspace: String,
     kit_id: String,
     force: Option<bool>,
     created_by: String,
 ) -> Result<KitApplyResult, String> {
-    apply_kit(
+    apply_kit_with_db(
+        db_path.as_path(),
         Path::new(workspace.trim()),
         &kit_id,
         force.unwrap_or(false),

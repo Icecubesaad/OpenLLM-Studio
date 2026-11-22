@@ -1605,6 +1605,7 @@ pub fn run() {
             // ─── PROVE hardening: trust anchor, notary gate, evidence packs ───
             notary::notary_verify_before_load,
             evidence::audit_set_readonly,
+            evidence::verify_passport_pdf_command,
             it_admin::verify_evidence_package_command,
             it_admin::get_siem_webhook_url_command,
             it_admin::set_siem_webhook_url_command,

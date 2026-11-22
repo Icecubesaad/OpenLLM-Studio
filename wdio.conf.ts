@@ -236,6 +236,19 @@ export const config: Options.Testrunner = {
             return v.toString(16);
           });
       }
+
+      // Simulate a returning user. App.tsx shows the first-run onboarding
+      // overlay whenever the DB path resolves and this flag is unset. A fresh
+      // Chrome profile has empty localStorage, so without this seed the
+      // overlay mounts over the landing page and intercepts every click on
+      // the "Chat without a project" CTA — which is what navigateTo() does to
+      // enter the app shell. The specs target post-onboarding state, so seed
+      // the flag the app itself writes in markOnboardingDone().
+      try {
+        localStorage.setItem('openllm-onboarding-v1', 'done');
+      } catch {
+        // localStorage unavailable (e.g. opaque origin) — nothing to seed.
+      }
     });
 
     // Navigate without waiting for the load event: the SPA boot is slow on a
