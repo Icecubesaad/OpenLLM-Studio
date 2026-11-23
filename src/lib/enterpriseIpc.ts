@@ -437,6 +437,12 @@ export async function createGatewayKey(input: {
   tokenBudget?: number | null;
   rateLimitPerMin?: number | null;
   claimedEmail?: string | null;
+  /** Optional approval artifact carried by production promotion requests.
+   *  Sent as snake_case IPC args; all fields are optional for older callers. */
+  intake_id?: string | null;
+  approval_json?: string | null;
+  namespace?: string | null;
+  retention_days?: number | null;
 }): Promise<GatewayKeyCreatedView> {
   return fromWire<GatewayKeyCreatedView>(
     await invoke<unknown>('gateway_create_client_key', wireArgs({
@@ -445,6 +451,10 @@ export async function createGatewayKey(input: {
       tokenBudget: input.tokenBudget ?? null,
       rateLimitPerMin: input.rateLimitPerMin ?? null,
       claimedEmail: input.claimedEmail ?? null,
+      intakeId: input.intake_id ?? null,
+      approvalJson: input.approval_json ?? null,
+      namespace: input.namespace ?? null,
+      retentionDays: input.retention_days ?? null,
     })),
   );
 }

@@ -193,14 +193,21 @@ function App() {
     const handleNavigateToLibrary = () => {
       setCurrentPage('library');
     };
+    // Settings clears the one-time flag before dispatching this; the shell
+    // only needs to mount the wizard overlay again.
+    const handleNavigateToPrivateAiSetup = () => {
+      setShowPrivateAiSetup(true);
+    };
 
     window.addEventListener('navigate-to-chat', handleNavigateToChat);
     window.addEventListener('navigate-to-settings', handleNavigateToSettings);
     window.addEventListener('navigate-to-library', handleNavigateToLibrary);
+    window.addEventListener('navigate-to-private-ai-setup', handleNavigateToPrivateAiSetup);
     return () => {
       window.removeEventListener('navigate-to-chat', handleNavigateToChat);
       window.removeEventListener('navigate-to-settings', handleNavigateToSettings);
       window.removeEventListener('navigate-to-library', handleNavigateToLibrary);
+      window.removeEventListener('navigate-to-private-ai-setup', handleNavigateToPrivateAiSetup);
     };
   }, []);
 

@@ -1600,6 +1600,11 @@ export async function gatewayCreateClientKey(input: {
   token_budget?: number | null;
   rate_limit_per_min?: number | null;
   claimed_email?: string | null;
+  /** Optional approval artifact for production promotions (snake_case IPC args). */
+  intake_id?: string | null;
+  approval_json?: string | null;
+  namespace?: string | null;
+  retention_days?: number | null;
 }): Promise<GatewayKeyCreated> {
   return invoke<GatewayKeyCreated>('gateway_create_client_key', {
     name: input.name,
@@ -1607,6 +1612,10 @@ export async function gatewayCreateClientKey(input: {
     token_budget: input.token_budget ?? null,
     rate_limit_per_min: input.rate_limit_per_min ?? null,
     claimed_email: input.claimed_email ?? null,
+    intake_id: input.intake_id ?? null,
+    approval_json: input.approval_json ?? null,
+    namespace: input.namespace ?? null,
+    retention_days: input.retention_days ?? null,
   });
 }
 

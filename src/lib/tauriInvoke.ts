@@ -80,6 +80,10 @@ async function invokeUnpinnedImpl<T>(cmd: string, args?: Record<string, unknown>
   if (ADMIN_REST_COMMANDS.has(cmd) && adminRestEndpoint()) {
     return invokeAdminRest<T>(cmd, args);
   }
+  // Browser/E2E observability: record every mocked invoke so tests can assert
+  // the exact IPC contract (arg names, promotion artifacts, scopes) without
+  // reaching into individual mock handlers.
+  const recorder = (globalThis as unknown as Record<string, unknown>)['__OPENLLM_MOCK_CALLS__'];
   const handler = mockHandlers[cmd];
   if (!handler) {
     // eslint-disable-next-line no-console
@@ -87,7 +91,11 @@ async function invokeUnpinnedImpl<T>(cmd: string, args?: Record<string, unknown>
     throw new Error(`Command ${cmd} not found`);
   }
   try {
-    return (await handler(args ?? {})) as T;
+    const result = await handler(args ?? {});
+    if (Array.isArray(recorder)) {
+      recorder.push({ cmd, args: args ?? {}, result });
+    }
+    return result as T;
   } catch (error) {
     // eslint-disable-next-line no-console
     console.warn(`[tauriInvoke] Mock command ${cmd} failed:`, error);

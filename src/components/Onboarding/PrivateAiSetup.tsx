@@ -34,6 +34,7 @@ import {
   normalizeDiscovery,
   normalizeIntake,
   previewTier,
+  slaForTier,
   tamperPassport,
   validateIntake,
   type EnvironmentKind,
@@ -71,6 +72,22 @@ function clearSetupFlag(): void {
 /** Reversible skip: clears the flag so the first-run wizard can be shown again. */
 export function reopenPrivateAiSetup(): void {
   clearSetupFlag();
+}
+
+/** Serialize the tier decision, SLA and review captured by RiskTierStep so a
+ *  production key can never be issued without its approval artifact. */
+function buildApprovalJson(artifact: SetupArtifact | null): string | null {
+  const intake = artifact?.intake;
+  if (!intake?.id) return null;
+  return JSON.stringify({
+    intake_id: intake.id,
+    tier: intake.tier,
+    status: intake.status,
+    decision_reason: intake.decision_reason,
+    review_json: intake.review_json,
+    sla_due_at: intake.sla_due_at,
+    review_target: slaForTier(intake.tier),
+  });
 }
 
 type AsyncStatus = 'idle' | 'loading' | 'ready' | 'error';
@@ -308,18 +325,34 @@ export function PrivateAiSetup({ onFinished }: Props) {
   };
 
   const createProdKey = async () => {
+    const approvalJson = buildApprovalJson(artifact);
+    if (!artifact?.intake?.id || !approvalJson) {
+      setProdError('Production key not issued — approval record missing. Go back to step 3 and create the intake before promoting it.');
+      setProdStatus('error');
+      return;
+    }
+    const namespace = `private-prod/${intake.owner.trim() || artifact.intake.owner || 'owner'}`;
     setProdStatus('loading');
     setProdError(null);
     try {
       setProdKey(await createGatewayKey({
-        name: `private-prod/${intake.owner.trim() || 'owner'}`,
+        name: namespace,
         scopes: ['inference:chat', 'models:read'],
         tokenBudget: 2_000_000,
         rateLimitPerMin: 300,
+        intake_id: artifact.intake.id,
+        approval_json: approvalJson,
+        namespace,
+        retention_days: 90,
       }));
       setProdStatus('idle');
     } catch (error) {
-      setProdError(errorMessage(error));
+      const message = errorMessage(error);
+      setProdError(
+        /approval|intake|missing|required/i.test(message)
+          ? `Production key not issued — approval record missing. ${message}`
+          : message,
+      );
       setProdStatus('error');
     }
   };

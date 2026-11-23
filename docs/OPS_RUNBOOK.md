@@ -31,8 +31,8 @@ at the time of writing.
 
 At startup, before legacy-DB adoption and before migrations run, `run()` calls
 `ensure_pre_migration_snapshot(db_path, <app-data>/backups, CARGO_PKG_VERSION)`
-when the database already exists (call site in `lib.rs:832-838`; the helper
-`ensure_pre_migration_snapshot` itself is at `lib.rs:708`). Exact semantics:
+when the database already exists (call site in `lib.rs:834`; the helper
+`ensure_pre_migration_snapshot` itself is at `lib.rs:709`). Exact semantics:
 
 - The snapshot is made with SQLite's online backup API
   (`Backup::run_to_completion(5, 250ms, None)`) — consistent even with other
@@ -88,7 +88,7 @@ every snapshot in the app's backups directory and offers:
   (`src-tauri/src/commands.rs:5865`): a consistent SQLite online backup named
   `openllm-studio-backup-<YYYYMMDD-HHMMSS>.db`.
 - **Restore** (per row, behind a confirmation dialog) → the `restore_database`
-  command (`commands.rs:5939`, registered in `lib.rs:1526`). It first writes a
+  command (`commands.rs:5939`, registered in `lib.rs:1521`). It first writes a
   `pre-restore-<timestamp>.db` safety snapshot of the current DB, then streams
   the chosen backup **into the live database** with the same online backup API.
   This works even while the SQL plugin holds the DB open (no Windows sharing
@@ -99,7 +99,7 @@ every snapshot in the app's backups directory and offers:
   canonicalized and must be a file inside the app's backups directory.
 
 The `list_database_backups` command (`commands.rs:5898`) backs the list, newest
-first. These commands are registered at `lib.rs:1524-1527`; there is no separate
+first. These commands are registered at `lib.rs:1519-1522`; there is no separate
 CLI binary in this build, so use the UI or invoke the commands over the app's
 IPC surface.
 

@@ -2001,14 +2001,25 @@ fn run_one_schedule(
         schedule.format,
         schedule.recipient
     );
-    let receipt = emit_receipt_on(
+    // The receipt is the delivery record. If signing/inserting it fails after
+    // the package was written, the claim must be handed back as well: otherwise
+    // last_run_at would advance on a run with no signed delivery evidence and
+    // the interval would silently swallow the failure. restore_claim makes the
+    // schedule due again so the next tick retries.
+    let receipt = match emit_receipt_on(
         &conn,
         SCHEDULE_GENERATED_EVENT,
         AuditSeverity::Info,
         Some(schedule.created_by.as_str()),
         Some(&id),
         &details,
-    )?;
+    ) {
+        Ok(receipt) => receipt,
+        Err(error) => {
+            restore_claim(db_path, &id, previous, &claimed_at);
+            return Err(error);
+        }
+    };
 
     Ok(Some(ScheduledEvidenceRun {
         schedule_id: id,

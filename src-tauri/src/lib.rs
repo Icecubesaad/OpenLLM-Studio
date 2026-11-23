@@ -863,6 +863,13 @@ pub fn run() {
             init_conn
                 .execute_batch(include_str!("../migrations/045_product_layer.sql"))
                 .map_err(|error| AppError::RuntimeError(format!("DB error: {error}")))?;
+            // Promotion receipt binding: new gateway key columns and the
+            // transaction-scoped receipt path. Idempotent on every startup.
+            init_conn
+                .execute_batch(include_str!("../migrations/046_promotion_atomic.sql"))
+                .map_err(|error| AppError::RuntimeError(format!("DB error: {error}")))?;
+            team_host::rbac::ensure_gateway_receipt_binding_schema(&init_conn)
+                .map_err(AppError::RuntimeError)?;
             drop(init_conn);
             // Start the signed-evidence scheduler (idempotent per db path).
             evidence::start_evidence_scheduler(db_path.clone());
@@ -944,26 +951,11 @@ pub fn run() {
                         )
                 )
             });
-            // Every task transition emits a signed audit receipt on the same
-            // connection, after the task's own transaction has committed.
-            fleet_tasks::set_receipt_logger(
-                |conn, event_type, actor, correlation_id, details| {
-                    audit_logger::log_receipt(
-                        conn,
-                        event_type,
-                        audit_logger::AuditSeverity::Info,
-                        actor,
-                        None,
-                        None,
-                        correlation_id,
-                        Some("fleet_task"),
-                        Some("allow"),
-                        details,
-                    )
-                    .map(|_| ())
-                    .map_err(|error| error.to_string())
-                },
-            );
+            // Every task transition emits its signed receipt INSIDE the task's
+            // own transaction. The outbox logger writes on the transaction
+            // connection, so a commit cannot happen without the receipt; if it
+            // fails, fleet_tasks propagates the error and the state rolls back.
+            fleet_tasks::set_receipt_logger(evidence::emit_receipt_outbox);
 
             // ─── Product layer: intake and access-control hooks ───
             // The signed licence is authoritative for these commands too; a

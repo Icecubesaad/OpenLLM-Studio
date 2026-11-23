@@ -21,11 +21,14 @@ use uuid::Uuid;
 /// Authorizer signature: `(connection, claimed actor, permission name)`.
 pub type FleetAuthorizer = fn(&Connection, &str, &str) -> Result<(), String>;
 
-/// Receipt logger signature: `(connection, event_type, actor, correlation_id, details)`.
+/// Transaction-scoped receipt logger signature:
+/// `(connection, event_type, actor, correlation_id, details)`.
 ///
-/// Wired to `audit_logger::log_receipt` at startup. Kept as a hook so this
-/// module stays independently includable by integration tests (which do not
-/// link the audit module into their crate root).
+/// Wired to `evidence::emit_receipt_outbox` at startup so the receipt is written
+/// on the caller's open transaction: the task state and its signed receipt
+/// commit together, or neither does. Kept as a hook so this module stays
+/// independently includable by integration tests (which do not link the audit
+/// module into their crate root).
 pub type FleetReceiptLogger =
     fn(&Connection, &str, Option<&str>, Option<&str>, &str) -> Result<(), String>;
 
@@ -56,7 +59,9 @@ pub fn set_authorizer(authorizer: FleetAuthorizer) {
     let _ = AUTHORIZER.set(authorizer);
 }
 
-/// Install the signed-receipt logger used for every task transition.
+/// Install the transaction-scoped signed-receipt logger used for every task
+/// transition. A logger error aborts the transition (the transaction rolls
+/// back), so a commit can never happen without its receipt.
 pub fn set_receipt_logger(logger: FleetReceiptLogger) {
     let _ = RECEIPT_LOGGER.set(logger);
 }
@@ -144,20 +149,25 @@ fn is_admin(conn: &Connection, actor: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Emit a receipt after the task's own transaction has committed (the audit
-/// logger starts its own write transaction on the same connection). Failures
-/// are logged but never fail the task operation.
-fn emit_receipt(
-    conn: &Connection,
+/// Emit a receipt **inside the caller's open transaction**.
+///
+/// The logger receives the transaction connection (`&Transaction` derefs to
+/// `&Connection`), so its INSERT is part of the same commit as the task state.
+/// Errors are propagated: dropping the transaction without committing rolls
+/// back both the state change and any receipt already written.
+fn emit_receipt_in_tx(
+    tx: &Connection,
     event_type: &str,
     actor: Option<&str>,
     correlation_id: Option<&str>,
     details: &str,
-) {
+) -> Result<(), String> {
     if let Some(logger) = RECEIPT_LOGGER.get() {
-        if let Err(error) = logger(conn, event_type, actor, correlation_id, details) {
-            tracing::warn!(event_type, %error, "failed to write fleet task audit receipt");
-        }
+        logger(tx, event_type, actor, correlation_id, details).map_err(|error| {
+            format!("Unable to commit fleet task '{event_type}' without its audit receipt: {error}")
+        })
+    } else {
+        Ok(())
     }
 }
 
@@ -410,14 +420,14 @@ pub fn create_task(
         .map_err(|e| format!("DB error: {e}"))?;
     if let Some(key) = idempotency_key {
         if let Ok(existing) = task_by_idempotency_key(&tx, key) {
-            tx.commit().map_err(|e| format!("DB error: {e}"))?;
-            emit_receipt(
-                conn,
+            emit_receipt_in_tx(
+                &tx,
                 "fleet_task_create",
                 Some(&created_by),
                 Some(&existing.id),
                 "deduplicated retry",
-            );
+            )?;
+            tx.commit().map_err(|e| format!("DB error: {e}"))?;
             return Ok(existing);
         }
     }
@@ -447,15 +457,14 @@ pub fn create_task(
     } else {
         task_by_id(&tx, &id)?
     };
-    tx.commit().map_err(|e| format!("DB error: {e}"))?;
-
-    emit_receipt(
-        conn,
+    emit_receipt_in_tx(
+        &tx,
         "fleet_task_create",
         Some(&created_by),
         Some(&task.id),
         &format!("created task '{}'", task.title),
-    );
+    )?;
+    tx.commit().map_err(|e| format!("DB error: {e}"))?;
     Ok(task)
 }
 
@@ -553,15 +562,15 @@ pub fn claim_task(conn: &Connection, node: &str, actor: &str) -> Result<Option<F
     }
 
     let task = task_by_id(&tx, &id)?;
-    tx.commit().map_err(|e| format!("DB error: {e}"))?;
-    tracing::info!(task_id = %task.id, node = %node, actor = %actor, "fleet task claimed");
-    emit_receipt(
-        conn,
+    emit_receipt_in_tx(
+        &tx,
         "fleet_task_claim",
         Some(&task.created_by),
         Some(&task.id),
         &format!("claimed by node {node} as {actor}"),
-    );
+    )?;
+    tx.commit().map_err(|e| format!("DB error: {e}"))?;
+    tracing::info!(task_id = %task.id, node = %node, actor = %actor, "fleet task claimed");
     Ok(Some(task))
 }
 
@@ -592,15 +601,14 @@ pub fn complete_task(
     )
     .map_err(|e| format!("DB error: {e}"))?;
     let task = task_by_id(&tx, id)?;
-    tx.commit().map_err(|e| format!("DB error: {e}"))?;
-
-    emit_receipt(
-        conn,
+    emit_receipt_in_tx(
+        &tx,
         "fleet_task_complete",
         Some(&task.created_by),
         Some(&task.id),
         &format!("task completed by {actor}"),
-    );
+    )?;
+    tx.commit().map_err(|e| format!("DB error: {e}"))?;
     Ok(task)
 }
 
@@ -646,16 +654,15 @@ pub fn fail_task(
     )
     .map_err(|e| format!("DB error: {e}"))?;
     let task = task_by_id(&tx, id)?;
-    tx.commit().map_err(|e| format!("DB error: {e}"))?;
-
-    tracing::info!(task_id = %id, attempts, retry, actor = %actor, "fleet task failed");
-    emit_receipt(
-        conn,
+    emit_receipt_in_tx(
+        &tx,
         "fleet_task_fail",
         Some(&task.created_by),
         Some(id),
         &format!("failure {attempts}/{} by {actor}: {error}", current.max_attempts),
-    );
+    )?;
+    tx.commit().map_err(|e| format!("DB error: {e}"))?;
+    tracing::info!(task_id = %id, attempts, retry, actor = %actor, "fleet task failed");
     Ok(task)
 }
 
@@ -681,15 +688,14 @@ pub fn cancel_task(conn: &Connection, id: &str, actor: &str) -> Result<FleetTask
     )
     .map_err(|e| format!("DB error: {e}"))?;
     let task = task_by_id(&tx, id)?;
-    tx.commit().map_err(|e| format!("DB error: {e}"))?;
-
-    emit_receipt(
-        conn,
+    emit_receipt_in_tx(
+        &tx,
         "fleet_task_cancel",
         Some(&task.created_by),
         Some(&task.id),
         &format!("task cancelled by {actor}"),
-    );
+    )?;
+    tx.commit().map_err(|e| format!("DB error: {e}"))?;
     Ok(task)
 }
 

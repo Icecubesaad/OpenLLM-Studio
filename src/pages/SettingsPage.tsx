@@ -31,6 +31,7 @@ import { StarterKitsPanel } from '../components/Enterprise/StarterKitsPanel';
 import { PersonaSwitcher } from '../components/Personas/PersonaSwitcher';
 import { AboutTab } from '../components/settings/AboutTab';
 import { Button, LoadingRows, Notice, PageHeader, UnsavedBar, cx, useSaveState } from '../components/settings/SettingsKit';
+import { reopenPrivateAiSetup } from '../components/Onboarding/PrivateAiSetup';
 import { useHardwareInfo } from '../hooks/useHardwareInfo';
 import { useOptimizationSettings } from '../hooks/useOptimizationSettings';
 import { useHfToken } from '../hooks/useHfToken';
@@ -164,6 +165,13 @@ export function SettingsPage() {
     setDraft(null);
     save.reset();
   };
+
+  /** Clear the one-time flag and ask the shell to mount the wizard again.
+   *  Works from either terminal flag state (`skipped` or `done`). */
+  const handleReopenPrivateAiSetup = useCallback(() => {
+    reopenPrivateAiSetup();
+    window.dispatchEvent(new Event('navigate-to-private-ai-setup'));
+  }, []);
 
   const handleSelectGpu = async (gpuName: string | null) => {
     if (!settings) return;
@@ -362,6 +370,23 @@ export function SettingsPage() {
           {activeTab === 'team' && (
             <div>
               <TeamEnterpriseTab enforcement={enforcement} onEnforcementChange={setEnforcement} />
+              <div className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[rgba(250,249,245,0.07)] bg-[rgba(250,249,245,0.02)] px-4 py-3">
+                <div>
+                  <h3 className="text-[13px] font-medium text-[#e8e4dc]">Private AI setup</h3>
+                  <p className="mt-0.5 max-w-[64ch] text-[12.5px] text-[#a09d96]">
+                    Revisit the wizard that issues your sandbox and production keys. Reopening works whether setup was finished or skipped.
+                  </p>
+                </div>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={handleReopenPrivateAiSetup}
+                  data-testid="settings-reopen-private-ai-setup"
+                  className="min-h-11 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+                >
+                  Reopen private AI setup
+                </Button>
+              </div>
               <section className="mt-10 border-t border-[rgba(250,249,245,0.08)] pt-8" aria-label="ADOPT tools">
                 <div className="mb-4">
                   <h2 className="font-display text-[24px] leading-tight tracking-display text-[#faf9f5]">ADOPT tools</h2>

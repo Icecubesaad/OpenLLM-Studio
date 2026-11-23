@@ -6,9 +6,11 @@
 //! `team_identity` table. A local `user_profile` email is treated as an
 //! *untrusted claim* and is never sufficient on its own to grant power.
 
+use crate::audit_logger::AuditSeverity;
 use crate::error::AppError;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use uuid::Uuid;
@@ -31,6 +33,50 @@ VALUES (1, '', 0, 0);
 pub fn ensure_rbac_schema(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(RBAC_SCHEMA_SQL).map_err(|e| format!("RBAC schema error: {e}"))
 }
+
+/// Defensively add the promotion-receipt binding columns to `gateway_client_keys`.
+///
+/// SQLite has no `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`, so the live schema
+/// is inspected first. This runs on every startup (and on every governance DB
+/// open) so databases created by older builds converge without a destructive
+/// migration. Mirrored by `migrations/046_promotion_atomic.sql`.
+pub fn ensure_gateway_receipt_binding_schema(conn: &Connection) -> Result<(), String> {
+    gateway::ensure_gateway_schema(conn)?;
+
+    let mut stmt = conn
+        .prepare("PRAGMA table_info(gateway_client_keys)")
+        .map_err(|e| format!("DB error: {e}"))?;
+    let present: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| format!("DB error: {e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("DB error: {e}"))?;
+    drop(stmt);
+
+    for (name, definition) in [
+        ("intake_id", "TEXT"),
+        ("approval_json", "TEXT"),
+        ("namespace", "TEXT"),
+        ("retention_days", "INTEGER"),
+    ] {
+        if !present.iter().any(|column| column == name) {
+            conn.execute(
+                &format!("ALTER TABLE gateway_client_keys ADD COLUMN {name} {definition}"),
+                [],
+            )
+            .map_err(|e| format!("DB error: {e}"))?;
+        }
+    }
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_gateway_client_keys_intake \
+             ON gateway_client_keys(intake_id);",
+    )
+    .map_err(|e| format!("DB error: {e}"))
+}
+
+/// Approval state of a use-case intake. Kept local so this module stays
+/// self-contained when compiled outside the migration path.
+const APPROVED_STATUS: &str = "approved";
 
 // ---------------------------------------------------------------------------
 // Roles & permissions
@@ -594,6 +640,7 @@ pub fn open_governance_db(db_path: &Path) -> Result<Connection, String> {
         .map_err(|e| format!("DB error: {e}"))?;
     ensure_rbac_schema(&conn)?;
     gateway::ensure_gateway_schema(&conn)?;
+    ensure_gateway_receipt_binding_schema(&conn)?;
     Ok(conn)
 }
 
@@ -807,35 +854,122 @@ pub fn check_sso_enforcement(
     })
 }
 
-#[tauri::command(rename_all = "snake_case")]
-pub fn gateway_create_client_key(
-    db_path: tauri::State<'_, std::path::PathBuf>,
+/// Create a client key with optional promotion-receipt binding.
+///
+/// This is the Tauri-free core of `gateway_create_client_key`: the caller has
+/// already resolved and authorized the actor. When an intake/approval is
+/// supplied, the intake must exist and be `approved`, and the key insert plus
+/// the signed `gateway_key_issued` receipt share one DB transaction — a failure
+/// rolls both back, so a promoted key can never exist without its receipt.
+#[allow(clippy::too_many_arguments)]
+pub fn create_gateway_client_key_bound(
+    conn: &Connection,
+    actor: Option<&str>,
     name: String,
     scopes: Option<Vec<String>>,
     token_budget: Option<i64>,
     rate_limit_per_min: Option<i64>,
-    claimed_email: Option<String>,
-) -> Result<GatewayKeyCreated, String> {
-    let conn = open_governance_db(db_path.as_path())?;
-    let claim = resolve_claim(&conn, claimed_email);
-    require_permission(&conn, &claim, Permission::GatewayKeyManage).map_err(|e| e.to_string())?;
+    intake_id: Option<String>,
+    approval_json: Option<String>,
+    namespace: Option<String>,
+    retention_days: Option<i64>,
+) -> Result<GatewayKeyCreated, AppError> {
+    ensure_gateway_receipt_binding_schema(conn).map_err(AppError::RuntimeError)?;
 
     let name = name.trim().to_string();
     if name.is_empty() {
-        return Err("Client key name must not be empty".to_string());
+        return Err(AppError::RuntimeError(
+            "Client key name must not be empty".to_string(),
+        ));
     }
     let scopes = scopes
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| vec!["inference:chat".to_string(), "models:read".to_string()]);
-    let scopes_json = serde_json::to_string(&scopes).map_err(|e| e.to_string())?;
+    let scopes_json = serde_json::to_string(&scopes)?;
+
+    // Digest the approval payload without logging its contents. The signed
+    // receipt carries the digest, not the potentially sensitive approval body.
+    let approval_digest = match approval_json.as_deref() {
+        Some(raw) => {
+            let value: serde_json::Value = serde_json::from_str(raw)?;
+            if !value.is_object() {
+                return Err(AppError::RuntimeError(
+                    "approval_json must be a JSON object".to_string(),
+                ));
+            }
+            Some(hex::encode(Sha256::digest(raw.as_bytes())))
+        }
+        None => None,
+    };
+
+    let mut intake_id = intake_id
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    // Allow a caller to send only approval_json when the approval record itself
+    // identifies the intake.
+    if intake_id.is_none() {
+        if let Some(raw) = approval_json.as_deref() {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) {
+                intake_id = value
+                    .get("intake_id")
+                    .or_else(|| value.get("use_case_id"))
+                    .or_else(|| value.get("id"))
+                    .and_then(|entry| entry.as_str())
+                    .map(|value| value.trim().to_string())
+                    .filter(|value| !value.is_empty());
+            }
+        }
+    }
+    let binding_required = intake_id.is_some() || approval_json.is_some();
+
+    if let Some(id) = intake_id.as_deref() {
+        // Product tables may be missing on a partially upgraded install; the
+        // migration is idempotent and never deletes intake data.
+        conn.execute_batch(include_str!("../migrations/045_product_layer.sql"))?;
+        let status: Option<String> = conn
+            .query_row(
+                "SELECT status FROM use_cases WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let status = status.ok_or_else(|| {
+            AppError::RuntimeError(format!("Intake '{id}' not found; refusing to issue a gateway key"))
+        })?;
+        if !status.trim().eq_ignore_ascii_case(APPROVED_STATUS) {
+            return Err(AppError::RuntimeError(format!(
+                "Intake '{id}' must be approved before a gateway key can be issued (current status: {status})"
+            )));
+        }
+        // An approval payload that names a different intake must never be bound
+        // to this key.
+        if let Some(raw) = approval_json.as_deref() {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) {
+                if let Some(embedded) = value.get("intake_id").and_then(|entry| entry.as_str()) {
+                    if embedded.trim() != id {
+                        return Err(AppError::RuntimeError(
+                            "approval_json intake_id does not match intake_id".to_string(),
+                        ));
+                    }
+                }
+            }
+        }
+    } else if approval_json.is_some() {
+        return Err(AppError::RuntimeError(
+            "approval_json must identify an intake_id (directly or as 'id')".to_string(),
+        ));
+    }
+
     let raw = format!("ollm_live_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let id = Uuid::new_v4().to_string();
     let created_at = chrono::Utc::now().to_rfc3339();
 
-    conn.execute(
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
         "INSERT INTO gateway_client_keys
-         (id, name, key_hash, scopes, token_budget, tokens_used, rate_limit_per_min, created_at, revoked_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7, NULL)",
+         (id, name, key_hash, scopes, token_budget, tokens_used, rate_limit_per_min,
+          created_at, revoked_at, intake_id, approval_json, namespace, retention_days)
+         VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7, NULL, ?8, ?9, ?10, ?11)",
         params![
             id,
             name,
@@ -843,10 +977,34 @@ pub fn gateway_create_client_key(
             scopes_json,
             token_budget,
             rate_limit_per_min,
-            created_at
+            created_at,
+            intake_id,
+            approval_json,
+            namespace,
+            retention_days
         ],
-    )
-    .map_err(|e| format!("DB error: {e}"))?;
+    )?;
+
+    if binding_required {
+        let details = serde_json::json!({
+            "namespace": &namespace,
+            "retention_days": &retention_days,
+            "approval_sha256": &approval_digest,
+            "intake_id": &intake_id,
+            "key_id": &id,
+            "key_name": &name,
+        })
+        .to_string();
+        crate::evidence::emit_receipt_in_tx(
+            &tx,
+            "gateway_key_issued",
+            AuditSeverity::Info,
+            actor,
+            intake_id.as_deref(),
+            &details,
+        )?;
+    }
+    tx.commit()?;
 
     Ok(GatewayKeyCreated {
         id,
@@ -857,6 +1015,40 @@ pub fn gateway_create_client_key(
         rate_limit_per_min,
         created_at,
     })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn gateway_create_client_key(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    name: String,
+    scopes: Option<Vec<String>>,
+    token_budget: Option<i64>,
+    rate_limit_per_min: Option<i64>,
+    claimed_email: Option<String>,
+    intake_id: Option<String>,
+    approval_json: Option<String>,
+    namespace: Option<String>,
+    retention_days: Option<i64>,
+) -> Result<GatewayKeyCreated, String> {
+    let conn = open_governance_db(db_path.as_path())?;
+    let claim = resolve_claim(&conn, claimed_email);
+    require_permission(&conn, &claim, Permission::GatewayKeyManage).map_err(|e| e.to_string())?;
+
+    create_gateway_client_key_bound(
+        &conn,
+        Some(&claim),
+        name,
+        scopes,
+        token_budget,
+        rate_limit_per_min,
+        intake_id,
+        approval_json,
+        namespace,
+        retention_days,
+    )
+    // AppError is the internal verification/error type; the IPC boundary keeps
+    // the historical `String` error contract so existing callers are unchanged.
+    .map_err(|error| error.to_string())
 }
 
 #[tauri::command(rename_all = "snake_case")]

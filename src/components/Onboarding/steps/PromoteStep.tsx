@@ -89,7 +89,13 @@ export function PromoteStep({
             </Button>
             {prodStatus === 'error' && (
               <div className="mt-3">
-                <Notice tone="danger" title="Production key not created" action={<Button size="sm" onClick={onCreateProdKey}>Try again</Button>}>
+                <Notice
+                  tone="danger"
+                  title={prodError?.includes('approval record missing')
+                    ? 'Production key not issued — approval record missing'
+                    : 'Production key not issued'}
+                  action={<Button size="sm" onClick={onCreateProdKey}>Try again</Button>}
+                >
                   {prodError ?? 'Key creation failed.'} The sandbox key is unaffected.
                 </Notice>
               </div>
@@ -105,6 +111,16 @@ export function PromoteStep({
             <code className="mt-3 block break-all rounded-lg bg-[rgba(0,0,0,0.3)] px-3 py-2 font-mono text-[12.5px] text-[#f0c1b0]" data-testid="pas-prod-key">
               {prodKey.key}
             </code>
+            <dl className="mt-3 grid gap-2 sm:grid-cols-2" data-testid="pas-prod-receipt">
+              <Row label="Correlation ID" value={prodKey.id} mono />
+              <Row label="Issued at" value={prodKey.createdAt} mono />
+              <Row label="Namespace" value={`private-prod/${artifact?.intake.owner || 'owner'}`} mono />
+              <Row label="Approval intake" value={artifact?.intake.id ?? ''} mono />
+              <Row label="Retention" value="90 days" />
+            </dl>
+            <p className="mt-2 text-[12px] leading-relaxed text-[#8a877f]">
+              Receipt above ties this key to the approval record. Keep the correlation ID for audit.
+            </p>
           </div>
         )}
       </div>
@@ -112,11 +128,13 @@ export function PromoteStep({
   );
 }
 
-function Row({ label, value }: { label: string; value: string }) {
+function Row({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
   return (
     <div className="rounded-xl border border-[rgba(250,249,245,0.06)] bg-[rgba(250,249,245,0.03)] px-3.5 py-2.5">
       <dt className="text-[12px] text-[#a09d96]">{label}</dt>
-      <dd className="mt-1 truncate text-[13px] text-[#faf9f5]">{value || '—'}</dd>
+      <dd className={`mt-1 truncate text-[13px] text-[#faf9f5] ${mono ? 'font-mono text-[12px]' : ''}`}>
+        {value || '—'}
+      </dd>
     </div>
   );
 }
