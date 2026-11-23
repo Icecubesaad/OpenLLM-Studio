@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useMemo } from 'react';
+import { useEffect, useState, useCallback, useMemo, useRef, type KeyboardEvent } from 'react';
 import { readWorkspaceFile, writeWorkspaceFile } from '../../lib/coding/tauri';
 import { MEMORY_PATH } from '../../lib/coding/memory';
 import {
@@ -38,6 +38,9 @@ const memoryDraftKey = (root: string) => `openllm.memoryDraft.v1:${root.trim().t
 
 type MemoryTab = 'recalled' | 'notes';
 
+/** Render order of the tablist below — keep in sync with the JSX. */
+const MEMORY_TABS: MemoryTab[] = ['recalled', 'notes'];
+
 export function MemoryPanel({ workspaceRoot }: MemoryPanelProps) {
   // Default to the editable notes, then switch to the agent's remembered facts
   // once we know there are any. That keeps the panel useful on a fresh project
@@ -49,6 +52,22 @@ export function MemoryPanel({ workspaceRoot }: MemoryPanelProps) {
     setTabPinnedByUser(true);
     setTab(next);
   }, []);
+
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  // Roving tabindex + arrow/Home/End navigation, mirroring SettingsPage.tsx.
+  const handleTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    const last = MEMORY_TABS.length - 1;
+    let next = -1;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') next = index === last ? 0 : index + 1;
+    else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') next = index === 0 ? last : index - 1;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = last;
+    if (next < 0) return;
+    e.preventDefault();
+    selectTab(MEMORY_TABS[next]);
+    tabRefs.current[next]?.focus();
+  };
 
   // ── Notes (.openllm/memory.md) — human-authored, editable ──
   const [content, setContent] = useState('');
@@ -233,15 +252,21 @@ export function MemoryPanel({ workspaceRoot }: MemoryPanelProps) {
           aria-label="Memory sections"
         >
           <TabButton
+            id="memory-tab-recalled"
             active={tab === 'recalled'}
             onClick={() => selectTab('recalled')}
+            onKeyDown={(e) => handleTabKeyDown(e, 0)}
+            buttonRef={(el) => { tabRefs.current[0] = el; }}
             label="Agent memory"
             count={facts.length}
             controls="memory-panel-recalled"
           />
           <TabButton
+            id="memory-tab-notes"
             active={tab === 'notes'}
             onClick={() => selectTab('notes')}
+            onKeyDown={(e) => handleTabKeyDown(e, 1)}
+            buttonRef={(el) => { tabRefs.current[1] = el; }}
             label="Notes"
             dot={dirty}
             controls="memory-panel-notes"
@@ -275,7 +300,13 @@ export function MemoryPanel({ workspaceRoot }: MemoryPanelProps) {
 
       {/* ── Agent memory tab ── */}
       {tab === 'recalled' && (
-        <div id="memory-panel-recalled" role="tabpanel" className="flex-1 min-h-0 flex flex-col min-w-0">
+        <div
+          id="memory-panel-recalled"
+          role="tabpanel"
+          aria-labelledby="memory-tab-recalled"
+          tabIndex={0}
+          className="flex-1 min-h-0 flex flex-col min-w-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+        >
           {facts.length > 0 && (
             <div className="flex-shrink-0 px-3 pt-2.5">
               <input
@@ -339,7 +370,13 @@ export function MemoryPanel({ workspaceRoot }: MemoryPanelProps) {
 
       {/* ── Notes tab ── */}
       {tab === 'notes' && (
-        <div id="memory-panel-notes" role="tabpanel" className="flex-1 min-h-0 flex flex-col min-w-0">
+        <div
+          id="memory-panel-notes"
+          role="tabpanel"
+          aria-labelledby="memory-tab-notes"
+          tabIndex={0}
+          className="flex-1 min-h-0 flex flex-col min-w-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+        >
           {loading ? (
             <div className="flex items-center justify-center h-full gap-2 text-[12px] text-[#6c6a64]">
               <Spinner />
@@ -375,15 +412,21 @@ export function MemoryPanel({ workspaceRoot }: MemoryPanelProps) {
 }
 
 function TabButton({
+  id,
   active,
   onClick,
+  onKeyDown,
+  buttonRef,
   label,
   count,
   dot,
   controls,
 }: {
+  id: string;
   active: boolean;
   onClick: () => void;
+  onKeyDown: (e: KeyboardEvent<HTMLButtonElement>) => void;
+  buttonRef: (el: HTMLButtonElement | null) => void;
   label: string;
   count?: number;
   dot?: boolean;
@@ -391,11 +434,15 @@ function TabButton({
 }) {
   return (
     <button
+      ref={buttonRef}
       type="button"
       role="tab"
+      id={id}
       aria-selected={active}
       aria-controls={controls}
+      tabIndex={active ? 0 : -1}
       onClick={onClick}
+      onKeyDown={onKeyDown}
       className={`flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] ${
         active
           ? 'bg-[rgba(193,95,60,0.16)] text-[#e8e4dc]'

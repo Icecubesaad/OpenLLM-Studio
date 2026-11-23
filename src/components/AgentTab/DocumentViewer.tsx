@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef, type KeyboardEvent } from 'react';
 import { readWorkspaceFile, listWorkspaceFiles } from '../../lib/coding/tauri';
 import { FileIcon } from '../../lib/coding/fileIcons';
 import { Streamdown } from 'streamdown';
@@ -39,6 +39,7 @@ export function DocumentViewer({
   const [showFilePicker, setShowFilePicker] = useState(false);
   const [copied, setCopied] = useState(false);
   const filePickerRef = useRef<HTMLDivElement>(null);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   useEffect(() => {
     if (!showFilePicker) return;
@@ -158,56 +159,91 @@ export function DocumentViewer({
     }
   }, [activeContent]);
 
+  const activeTabIndex = tabs.findIndex((t) => t.path === activeTabPath);
+
+  // Roving tabindex for the document tablist — same pattern as SettingsPage.tsx.
+  // Arrow keys wrap, Home/End jump to the first/last tab, and focus follows
+  // selection so the active tab is always the single tab stop in the tablist.
+  const handleTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    const last = tabs.length - 1;
+    if (last < 0) return;
+    let next = -1;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') next = index === last ? 0 : index + 1;
+    else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') next = index === 0 ? last : index - 1;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = last;
+    if (next < 0) return;
+    e.preventDefault();
+    onSelectTab(tabs[next].path);
+    tabRefs.current[next]?.focus();
+  };
+
   return (
     <div className="w-full h-full flex flex-col bg-[#1a1a18] text-[#e8e4dc] select-text overflow-hidden">
       {/* ─── Top Tabs Strip (Image 2 style) ─── */}
       <div className="flex items-center h-9 px-1.5 bg-[#0e0e0d] border-b border-[rgba(250,249,245,0.06)] overflow-x-auto no-scrollbar gap-1 flex-shrink-0">
-        <div
-          role="tablist"
-          aria-label="Open documents"
-          className="flex items-center gap-1 min-w-0 flex-1 overflow-x-auto no-scrollbar"
-        >
-          {tabs.map((tab) => {
-            const isActive = tab.path === activeTabPath;
-            return (
-              <div
-                key={tab.path}
-                className={`group flex items-center gap-1 px-1 py-0.5 rounded-md text-[12px] transition-all duration-150 border max-w-[150px] shrink-0 ${
-                  isActive
-                    ? 'bg-[#1a1a18] text-[#faf9f5] border-[rgba(250,249,245,0.08)] shadow-sm font-medium'
-                    : 'text-[#a09d96] hover:text-[#c0bdb6] hover:bg-[rgba(250,249,245,0.03)] border-transparent'
-                }`}
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={isActive}
-                  onClick={() => onSelectTab(tab.path)}
-                  className="flex items-center gap-1.5 min-w-0 flex-1 px-1.5 py-0.5 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] rounded"
-                  title={tab.path}
+        <div className="flex items-center gap-1 min-w-0 flex-1 overflow-x-auto no-scrollbar">
+          {/*
+            `contents` keeps the tablist semantics (it owns only tab buttons)
+            without adding a layout box, so the close buttons below can be
+            siblings in the same flex row. CSS `order` interleaves tab + close.
+          */}
+          <div role="tablist" aria-label="Open documents" className="contents">
+            {tabs.map((tab, i) => {
+              const isActive = tab.path === activeTabPath;
+              return (
+                <div
+                  key={tab.path}
+                  role="presentation"
+                  style={{ order: i * 2 }}
+                  className={`flex items-center px-1 py-0.5 rounded-md text-[12px] transition-all duration-150 border max-w-[150px] shrink-0 ${
+                    isActive
+                      ? 'bg-[#1a1a18] text-[#faf9f5] border-[rgba(250,249,245,0.08)] shadow-sm font-medium'
+                      : 'text-[#a09d96] hover:text-[#c0bdb6] hover:bg-[rgba(250,249,245,0.03)] border-transparent'
+                  }`}
                 >
-                  <FileIcon path={tab.path} className="w-3.5 h-3.5 shrink-0 opacity-80" />
-                  <span className="truncate flex-1 min-w-0">
-                    {tab.title || tab.path.split(/[\\/]/).pop() || tab.path}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onCloseTab(tab.path)}
-                  className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:text-[#e07070] rounded p-0.5 transition-opacity focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
-                  title={`Close ${tab.title || tab.path}`}
-                  aria-label={`Close ${tab.title || tab.path}`}
-                >
-                  <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                  </svg>
-                </button>
-              </div>
-            );
-          })}
+                  <button
+                    ref={(el) => { tabRefs.current[i] = el; }}
+                    type="button"
+                    role="tab"
+                    id={`document-tab-${i}`}
+                    aria-selected={isActive}
+                    aria-controls="document-panel"
+                    tabIndex={isActive || (!activeTabPath && i === 0) ? 0 : -1}
+                    onClick={() => onSelectTab(tab.path)}
+                    onKeyDown={(e) => handleTabKeyDown(e, i)}
+                    className="flex items-center gap-1.5 min-w-0 flex-1 px-1.5 py-0.5 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] rounded"
+                    title={tab.path}
+                  >
+                    <FileIcon path={tab.path} className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                    <span className="truncate flex-1 min-w-0">
+                      {tab.title || tab.path.split(/[\\/]/).pop() || tab.path}
+                    </span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Close buttons are OUTSIDE the tablist — they are not tabs. */}
+          {tabs.map((tab, i) => (
+            <button
+              key={`close-${tab.path}`}
+              type="button"
+              style={{ order: i * 2 + 1 }}
+              onClick={() => onCloseTab(tab.path)}
+              className="opacity-50 hover:opacity-100 hover:text-[#e07070] rounded p-0.5 transition-opacity shrink-0 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+              title={`Close ${tab.title || tab.path}`}
+              aria-label={`Close ${tab.title || tab.path}`}
+            >
+              <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+              </svg>
+            </button>
+          ))}
 
           {/* Add / open tab button */}
-          <div className="relative" ref={filePickerRef}>
+          <div className="relative shrink-0" ref={filePickerRef} style={{ order: tabs.length * 2 }}>
             <button
               type="button"
               onClick={() => setShowFilePicker(!showFilePicker)}
@@ -308,8 +344,14 @@ export function DocumentViewer({
         </div>
       )}
 
-      {/* ─── Document Content View ─── */}
-      <div className="flex-1 min-h-0 min-w-0 overflow-y-auto p-4 select-text">
+      {/* ─── Document Content View (tabpanel for the document tablist) ─── */}
+      <div
+        id="document-panel"
+        role="tabpanel"
+        aria-labelledby={activeTabIndex >= 0 ? `document-tab-${activeTabIndex}` : undefined}
+        tabIndex={0}
+        className="flex-1 min-h-0 min-w-0 overflow-y-auto p-4 select-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+      >
         {loading && (
           <div className="flex items-center justify-center h-full text-[12px] text-[#6c6a64]">
             <div className="w-4 h-4 mr-2 border-2 border-[#C15F3C] border-t-transparent rounded-full animate-spin" />

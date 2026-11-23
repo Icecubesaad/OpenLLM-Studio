@@ -268,4 +268,215 @@ mod tests {
             "Enterprise should allow Feature::Sso"
         );
     }
+
+    // -----------------------------------------------------------------------
+    // Command-boundary authorization (the real gate every B2B handler calls).
+    // These exercise `authorize_command_with` with the exact license-derived
+    // actor resolution the Tauri handlers use, for Free/Team/Enterprise.
+    // -----------------------------------------------------------------------
+
+    /// Governed DB: the signed-licence holder is an active admin, while the
+    /// editable local profile claims to be a viewer. Under governance the
+    /// signed licence must win; without one the viewer claim applies.
+    fn governed_db() -> NamedTempFile {
+        let tmp = NamedTempFile::new().unwrap();
+        init_license_db(tmp.path());
+        let conn = crate::team_host::rbac::open_governance_db(tmp.path()).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS team_members (
+                 id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+                 role TEXT NOT NULL DEFAULT 'member', status TEXT NOT NULL DEFAULT 'active',
+                 joined_at TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS user_profile (id INTEGER PRIMARY KEY, email TEXT NOT NULL);",
+        )
+        .unwrap();
+        for (id, email, role) in [
+            ("m-buyer", "buyer@example.com", "admin"),
+            ("m-viewer", "viewer@example.com", "viewer"),
+        ] {
+            conn.execute(
+                "INSERT INTO team_members (id, email, name, role, status, joined_at)
+                 VALUES (?1, ?2, ?3, ?4, 'active', '1')",
+                rusqlite::params![id, email, email, role],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO user_profile (id, email) VALUES (1, 'viewer@example.com')",
+            [],
+        )
+        .unwrap();
+        tmp
+    }
+
+    fn free_manager_at(path: &std::path::Path) -> LicenseManager {
+        let manager = crate::license_manager::test_support::manager(path.to_path_buf());
+        manager.load_from_db().unwrap();
+        manager
+    }
+
+    fn authorize(
+        path: &std::path::Path,
+        manager: &LicenseManager,
+        feature: Option<Feature>,
+        permission: crate::team_host::rbac::Permission,
+        command: &'static str,
+    ) -> crate::commands::CommandAuthorization {
+        use crate::commands::authorize_command_with;
+        let conn = crate::team_host::rbac::open_governance_db(path).unwrap();
+        authorize_command_with(&conn, Some(manager), feature, permission, command)
+    }
+
+    #[test]
+    fn ungoverned_install_allows_gated_command_with_warn() {
+        let tmp = NamedTempFile::new().unwrap();
+        init_license_db(tmp.path());
+        let manager = free_manager_at(tmp.path());
+        let decision = authorize(
+            tmp.path(),
+            &manager,
+            Some(Feature::AirGap),
+            crate::team_host::rbac::Permission::PolicyWrite,
+            "set_air_gap_mode",
+        );
+        assert!(!decision.governed);
+        assert_eq!(
+            decision.outcome,
+            crate::commands::CommandAuthorizationOutcome::AllowedUngoverned
+        );
+        assert!(decision.is_allowed());
+        assert!(decision.into_result().is_ok());
+    }
+
+    #[tokio::test]
+    async fn governed_viewer_is_denied_policy_write() {
+        let tmp = governed_db();
+        // No signed licence: the local profile claim (viewer) is authoritative.
+        let manager = free_manager_at(tmp.path());
+        let decision = authorize(
+            tmp.path(),
+            &manager,
+            Some(Feature::AirGap),
+            crate::team_host::rbac::Permission::PolicyWrite,
+            "set_air_gap_mode",
+        );
+        assert!(decision.governed);
+        assert_eq!(decision.actor, "viewer@example.com");
+        assert!(matches!(
+            decision.outcome,
+            crate::commands::CommandAuthorizationOutcome::DeniedPermission(_)
+        ));
+        assert!(decision.into_result().is_err());
+    }
+
+    #[tokio::test]
+    async fn governed_enterprise_admin_is_allowed_air_gap() {
+        let tmp = governed_db();
+        let manager = crate::license_manager::test_support::manager(tmp.path().to_path_buf());
+        manager
+            .activate(&crate::license_manager::test_support::token("ENT-test-00000000"))
+            .await
+            .unwrap();
+        let decision = authorize(
+            tmp.path(),
+            &manager,
+            Some(Feature::AirGap),
+            crate::team_host::rbac::Permission::PolicyWrite,
+            "set_air_gap_mode",
+        );
+        // The signed licence (admin) overrides the viewer-shaped local profile.
+        assert_eq!(decision.actor, "buyer@example.com");
+        assert_eq!(
+            decision.outcome,
+            crate::commands::CommandAuthorizationOutcome::Allowed
+        );
+        assert!(decision.into_result().is_ok());
+    }
+
+    #[tokio::test]
+    async fn governed_team_admin_is_denied_enterprise_feature_but_allows_team_feature() {
+        let tmp = governed_db();
+        let manager = crate::license_manager::test_support::manager(tmp.path().to_path_buf());
+        manager
+            .activate(&crate::license_manager::test_support::token("TEAM-test-00000000"))
+            .await
+            .unwrap();
+
+        let air_gap = authorize(
+            tmp.path(),
+            &manager,
+            Some(Feature::AirGap),
+            crate::team_host::rbac::Permission::PolicyWrite,
+            "set_air_gap_mode",
+        );
+        assert!(matches!(
+            air_gap.outcome,
+            crate::commands::CommandAuthorizationOutcome::DeniedTier(_)
+        ));
+        assert!(air_gap.into_result().is_err());
+
+        let dashboard = authorize(
+            tmp.path(),
+            &manager,
+            Some(Feature::TeamDashboard),
+            crate::team_host::rbac::Permission::PolicyWrite,
+            "set_team_host_persist",
+        );
+        assert_eq!(
+            dashboard.outcome,
+            crate::commands::CommandAuthorizationOutcome::Allowed
+        );
+    }
+
+    #[tokio::test]
+    async fn governed_free_admin_is_denied_air_gap_tier() {
+        let tmp = governed_db();
+        let manager = crate::license_manager::test_support::manager(tmp.path().to_path_buf());
+        // Promote the local profile to the licensed admin email so the only
+        // failing condition is the missing Enterprise tier.
+        let conn = crate::team_host::rbac::open_governance_db(tmp.path()).unwrap();
+        conn.execute("UPDATE user_profile SET email = 'buyer@example.com' WHERE id = 1", [])
+            .unwrap();
+        let decision = authorize(
+            tmp.path(),
+            &manager,
+            Some(Feature::AirGap),
+            crate::team_host::rbac::Permission::PolicyWrite,
+            "set_air_gap_mode",
+        );
+        assert_eq!(decision.actor, "buyer@example.com");
+        assert!(matches!(
+            decision.outcome,
+            crate::commands::CommandAuthorizationOutcome::DeniedTier(_)
+        ));
+        assert!(decision.into_result().unwrap_err().contains("higher tier"));
+    }
+
+    #[test]
+    fn governed_viewer_can_read_audit_but_not_write_policy() {
+        let tmp = governed_db();
+        let manager = free_manager_at(tmp.path());
+        let read = authorize(
+            tmp.path(),
+            &manager,
+            None,
+            crate::team_host::rbac::Permission::AuditRead,
+            "query_audit_events",
+        );
+        assert_eq!(
+            read.outcome,
+            crate::commands::CommandAuthorizationOutcome::Allowed
+        );
+        let write = authorize(
+            tmp.path(),
+            &manager,
+            None,
+            crate::team_host::rbac::Permission::PolicyWrite,
+            "query_audit_events",
+        );
+        assert!(matches!(
+            write.outcome,
+            crate::commands::CommandAuthorizationOutcome::DeniedPermission(_)
+        ));
+    }
 }

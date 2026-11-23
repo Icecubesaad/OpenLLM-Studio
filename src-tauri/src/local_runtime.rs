@@ -253,10 +253,19 @@ impl RuntimeManager {
             model_root,
             runtime_root: runtime_root.clone(),
             db_path,
+            // Every production client in this module must use the egress-checked
+            // redirect policy: the remote-host health checks below gate the
+            // initial URL, and the policy re-gates *each* redirect hop so a 302
+            // to a denied host can never open a socket. Never fall back to a
+            // bare `Client::new()` (its default redirect policy is ungated).
             client: reqwest::Client::builder()
                 .connect_timeout(std::time::Duration::from_secs(10))
+                .redirect(crate::egress::egress_checked_redirect_policy())
                 .build()
-                .unwrap_or_else(|_| reqwest::Client::new()),
+                .unwrap_or_else(|error| {
+                    tracing::warn!("[local_runtime] timed client build failed ({error}); using egress-gated client");
+                    crate::egress::gated_client().expect("egress-gated reqwest client must build")
+                }),
             state: Arc::new(Mutex::new(None)),
             active_chat_cancel: Arc::new(StdMutex::new(HashMap::new())),
             runtime_lock: Arc::new(Mutex::new(())),
@@ -381,6 +390,9 @@ impl RuntimeManager {
         if egress_gate(&url).is_err() {
             return false;
         }
+        // `self.client` carries egress_checked_redirect_policy(), so every
+        // redirect hop is re-gated by ensure_egress_allowed before it is
+        // followed. The initial URL gate above covers the first hop.
         let timeout = std::time::Duration::from_secs(5);
         let mut request = self.client.get(&url);
         if let Some(key) = api_key {
@@ -412,6 +424,10 @@ impl RuntimeManager {
         };
 
         egress_gate(&url)?;
+        // `self.client` carries egress_checked_redirect_policy(), so each
+        // redirect hop is re-gated by ensure_egress_allowed. A blocked hop
+        // surfaces as a reqwest error whose source chain names the decision —
+        // describe_reqwest_error keeps that detail in the user-facing message.
         let timeout = std::time::Duration::from_secs(5);
         let mut request = self.client.get(&url);
         if let Some(key) = api_key {
@@ -424,7 +440,7 @@ impl RuntimeManager {
                 format!("Health check timed out after 5s: {url}")
             ))?
             .map_err(|e| crate::error::AppError::RuntimeError(
-                format!("Health check request failed for {url}: {e}")
+                format!("Health check request failed for {url}: {}", crate::egress::describe_reqwest_error(&e))
             ))?;
 
         if response.status().is_success() {

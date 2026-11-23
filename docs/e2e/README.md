@@ -1,118 +1,95 @@
 # E2E Testing for OpenLLM Studio
 
-## Overview
+## What this suite actually is
 
-This E2E test suite uses **WebdriverIO** to test the Tauri desktop application in a real native environment. The tests launch the actual app and verify:
+The E2E suite is **WebdriverIO 9 + Mocha driving the React app in headless Chrome**. It does **not** build or launch a Tauri binary, and there is no Rust backend behind it.
 
-- ✅ Native system access (RAM, VRAM detection)
-- ✅ File system operations (downloads to real directories)
-- ✅ UI interactions (navigation, forms, buttons)
-- ✅ Full application workflow
+`wdio.conf.ts` does all the setup:
 
-## Prerequisites
+- **`onPrepare`** frees port `5199`, spawns the Vite dev server directly from `node_modules/.bin` with `--strictPort`, waits for it to answer, and warms the module transform cache.
+- **`before`** calls `browser.addInitScript(...)` to install a mocked `window.__TAURI_INTERNALS__` (plus `__TAURI_EVENT_PLUGIN_INTERNALS__`) *before* app code runs. IPC commands such as `list_models`, `detect_hardware`, `get_settings`, and chat/session calls return deterministic fixtures. It also navigates to `/` with `wait: 'none'`.
+- **`onComplete`** kills the Vite process tree.
 
-1. **Build the Tauri app first:**
-   ```bash
-   npm run build:tauri
-   ```
+Consequences:
 
-2. **Tauri WebDriver support** - Tauri automatically includes WebDriver support in release builds
+- No `build:tauri` step, no Tauri WebDriver, no app-binary path to configure.
+- Native-only behaviour (real RAM/VRAM detection, real downloads, real filesystem access) is **not** covered here — the mocked IPC returns canned data for those commands.
+- Tests assert UI behaviour: navigation, forms, tablists, dialogs, rendered states.
 
-## Running Tests
+## Running the suite
 
-### Run all E2E tests:
+E2E is **manual-only** — it is not part of CI. Install dependencies once (`npm ci`), then run:
+
 ```bash
 npm run test:e2e
 ```
 
-### Build and test in one command:
-```bash
-npm run test:e2e:build
+That single command is all that is needed: it starts and stops Vite itself and launches headless Chrome. The suite uses `maxInstances: 1`, so specs run sequentially. Mocha's per-test timeout is 120s and WebdriverIO's element wait timeout is 10s to absorb cold Vite transforms.
+
+## The onboarding localStorage seed
+
+App.tsx shows the first-run onboarding overlay whenever the DB path resolves and the "done" flag is unset. A fresh Chrome profile starts with empty localStorage, so that overlay would mount over the landing page and intercept clicks on the "Chat without a project" CTA used by `navigateTo()`.
+
+To avoid that, the init script in `wdio.conf.ts` seeds the same flag the app writes in `markOnboardingDone()`:
+
+```ts
+localStorage.setItem('openllm-onboarding-v1', 'done');
 ```
 
-## Test Structure
+Every spec therefore assumes **post-onboarding** state. Do not remove this seed when adding specs, and do not write specs that depend on the first-run flow without accounting for it.
 
-```
-e2e/
-├── app.spec.ts           # Basic app launch and navigation
-├── hardware.spec.ts      # Hardware detection (RAM, VRAM)
-├── model-download.spec.ts # Model library and downloads
-└── chat.spec.ts          # Chat interface functionality
-```
+## Spec files (12)
 
-## Adding Data Test IDs
+| File | Covers |
+| --- | --- |
+| `app.spec.ts` | App boot and basic navigation |
+| `chat.spec.ts` | Chat interface |
+| `chat-agentic-regression.spec.ts` | Chat + agentic coding regressions |
+| `conversation.spec.ts` | Conversation management |
+| `enterprise.spec.ts` | Enterprise / ADOPT surfaces and team-admin tabs |
+| `hardware.spec.ts` | Hardware detection UI (mocked values) |
+| `model-download.spec.ts` | Model library |
+| `model-operations.spec.ts` | Model operations |
+| `onboarding.spec.ts` | Boot flow and settings hardware view |
+| `session-load.spec.ts` | Agentic tab session load |
+| `settings.spec.ts` | Settings page |
+| `wizard.spec.ts` | Model wizard |
 
-For more reliable tests, add `data-testid` attributes to your components:
+`e2e/helpers.ts` holds shared boot helpers. The app boots to a landing page; the sidebar only appears after clicking "Chat without a project". Use `navigateTo('chat' | 'library' | 'coding' | 'settings')` rather than assuming the shell is present. Note that the SPA is never reloaded between tests in one spec file, so state persists — helpers must tolerate being called from inside the shell.
+
+## Adding or editing tests
+
+Prefer stable `data-testid` selectors over text or deep CSS paths. Add the attribute to the component when one is missing:
 
 ```tsx
-// Example in your React components:
 <div data-testid="hardware-info">
-  <span data-testid="ram-info">RAM: {ramAmount}</span>
-  <span data-testid="vram-info">VRAM: {vramAmount}</span>
-</div>
-
-<button data-testid="download-model" onClick={handleDownload}>
-  Download
-</button>
-
-<div data-testid="chat-input">
-  <textarea placeholder="Type a message..." />
+  <span data-testid="ram-info">System memory: 32 GB</span>
 </div>
 ```
 
-## Configuration
-
-Edit `wdio.conf.ts` to customize:
-- Test timeout values
-- Log levels
-- Reporter options
-- Capabilities
-
-## Troubleshooting
-
-### App doesn't launch
-- Ensure you've built the release version: `npm run build:tauri`
-- Check the path in `wdio.conf.ts` matches your build output
-
-### Tests can't find elements
-- Add `data-testid` attributes to your components
-- Use browser DevTools to inspect element selectors
-- Increase wait timeouts if elements load slowly
-
-### WebDriver connection fails
-- Tauri includes WebDriver support automatically in release builds
-- Make sure no other instance of the app is running
-
-## Writing New Tests
+A minimal spec using the shared helpers:
 
 ```typescript
 import { browser, $, expect } from '@wdio/globals';
+import { navigateTo } from './helpers';
 
 describe('My Feature', () => {
-  it('should do something', async () => {
-    // Wait for app to be ready
-    await browser.pause(1000);
-    
-    // Find element
-    const element = await $('[data-testid="my-element"]');
-    
-    // Interact
-    await element.click();
-    
-    // Assert
-    expect(await element.isDisplayed()).toBe(true);
+  it('renders after navigating in', async () => {
+    await navigateTo('settings');
+    const el = await $('[data-testid="my-element"]');
+    await el.waitForExist();
+    await expect(el).toBeDisplayed();
   });
 });
 ```
 
-## CI/CD Integration
+If a page calls an IPC command that the mock does not handle yet, add a handler to the `handlers` map in the `before` hook of `wdio.conf.ts` (unknown commands otherwise return `[]`/`{}` by default, which can hide bugs).
 
-Add to your CI pipeline:
+## Configuration and troubleshooting
 
-```yaml
-- name: Build Tauri App
-  run: npm run build:tauri
+Edit `wdio.conf.ts` for timeouts, log level, reporters, capabilities, and the Vite port (`5199`).
 
-- name: Run E2E Tests
-  run: npm run test:e2e
-```
+- **Port 5199 busy:** `onPrepare` kills a stale listener before spawning Vite. If it still reports the port is occupied, stop the leftover process manually.
+- **Elements not found:** make sure you entered the shell through `navigateTo()`/`waitForLanding()`; the sidebar is not present on the landing page. Add a `data-testid` instead of relying on transient copy.
+- **Slow first load:** the init script boots Vite and warms key modules up front, and timeouts are generous. A genuinely cold disk can still exceed the default wait — prefer `waitForExist` over fixed `browser.pause` calls.
+- **Unexpected "empty" data:** check the mocked `handlers` in `wdio.conf.ts`. Real downloads, model files, and hardware are never present.

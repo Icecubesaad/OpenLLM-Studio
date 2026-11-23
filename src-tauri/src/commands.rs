@@ -10,6 +10,176 @@ use tauri::{Emitter, Manager};
 pub use crate::semantic_search::semantic_search_command;
 pub use crate::coding_commands::restore_agent_session;
 
+use crate::license_manager::{Feature as LicenseFeature, LicenseManager};
+use crate::team_host::rbac::{self, Permission};
+
+// ---------------------------------------------------------------------------
+// Command-boundary authorization
+// ---------------------------------------------------------------------------
+//
+// Every enterprise/B2B command below funnels through `require_command_authorization`
+// before it reads or mutates governed state. The check is deliberately at the
+// Tauri handler boundary (not only inside helper modules) so a webview caller
+// can never skip it by invoking the command directly.
+
+/// Outcome of a command-boundary authorization decision. Kept public so the
+/// unit and integration suites can assert the exact decision without needing
+/// Tauri state injection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandAuthorizationOutcome {
+    /// Governed install: actor and signed tier both satisfied.
+    Allowed,
+    /// Fresh/dev install: no governance configured, local operator allowed.
+    /// The RBAC helper still WARN-logs this allowance.
+    AllowedUngoverned,
+    /// Governance is configured but the actor lacks the required permission.
+    DeniedPermission(String),
+    /// Governance is configured but the signed tier lacks the required feature.
+    DeniedTier(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct CommandAuthorization {
+    pub command: &'static str,
+    pub governed: bool,
+    pub permission: Permission,
+    pub feature: Option<LicenseFeature>,
+    pub actor: String,
+    pub outcome: CommandAuthorizationOutcome,
+}
+
+impl CommandAuthorization {
+    pub fn is_allowed(&self) -> bool {
+        matches!(
+            self.outcome,
+            CommandAuthorizationOutcome::Allowed
+                | CommandAuthorizationOutcome::AllowedUngoverned
+        )
+    }
+
+    pub fn into_result(self) -> Result<(), String> {
+        match self.outcome {
+            CommandAuthorizationOutcome::Allowed
+            | CommandAuthorizationOutcome::AllowedUngoverned => Ok(()),
+            CommandAuthorizationOutcome::DeniedPermission(error)
+            | CommandAuthorizationOutcome::DeniedTier(error) => Err(error),
+        }
+    }
+}
+
+/// Pure authorization core. `license` is supplied by callers/tests that hold a
+/// `LicenseManager`; on a governed install the signed tier is enforced in
+/// addition to the license-derived actor's RBAC permission. On an ungoverned
+/// install the historical local-operator allowance is preserved.
+pub fn authorize_command_with(
+    conn: &Connection,
+    license: Option<&LicenseManager>,
+    feature: Option<LicenseFeature>,
+    permission: Permission,
+    command: &'static str,
+) -> CommandAuthorization {
+    // Under governance the signed licence email is authoritative; a renderer
+    // claim or editable local profile can never mint power for itself.
+    let actor = rbac::resolve_authoritative_claim(conn);
+    let governed = rbac::governance_configured(conn);
+    let permission_check = rbac::require_actor_permission(conn, &actor, permission);
+
+    let outcome = if !governed {
+        // `require_actor_permission` already emitted the WARN for the allowance.
+        CommandAuthorizationOutcome::AllowedUngoverned
+    } else if let Err(error) = permission_check {
+        CommandAuthorizationOutcome::DeniedPermission(error.to_string())
+    } else {
+        match (license, feature) {
+            (Some(manager), Some(feature)) => match manager.require_feature(feature) {
+                Ok(()) => CommandAuthorizationOutcome::Allowed,
+                Err(error) => CommandAuthorizationOutcome::DeniedTier(error),
+            },
+            _ => CommandAuthorizationOutcome::Allowed,
+        }
+    };
+
+    CommandAuthorization {
+        command,
+        governed,
+        permission,
+        feature,
+        actor,
+        outcome,
+    }
+}
+
+fn log_authorization_decision(conn: &Connection, decision: &CommandAuthorization) {
+    let (event_type, severity, summary): (&str, AuditSeverity, String) = match &decision.outcome {
+        CommandAuthorizationOutcome::Allowed => (
+            "command_authorized",
+            AuditSeverity::Info,
+            "allowed: governed actor and signed tier verified".to_string(),
+        ),
+        CommandAuthorizationOutcome::AllowedUngoverned => (
+            "command_authorized_ungoverned",
+            AuditSeverity::Warning,
+            "allowed: no governance configured; local operator permission WARN".to_string(),
+        ),
+        CommandAuthorizationOutcome::DeniedPermission(error) => (
+            "command_denied",
+            AuditSeverity::Warning,
+            format!("denied: actor lacks permission; {error}"),
+        ),
+        CommandAuthorizationOutcome::DeniedTier(error) => (
+            "command_denied",
+            AuditSeverity::Warning,
+            format!("denied: signed tier lacks feature; {error}"),
+        ),
+    };
+    let details = format!(
+        "command={} permission={} feature={:?} governed={} actor={} :: {}",
+        decision.command,
+        decision.permission.as_str(),
+        decision.feature,
+        decision.governed,
+        decision.actor,
+        summary,
+    );
+    log_audit_event(
+        conn,
+        event_type,
+        severity,
+        Some(&decision.actor),
+        None,
+        None,
+        &details,
+    );
+}
+
+/// Command-boundary gate used by every enterprise handler.
+///
+/// On a governed install this enforces both the RBAC permission and (when a
+/// feature is named) the signed licence tier. Fresh/dev installs keep their
+/// historical behaviour: the action is allowed and the allowance is recorded
+/// at WARN level in both the tracing log and the audit trail.
+pub fn require_command_authorization(
+    db_path: &Path,
+    feature: Option<LicenseFeature>,
+    permission: Permission,
+    command: &'static str,
+) -> Result<(), String> {
+    let conn = rbac::open_governance_db(db_path)?;
+    let governed = rbac::governance_configured(&conn);
+    // Building a manager from the DB is cheap and synchronous; it reads the
+    // signed token (never the plain tier column) so the tier cannot be forged.
+    let license = if governed && feature.is_some() {
+        let manager = LicenseManager::new(db_path.to_path_buf());
+        let _ = manager.load_from_db();
+        Some(manager)
+    } else {
+        None
+    };
+    let decision = authorize_command_with(&conn, license.as_ref(), feature, permission, command);
+    log_authorization_decision(&conn, &decision);
+    decision.into_result()
+}
+
 /// Return a stable machine identifier for audit and usage reports.
 /// Falls back to environment variables and ultimately "unknown".
 pub fn get_machine_id() -> String {
@@ -2985,6 +3155,12 @@ pub async fn start_team_host(
     port: Option<u16>,
     persist: Option<bool>,
 ) -> Result<String, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::TeamDashboard),
+        Permission::PolicyWrite,
+        "start_team_host",
+    )?;
     let port = port.unwrap_or(9876);
 
     // Brief lock to check if already running — release immediately
@@ -3033,8 +3209,15 @@ pub async fn start_team_host(
 /// Stop the team host server and clear any persisted auto-start config.
 #[tauri::command]
 pub async fn stop_team_host(
+    db_path: tauri::State<'_, std::path::PathBuf>,
     team_host: tauri::State<'_, std::sync::RwLock<Option<crate::team_host::TeamHost>>>,
 ) -> Result<(), String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::TeamDashboard),
+        Permission::PolicyWrite,
+        "stop_team_host",
+    )?;
     let mut host = team_host.write().map_err(|e| format!("Lock error: {e}"))?;
     if let Some(ref mut h) = *host {
         h.stop();
@@ -3045,8 +3228,15 @@ pub async fn stop_team_host(
 /// Get the team host status (running, addr, port).
 #[tauri::command]
 pub fn get_team_host_status(
+    db_path: tauri::State<'_, std::path::PathBuf>,
     team_host: tauri::State<'_, std::sync::RwLock<Option<crate::team_host::TeamHost>>>,
 ) -> Result<crate::team_host::TeamHostStatus, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::TeamDashboard),
+        Permission::FleetTaskRead,
+        "get_team_host_status",
+    )?;
     let host = team_host.read().map_err(|e| format!("Lock error: {e}"))?;
     Ok(host
         .as_ref()
@@ -3110,11 +3300,18 @@ pub async fn validate_license_periodic(
 /// subsequent chat/coding requests are routed to the host's GPU.
 #[tauri::command]
 pub async fn connect_team_host(
+    db_path: tauri::State<'_, std::path::PathBuf>,
     runtime: tauri::State<'_, crate::local_runtime::RuntimeManager>,
     team_client: tauri::State<'_, std::sync::Arc<crate::team_client::TeamClient>>,
     host: String,
     token: String,
 ) -> Result<(), String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::TeamDashboard),
+        Permission::PolicyWrite,
+        "connect_team_host",
+    )?;
     // Validate the connection before committing
     team_client.connect(host.clone(), token.clone());
     let valid = team_client.validate_connection().await
@@ -3137,9 +3334,16 @@ pub async fn connect_team_host(
 /// Disconnect from the remote team host and revert to local inference.
 #[tauri::command]
 pub async fn disconnect_team_host(
+    db_path: tauri::State<'_, std::path::PathBuf>,
     runtime: tauri::State<'_, crate::local_runtime::RuntimeManager>,
     team_client: tauri::State<'_, std::sync::Arc<crate::team_client::TeamClient>>,
 ) -> Result<(), String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::TeamDashboard),
+        Permission::PolicyWrite,
+        "disconnect_team_host",
+    )?;
     team_client.disconnect();
     runtime.set_remote_host(None, None).await;
     Ok(())
@@ -3148,9 +3352,16 @@ pub async fn disconnect_team_host(
 /// Return the locally cached team enforcement config, if any.
 #[tauri::command]
 pub async fn get_team_enforcement_config(
+    db_path: tauri::State<'_, std::path::PathBuf>,
     team_client: tauri::State<'_, std::sync::Arc<crate::team_client::TeamClient>>,
     license: tauri::State<'_, crate::license_manager::LicenseManager>,
 ) -> Result<Option<crate::team_host::TeamEnforcementConfig>, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        None,
+        Permission::FleetTaskRead,
+        "get_team_enforcement_config",
+    )?;
     license.require_feature(crate::license_manager::Feature::SettingsEnforcement)?;
     Ok(team_client.enforcement_config())
 }
@@ -3158,8 +3369,15 @@ pub async fn get_team_enforcement_config(
 /// Check whether the runtime is currently using a remote team host.
 #[tauri::command]
 pub async fn is_using_remote_host(
+    db_path: tauri::State<'_, std::path::PathBuf>,
     runtime: tauri::State<'_, crate::local_runtime::RuntimeManager>,
 ) -> Result<bool, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::TeamDashboard),
+        Permission::FleetTaskRead,
+        "is_using_remote_host",
+    )?;
     Ok(runtime.has_remote_host().await)
 }
 
@@ -3174,6 +3392,12 @@ pub async fn query_audit_events(
     db_path: tauri::State<'_, std::path::PathBuf>,
     filter: Option<crate::audit_logger::AuditFilter>,
 ) -> Result<Vec<crate::audit_logger::AuditEvent>, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::ComplianceExport),
+        Permission::AuditRead,
+        "query_audit_events",
+    )?;
     let governance = crate::team_host::rbac::open_governance_db(db_path.as_path())
         .map_err(|e| e.to_string())?;
     crate::team_host::rbac::require_actor_permission_from_profile(
@@ -3199,6 +3423,12 @@ pub async fn export_audit_events(
     filter: crate::audit_logger::AuditFilter,
     format: crate::audit_logger::AuditExportFormat,
 ) -> Result<String, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        None,
+        Permission::ComplianceExport,
+        "export_audit_events",
+    )?;
     license_manager.require_feature(crate::license_manager::Feature::ComplianceExport)?;
     let governance = crate::team_host::rbac::open_governance_db(db_path.as_path())
         .map_err(|e| e.to_string())?;
@@ -3228,6 +3458,12 @@ pub struct ReportTemplate {
 pub fn get_data_residency_config(
     db_path: tauri::State<'_, std::path::PathBuf>,
 ) -> Result<crate::it_admin::DataResidencyConfig, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::AirGap),
+        Permission::AuditRead,
+        "get_data_residency_config",
+    )?;
     crate::it_admin::get_data_residency_config(db_path.as_path())
 }
 
@@ -3237,6 +3473,12 @@ pub fn set_data_residency_config(
     db_path: tauri::State<'_, std::path::PathBuf>,
     config: crate::it_admin::DataResidencyConfig,
 ) -> Result<(), String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::AirGap),
+        Permission::PolicyWrite,
+        "set_data_residency_config",
+    )?;
     let conn = crate::team_host::rbac::open_governance_db(db_path.as_path())
         .map_err(|e| e.to_string())?;
     crate::team_host::rbac::require_actor_permission_from_profile(
@@ -3248,6 +3490,10 @@ pub fn set_data_residency_config(
 }
 
 /// Enable or disable air-gap mode and update allowed domains.
+///
+/// The Tauri handler delegates to [`set_air_gap_mode_inner`] so the exact same
+/// authorized code path can be exercised by integration tests without Tauri
+/// state injection. No state is mutated before the gate succeeds.
 #[tauri::command]
 pub fn set_air_gap_mode(
     db_path: tauri::State<'_, std::path::PathBuf>,
@@ -3255,13 +3501,36 @@ pub fn set_air_gap_mode(
     allowed_domains: Vec<String>,
     block_all_external: bool,
 ) -> Result<(), String> {
-    let mut config = crate::it_admin::get_data_residency_config(db_path.as_path())?;
+    set_air_gap_mode_inner(db_path.as_path(), enabled, allowed_domains, block_all_external)
+}
+
+/// Authorized implementation of the air-gap command.
+///
+/// CRITICAL: `PolicyWrite` (plus the Enterprise `AirGap` tier on governed
+/// installs) is required *before* any configuration write and before
+/// `egress::set_egress_policy`, which persists a permissive policy when
+/// disabling air-gap. An ungoverned caller keeps the legacy local-operator
+/// behaviour; the decision is written to the audit trail either way.
+pub fn set_air_gap_mode_inner(
+    db_path: &Path,
+    enabled: bool,
+    allowed_domains: Vec<String>,
+    block_all_external: bool,
+) -> Result<(), String> {
+    require_command_authorization(
+        db_path,
+        Some(LicenseFeature::AirGap),
+        Permission::PolicyWrite,
+        "set_air_gap_mode",
+    )?;
+
+    let mut config = crate::it_admin::get_data_residency_config(db_path)?;
     config.air_gapped = enabled;
     config.offline_mode = enabled || block_all_external;
-    crate::it_admin::set_data_residency_config(db_path.as_path(), &config)?;
+    crate::it_admin::set_data_residency_config(db_path, &config)?;
 
     // Persist allowed domains in deployment config for URL checks.
-    let conn = Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    let conn = Connection::open(db_path).map_err(|e| format!("DB error: {e}"))?;
     let _ = conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS deployment_config (
             id INTEGER PRIMARY KEY,
@@ -3295,15 +3564,39 @@ pub fn set_air_gap_mode(
     } else {
         crate::egress::set_egress_policy(crate::egress::EgressPolicy::default());
     }
+
+    // The policy write itself is auditable, not just the authorization gate.
+    log_audit_event(
+        &conn,
+        "egress_policy_set_by_air_gap_command",
+        if enabled {
+            AuditSeverity::Info
+        } else {
+            AuditSeverity::Warning
+        },
+        Some(&rbac::resolve_authoritative_claim(&conn)),
+        None,
+        None,
+        &format!(
+            "set_air_gap_mode authorized; enabled={enabled} allowlist={:?}",
+            deployment.allowed_domains
+        ),
+    );
     Ok(())
 }
 
 /// Check whether a URL is allowed under the current air-gap policy.
 #[tauri::command]
 pub fn check_url_allowed(
-    _db_path: tauri::State<'_, std::path::PathBuf>,
+    db_path: tauri::State<'_, std::path::PathBuf>,
     url: String,
 ) -> Result<bool, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::AirGap),
+        Permission::FleetTaskRead,
+        "check_url_allowed",
+    )?;
     // Delegate to the enforced egress guard. It parses URLs into normalized
     // hosts instead of substring matching, so `evil-example.com` can never
     // satisfy an allowlist entry of `example.com`. The db_path State is kept
@@ -3352,6 +3645,12 @@ mod url_allowlist_tests {
 pub fn generate_access_control_report(
     db_path: tauri::State<'_, std::path::PathBuf>,
 ) -> Result<Vec<u8>, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::ComplianceExport),
+        Permission::ComplianceExport,
+        "generate_access_control_report",
+    )?;
     let conn = Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     crate::it_admin::require_compliance_export_for_conn(&conn)?;
     let report = crate::it_admin::ComplianceSuite::access_control_snapshot(&conn)
@@ -3366,6 +3665,12 @@ pub fn generate_soc2_evidence_package(
     period_start: String,
     period_end: String,
 ) -> Result<crate::it_admin::Soc2EvidencePackage, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::CustomReportTemplates),
+        Permission::ComplianceExport,
+        "generate_soc2_evidence_package",
+    )?;
     crate::it_admin::require_compliance_export(db_path.as_path())?;
     crate::it_admin::ComplianceSuite::generate_soc2_evidence_package(
         db_path.as_path(),
@@ -3380,6 +3685,12 @@ pub fn render_custom_compliance_report(
     db_path: tauri::State<'_, std::path::PathBuf>,
     template: ReportTemplate,
 ) -> Result<String, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::CustomReportTemplates),
+        Permission::ComplianceExport,
+        "render_custom_compliance_report",
+    )?;
     crate::it_admin::require_compliance_export(db_path.as_path())?;
     let config = crate::it_admin::get_data_residency_config(db_path.as_path())?;
     let lines: Vec<String> = template.sections.iter().map(|section| match section.as_str() {
@@ -3401,6 +3712,12 @@ pub fn log_access_event(
     resource_id: String,
     action: String,
 ) -> Result<(), String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::ComplianceExport),
+        Permission::PolicyWrite,
+        "log_access_event",
+    )?;
     let conn = Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     let details = serde_json::json!({
         "resource_type": resource_type,
@@ -3428,6 +3745,12 @@ pub fn log_access_event(
 pub fn list_agent_sessions_count(
     db_path: tauri::State<'_, std::path::PathBuf>,
 ) -> Result<u64, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::UsageReportingApi),
+        Permission::FleetTaskRead,
+        "list_agent_sessions_count",
+    )?;
     let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     let count: u64 = conn
         .query_row("SELECT COUNT(*) FROM agent_sessions", [], |row| row.get(0))
@@ -3458,6 +3781,12 @@ pub(crate) fn is_team_admin(conn: &rusqlite::Connection) -> Result<bool, String>
 pub fn list_team_members(
     db_path: tauri::State<'_, std::path::PathBuf>,
 ) -> Result<Vec<TeamMember>, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::TeamDashboard),
+        Permission::SeatManage,
+        "list_team_members",
+    )?;
     let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     crate::team_seats::list_members(&conn)
 }
@@ -3470,6 +3799,12 @@ pub fn invite_team_member(
     license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
     request: InviteMemberRequest,
 ) -> Result<TeamMember, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::TeamDashboard),
+        Permission::SeatManage,
+        "invite_team_member",
+    )?;
     let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     let seat_limit = license_manager.max_seats().unwrap_or(1);
     crate::team_seats::invite_member(&conn, seat_limit, &request)
@@ -3480,6 +3815,12 @@ pub fn revoke_seat(
     db_path: tauri::State<'_, std::path::PathBuf>,
     member_id: String,
 ) -> Result<(), String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::TeamDashboard),
+        Permission::SeatManage,
+        "revoke_seat",
+    )?;
     let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     crate::team_seats::revoke_member(&conn, &member_id)
 }
@@ -3489,6 +3830,12 @@ pub fn update_member_role(
     db_path: tauri::State<'_, std::path::PathBuf>,
     request: UpdateRoleRequest,
 ) -> Result<TeamMember, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::TeamDashboard),
+        Permission::SeatManage,
+        "update_member_role",
+    )?;
     let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     crate::team_seats::set_role(&conn, &request.member_id, &request.role)
 }
@@ -3524,6 +3871,12 @@ pub struct PromptVersionEntry {
 pub fn list_prompts(
     db_path: tauri::State<'_, std::path::PathBuf>,
 ) -> Result<Vec<PromptEntry>, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::TeamDashboard),
+        Permission::FleetTaskRead,
+        "list_prompts",
+    )?;
     let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     let _ = conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS prompt_library (
@@ -3568,6 +3921,12 @@ pub fn create_prompt(
     content: String,
     category: Option<String>,
 ) -> Result<PromptEntry, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::TeamDashboard),
+        Permission::PolicyWrite,
+        "create_prompt",
+    )?;
     let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     let _ = conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS prompt_library (
@@ -3607,6 +3966,12 @@ pub fn delete_prompt(
     db_path: tauri::State<'_, std::path::PathBuf>,
     prompt_id: i64,
 ) -> Result<(), String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::TeamDashboard),
+        Permission::PolicyWrite,
+        "delete_prompt",
+    )?;
     let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     conn.execute(
         "DELETE FROM prompt_library WHERE id = ?1",
@@ -3625,6 +3990,12 @@ pub fn update_prompt(
     content: Option<String>,
     category: Option<String>,
 ) -> Result<PromptEntry, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::TeamDashboard),
+        Permission::PolicyWrite,
+        "update_prompt",
+    )?;
     let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     // Save old version to prompt_versions table before updating
     let _ = conn.execute_batch(
@@ -3669,6 +4040,12 @@ pub fn get_prompt_versions(
     db_path: tauri::State<'_, std::path::PathBuf>,
     prompt_id: i64,
 ) -> Result<Vec<PromptVersionEntry>, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::TeamDashboard),
+        Permission::FleetTaskRead,
+        "get_prompt_versions",
+    )?;
     let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     let _ = conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS prompt_versions (
@@ -3700,6 +4077,12 @@ pub fn rollback_prompt(
     prompt_id: i64,
     version: i64,
 ) -> Result<PromptEntry, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::TeamDashboard),
+        Permission::PolicyWrite,
+        "rollback_prompt",
+    )?;
     let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     // Fetch the old version
     let (name, content, category): (String, String, String) = conn.query_row(
@@ -3747,6 +4130,12 @@ pub struct PublishedModel {
 pub fn list_published_models(
     db_path: tauri::State<'_, std::path::PathBuf>,
 ) -> Result<Vec<PublishedModel>, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::SharedRegistry),
+        Permission::FleetTaskRead,
+        "list_published_models",
+    )?;
     let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     crate::team_host::ensure_team_schema(&conn)?;
 
@@ -3780,6 +4169,12 @@ pub fn publish_model_to_registry(
     name: String,
     path: String,
 ) -> Result<PublishedModel, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::SharedRegistry),
+        Permission::PolicyWrite,
+        "publish_model_to_registry",
+    )?;
     let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     crate::team_host::ensure_team_schema(&conn)?;
 
@@ -3805,6 +4200,12 @@ pub fn unpublish_model(
     db_path: tauri::State<'_, std::path::PathBuf>,
     model_id: String,
 ) -> Result<(), String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::SharedRegistry),
+        Permission::PolicyWrite,
+        "unpublish_model",
+    )?;
     let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     conn.execute(
         "DELETE FROM shared_models WHERE id = ?1",
@@ -3834,6 +4235,12 @@ pub struct SharedSessionEntry {
 pub fn list_shared_sessions(
     db_path: tauri::State<'_, std::path::PathBuf>,
 ) -> Result<Vec<SharedSessionEntry>, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::SharedSessions),
+        Permission::FleetTaskRead,
+        "list_shared_sessions",
+    )?;
     let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     crate::team_host::ensure_shared_sessions_schema(&conn)?;
 
@@ -3874,6 +4281,12 @@ pub fn share_agent_session(
     session_id: String,
     title: String,
 ) -> Result<SharedSessionEntry, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::SharedSessions),
+        Permission::PolicyWrite,
+        "share_agent_session",
+    )?;
     let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     crate::team_host::ensure_shared_sessions_schema(&conn)?;
 
@@ -3951,6 +4364,12 @@ pub fn share_agent_session_full(
     title: String,
     permission: Option<String>,
 ) -> Result<String, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::SharedSessions),
+        Permission::PolicyWrite,
+        "share_agent_session_full",
+    )?;
     let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     // Migrate legacy shared_sessions table (014_team_tables.sql) by adding newer columns
     // if they don't already exist. ALTER TABLE ADD COLUMN fails on re-run, so we ignore it.
@@ -4004,6 +4423,12 @@ pub fn get_shared_session_context(
     db_path: tauri::State<'_, std::path::PathBuf>,
     share_id: String,
 ) -> Result<SharedSessionContext, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::SharedSessions),
+        Permission::FleetTaskRead,
+        "get_shared_session_context",
+    )?;
     let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     // Get shared session metadata
     let (id, session_id, title, owner_name, model_name, status, permission, shared_at) = conn.query_row(
@@ -4055,6 +4480,12 @@ pub fn continue_shared_session(
     db_path: tauri::State<'_, std::path::PathBuf>,
     share_id: String,
 ) -> Result<String, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::SharedSessions),
+        Permission::FleetTaskRead,
+        "continue_shared_session",
+    )?;
     let ctx = get_shared_session_context_inner(db_path.as_path(), &share_id)?;
     if ctx.permission == "view" {
         return Err("This session is view-only and cannot be continued".to_string());
@@ -4089,6 +4520,12 @@ pub fn update_shared_session_permission(
     share_id: String,
     permission: String,
 ) -> Result<(), String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::SharedSessions),
+        Permission::PolicyWrite,
+        "update_shared_session_permission",
+    )?;
     if !["view", "continue", "edit"].contains(&permission.as_str()) {
         return Err("Invalid permission. Must be: view, continue, or edit".to_string());
     }
@@ -4106,6 +4543,12 @@ pub fn delete_shared_session(
     db_path: tauri::State<'_, std::path::PathBuf>,
     share_id: String,
 ) -> Result<(), String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::SharedSessions),
+        Permission::PolicyWrite,
+        "delete_shared_session",
+    )?;
     let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     conn.execute(
         "DELETE FROM shared_sessions WHERE id = ?1",
@@ -4157,6 +4600,12 @@ pub fn push_team_enforcement(
     db_path: tauri::State<'_, std::path::PathBuf>,
     config: TeamEnforcementConfig,
 ) -> Result<TeamEnforcementConfig, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::SettingsEnforcement),
+        Permission::PolicyWrite,
+        "push_team_enforcement",
+    )?;
     let host_ref = team_host
         .read()
         .map_err(|e| format!("Lock error: {e}"))?;
@@ -4177,6 +4626,12 @@ pub fn update_team_enforcement_config(
     config: TeamEnforcementConfig,
     actor: Option<String>,
 ) -> Result<TeamEnforcementConfig, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::SettingsEnforcement),
+        Permission::PolicyWrite,
+        "update_team_enforcement_config",
+    )?;
     let host_ref = team_host
         .read()
         .map_err(|e| format!("Lock error: {e}"))?;
@@ -4194,6 +4649,12 @@ pub fn update_team_enforcement_config(
 pub fn get_team_enforcement(
     db_path: tauri::State<'_, std::path::PathBuf>,
 ) -> Result<TeamEnforcementConfig, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::SettingsEnforcement),
+        Permission::FleetTaskRead,
+        "get_team_enforcement",
+    )?;
     let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     crate::team_host::get_team_enforcement_config(&conn)
 }
@@ -4212,6 +4673,12 @@ pub struct TeamEnforcementView {
 pub fn sync_team_enforcement(
     db_path: tauri::State<'_, std::path::PathBuf>,
 ) -> Result<TeamEnforcementView, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::SettingsEnforcement),
+        Permission::FleetTaskRead,
+        "sync_team_enforcement",
+    )?;
     let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     let cfg = crate::team_host::get_team_enforcement_config(&conn)?;
     Ok(TeamEnforcementView::from_config(&cfg))
@@ -4222,6 +4689,12 @@ pub fn sync_team_enforcement(
 pub fn get_enforced_restrictions(
     db_path: tauri::State<'_, std::path::PathBuf>,
 ) -> Result<TeamEnforcementView, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::SettingsEnforcement),
+        Permission::FleetTaskRead,
+        "get_enforced_restrictions",
+    )?;
     let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     let cfg = crate::team_host::get_team_enforcement_config(&conn)?;
     Ok(TeamEnforcementView::from_config(&cfg))
@@ -4286,6 +4759,12 @@ pub fn export_user_data(
     db_path: tauri::State<'_, std::path::PathBuf>,
     user_id: String,
 ) -> Result<String, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::ComplianceExport),
+        Permission::ComplianceExport,
+        "export_user_data",
+    )?;
     let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     let mut data = serde_json::json!({
         "user_id": user_id,
@@ -4346,6 +4825,12 @@ pub fn export_user_data(
 pub fn erase_user_data(
     db_path: tauri::State<'_, std::path::PathBuf>,
 ) -> Result<(), String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::ComplianceExport),
+        Permission::PolicyWrite,
+        "erase_user_data",
+    )?;
     let mut conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     crate::team_seats::require_admin_if_team(&conn)?;
     // The audit trail is kept: it records who did what and must stay
@@ -4406,6 +4891,12 @@ pub struct SeatInfo {
 pub fn list_team_seats(
     db_path: tauri::State<'_, std::path::PathBuf>,
 ) -> Result<Vec<Seat>, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::TeamDashboard),
+        Permission::SeatManage,
+        "list_team_seats",
+    )?;
     let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     let mut stmt = conn.prepare(
         "SELECT invite_token, email, status FROM team_members WHERE invite_token IS NOT NULL"
@@ -4430,6 +4921,12 @@ pub fn invite_team_seat(
     seat_name: String,
     email: Option<String>,
 ) -> Result<String, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::TeamDashboard),
+        Permission::SeatManage,
+        "invite_team_seat",
+    )?;
     let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     let email = email.filter(|e| !e.trim().is_empty()).ok_or_else(|| "Enter the invitee's email address.".to_string())?;
     let seat_limit = license_manager.max_seats().unwrap_or(1);
@@ -4451,6 +4948,12 @@ pub fn revoke_team_seat(
     db_path: tauri::State<'_, std::path::PathBuf>,
     token: String,
 ) -> Result<(), String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::TeamDashboard),
+        Permission::SeatManage,
+        "revoke_team_seat",
+    )?;
     let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     let id: String = conn
         .query_row("SELECT id FROM team_members WHERE invite_token = ?1", [&token], |r| r.get(0))
@@ -4465,6 +4968,12 @@ pub fn transfer_team_seat(
     new_seat_name: String,
     new_email: Option<String>,
 ) -> Result<String, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::TeamDashboard),
+        Permission::SeatManage,
+        "transfer_team_seat",
+    )?;
     let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     crate::team_seats::require_admin(&conn)?;
     let email = crate::team_seats::normalize_email(&new_email.unwrap_or_default())?;
@@ -4486,6 +4995,12 @@ pub fn activate_team_seat(
     db_path: tauri::State<'_, std::path::PathBuf>,
     token: String,
 ) -> Result<bool, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::TeamDashboard),
+        Permission::FleetTaskRead,
+        "activate_team_seat",
+    )?;
     let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     crate::team_seats::accept_invite(&conn, &token)
 }
@@ -4495,6 +5010,12 @@ pub fn get_seat_info(
     db_path: tauri::State<'_, std::path::PathBuf>,
     license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
 ) -> Result<SeatInfo, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::TeamDashboard),
+        Permission::FleetTaskRead,
+        "get_seat_info",
+    )?;
     let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     crate::team_seats::ensure_tables(&conn)?;
     let licensed = license_manager.max_seats().unwrap_or(1) as u32;
@@ -4511,6 +5032,12 @@ pub fn generate_gdpr_report(
     db_path: tauri::State<'_, std::path::PathBuf>,
     license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
 ) -> Result<Vec<u8>, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        None,
+        Permission::ComplianceExport,
+        "generate_gdpr_report",
+    )?;
     license_manager.require_feature(crate::license_manager::Feature::ComplianceExport)?;
     let report = crate::compliance_reports::gdpr_report(db_path.as_path())?;
     serde_json::to_vec_pretty(&report).map_err(|e| format!("Serialize error: {e}"))
@@ -4523,6 +5050,12 @@ pub fn generate_hipaa_report(
     period_start: Option<i64>,
     period_end: Option<i64>,
 ) -> Result<Vec<u8>, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        None,
+        Permission::ComplianceExport,
+        "generate_hipaa_report",
+    )?;
     license_manager.require_feature(crate::license_manager::Feature::ComplianceExport)?;
     let report = crate::compliance_reports::hipaa_report(db_path.as_path(), period_start, period_end)?;
     serde_json::to_vec_pretty(&report).map_err(|e| format!("Serialize error: {e}"))
@@ -4532,6 +5065,12 @@ pub fn generate_hipaa_report(
 pub fn generate_data_residency_report(
     db_path: tauri::State<'_, std::path::PathBuf>,
 ) -> Result<Vec<u8>, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::AirGap),
+        Permission::ComplianceExport,
+        "generate_data_residency_report",
+    )?;
     let config = crate::it_admin::get_data_residency_config(db_path.as_path())?;
     let report = serde_json::json!({
         "type": "Data Residency Report",
@@ -4549,6 +5088,12 @@ pub fn generate_data_residency_report(
 pub fn list_shared_inference_endpoints(
     db_path: tauri::State<'_, std::path::PathBuf>,
 ) -> Result<Vec<crate::team_host::SharedInferenceEndpoint>, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::SharedRegistry),
+        Permission::FleetTaskRead,
+        "list_shared_inference_endpoints",
+    )?;
     let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     crate::team_host::list_shared_inference_endpoints(&conn)
 }
@@ -4559,6 +5104,12 @@ pub fn save_shared_inference_endpoint(
     db_path: tauri::State<'_, std::path::PathBuf>,
     mut endpoint: crate::team_host::SharedInferenceEndpoint,
 ) -> Result<crate::team_host::SharedInferenceEndpoint, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::SharedRegistry),
+        Permission::PolicyWrite,
+        "save_shared_inference_endpoint",
+    )?;
     let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     let now = chrono::Utc::now().timestamp_millis();
     if endpoint.created_at == 0 {
@@ -4575,6 +5126,12 @@ pub fn delete_shared_inference_endpoint(
     db_path: tauri::State<'_, std::path::PathBuf>,
     id: String,
 ) -> Result<(), String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::SharedRegistry),
+        Permission::PolicyWrite,
+        "delete_shared_inference_endpoint",
+    )?;
     let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     crate::team_host::delete_shared_inference_endpoint(&conn, &id)
 }
@@ -4589,6 +5146,12 @@ pub fn get_usage_stats(
     db_path: tauri::State<'_, std::path::PathBuf>,
     query: Option<crate::usage_tracker::UsageQuery>,
 ) -> Result<crate::usage_tracker::UsageStats, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::UsageReportingApi),
+        Permission::AuditRead,
+        "get_usage_stats",
+    )?;
     crate::usage_tracker::UsageTracker::get_stats(
         db_path.as_path(),
         &query.unwrap_or(crate::usage_tracker::UsageQuery {
@@ -4606,6 +5169,12 @@ pub fn get_usage_stats(
 pub fn get_usage_by_member(
     db_path: tauri::State<'_, std::path::PathBuf>,
 ) -> Result<Vec<crate::usage_tracker::UsageByMember>, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::UsageReportingApi),
+        Permission::AuditRead,
+        "get_usage_by_member",
+    )?;
     crate::usage_tracker::UsageTracker::get_by_member(db_path.as_path())
 }
 
@@ -4614,6 +5183,12 @@ pub fn get_usage_by_member(
 pub fn get_usage_by_model(
     db_path: tauri::State<'_, std::path::PathBuf>,
 ) -> Result<Vec<crate::usage_tracker::UsageByModel>, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::UsageReportingApi),
+        Permission::AuditRead,
+        "get_usage_by_model",
+    )?;
     crate::usage_tracker::UsageTracker::get_by_model(db_path.as_path())
 }
 
@@ -4624,6 +5199,12 @@ pub fn get_team_billing_stats(
     period: String,
     seat_price_cents_per_month: Option<f64>,
 ) -> Result<crate::usage_tracker::TeamBillingStats, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::UsageReportingApi),
+        Permission::AuditRead,
+        "get_team_billing_stats",
+    )?;
     let price = seat_price_cents_per_month.unwrap_or(3000.0); // default $30.00/seat
     crate::usage_tracker::UsageTracker::team_billing_stats(db_path.as_path(), &period, price)
 }
@@ -4634,6 +5215,12 @@ pub fn get_usage_recent(
     db_path: tauri::State<'_, std::path::PathBuf>,
     limit: Option<i64>,
 ) -> Result<Vec<crate::usage_tracker::UsageRecentRecord>, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::UsageReportingApi),
+        Permission::AuditRead,
+        "get_usage_recent",
+    )?;
     crate::usage_tracker::UsageTracker::get_recent(db_path.as_path(), limit.unwrap_or(50))
 }
 
@@ -4678,6 +5265,12 @@ pub fn set_user_profile(
     name: String,
     email: String,
 ) -> Result<(), String> {
+    require_command_authorization(
+        db_path.as_path(),
+        None,
+        Permission::PolicyWrite,
+        "set_user_profile",
+    )?;
     let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     // Ensure table exists
     let _ = conn.execute_batch(
@@ -4715,6 +5308,12 @@ pub fn set_team_host_persist(
     db_path: tauri::State<'_, std::path::PathBuf>,
     config: TeamHostPersist,
 ) -> Result<(), String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::TeamDashboard),
+        Permission::PolicyWrite,
+        "set_team_host_persist",
+    )?;
     let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     let json = serde_json::to_string(&config).map_err(|e| format!("Serialize error: {e}"))?;
     conn.execute(
@@ -4729,6 +5328,12 @@ pub fn set_team_host_persist(
 pub fn get_team_host_persist(
     db_path: tauri::State<'_, std::path::PathBuf>,
 ) -> Result<Option<TeamHostPersist>, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::TeamDashboard),
+        Permission::FleetTaskRead,
+        "get_team_host_persist",
+    )?;
     let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     let json: Result<String, _> = conn.query_row(
         "SELECT value FROM enterprise_config WHERE key = 'team_host_persist' ORDER BY applied_at DESC LIMIT 1",
@@ -4761,6 +5366,12 @@ pub struct ProxySettings {
 pub fn get_proxy_settings(
     db_path: tauri::State<'_, std::path::PathBuf>,
 ) -> Result<ProxySettings, String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::ProxySupport),
+        Permission::FleetTaskRead,
+        "get_proxy_settings",
+    )?;
     let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     let json: Result<String, _> = conn.query_row(
         "SELECT value FROM enterprise_config WHERE key = 'proxy_settings' ORDER BY applied_at DESC LIMIT 1",
@@ -4783,6 +5394,12 @@ pub fn set_proxy_settings(
     db_path: tauri::State<'_, std::path::PathBuf>,
     settings: ProxySettings,
 ) -> Result<(), String> {
+    require_command_authorization(
+        db_path.as_path(),
+        Some(LicenseFeature::ProxySupport),
+        Permission::PolicyWrite,
+        "set_proxy_settings",
+    )?;
     let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     let json = serde_json::to_string(&settings).map_err(|e| format!("Serialize error: {e}"))?;
     conn.execute(
