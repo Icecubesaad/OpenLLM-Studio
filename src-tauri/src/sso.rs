@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 use rsa::sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 use x509_parser::pem::parse_x509_pem;
 
 /// All SSO network I/O uses a bounded timeout so a slow or hostile IdP cannot
@@ -180,13 +181,28 @@ pub struct OidcUserInfo {
 }
 
 /// SAML assertion fields we care about.
+///
+/// The claim-scope fields (issuer/audiences/recipient/in_response_to/time/id)
+/// are populated by [`parse_saml_assertion`] and enforced by
+/// [`SsoManager::validate_saml_claims`] *before* any session is created.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct SamlAssertion {
     pub name_id: String,
     pub email: Option<String>,
     pub groups: Vec<String>,
     pub session_index: Option<String>,
+    pub not_before: Option<i64>,
     pub not_on_or_after: Option<i64>,
+    /// Text of the assertion's `<Issuer>` element.
+    pub issuer: Option<String>,
+    /// Every `<AudienceRestriction><Audience>` value in the assertion.
+    pub audiences: Vec<String>,
+    /// `Recipient` attribute of `<SubjectConfirmationData>` (if present).
+    pub recipient: Option<String>,
+    /// `InResponseTo` attribute of `<SubjectConfirmationData>` (if present).
+    pub in_response_to: Option<String>,
+    /// The assertion's `ID` attribute, used as the replay-cache key.
+    pub assertion_id: Option<String>,
 }
 
 /// Cached SSO session for offline use (up to 14 days).
@@ -201,6 +217,14 @@ pub struct SsoSession {
     pub provider_name: String,
 }
 
+/// Entries older than this are pruned from the SAML replay cache. Bounds memory
+/// while ensuring an assertion cannot be replayed beyond its useful lifetime.
+const SAML_REPLAY_TTL: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+/// Hard cap on replay-cache entries; the oldest entry is evicted past this.
+const SAML_REPLAY_MAX: usize = 10_000;
+/// Clock-skew tolerance (seconds) applied to NotBefore/NotOnOrAfter.
+const SAML_TIME_SKEW_SECS: i64 = 60;
+
 pub struct SsoManager {
     config: RwLock<Option<SsoConfig>>,
     session: RwLock<Option<SsoSession>>,
@@ -210,6 +234,17 @@ pub struct SsoManager {
     /// RFC 7636 PKCE verifiers keyed by the `state` they were issued with.
     /// Each verifier is single-use and is removed when the code is exchanged.
     pending_verifiers: RwLock<HashMap<String, String>>,
+    /// Single-use SAML AuthnRequest IDs used to match `InResponseTo`. This is
+    /// the SAML analogue of the OIDC `state`/PKCE mechanism: a login flow must
+    /// call `issue_saml_request_id`, embed the returned ID in its AuthnRequest,
+    /// and the IdP's echoed `InResponseTo` is consumed here exactly once.
+    /// (A Tauri `begin_saml_auth` command would be the natural front-end entry
+    /// point; this file owns only the manager, so the public method is that
+    /// integration point.)
+    pending_saml_requests: RwLock<HashSet<String>>,
+    /// Replay protection: assertion IDs already accepted, with their insertion
+    /// time for TTL pruning. Keyed by the assertion's `ID` attribute.
+    saml_replay_cache: RwLock<HashMap<String, Instant>>,
     db_path: std::path::PathBuf,
 }
 
@@ -223,6 +258,8 @@ impl SsoManager {
             session: RwLock::new(session),
             pending_state: RwLock::new(None),
             pending_verifiers: RwLock::new(HashMap::new()),
+            pending_saml_requests: RwLock::new(HashSet::new()),
+            saml_replay_cache: RwLock::new(HashMap::new()),
             db_path,
         }
     }
@@ -287,6 +324,153 @@ impl SsoManager {
             return Err("PKCE verifier is empty; rejecting callback".to_string());
         }
         Ok(verifier)
+    }
+
+    // -----------------------------------------------------------------------
+    // SAML request binding / replay protection helpers
+    // -----------------------------------------------------------------------
+
+    /// Issue a single-use SAML AuthnRequest ID for `InResponseTo` matching.
+    ///
+    /// Callers must embed the returned ID in the AuthnRequest and forward the
+    /// IdP's echoed `InResponseTo` to `process_saml_assertion`. The ID is
+    /// removed when consumed or when the assertion is rejected, so it cannot be
+    /// reused. This is the SAML counterpart of the OIDC state/PKCE mechanism;
+    /// a dedicated Tauri `begin_saml_auth` command would call this method.
+    pub fn issue_saml_request_id(&self) -> Result<String, String> {
+        let id = format!("_{}", Self::generate_pkce_verifier());
+        self.pending_saml_requests
+            .write()
+            .map_err(|_| "SSO SAML request lock is poisoned".to_string())?
+            .insert(id.clone());
+        Ok(id)
+    }
+
+    /// Consume (remove) a pending SAML request ID. Single-use: a second call
+    /// for the same ID (or an unknown ID) fails closed.
+    fn consume_saml_request_id(&self, returned: &str) -> Result<(), String> {
+        let removed = self
+            .pending_saml_requests
+            .write()
+            .map_err(|_| "SSO SAML request lock is poisoned".to_string())?
+            .remove(returned);
+        if !removed {
+            return Err(
+                "SAML InResponseTo does not match a pending request (or was already used); rejecting assertion"
+                    .to_string(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Atomically check the replay cache and record `assertion_id`. The ID must
+    /// be present (fail closed) and must not have been accepted recently.
+    fn check_and_record_saml_assertion_id(&self, assertion_id: Option<&str>) -> Result<(), String> {
+        let id = assertion_id
+            .filter(|id| !id.trim().is_empty())
+            .ok_or("SAML assertion has no ID; replay protection requires one")?;
+        let mut cache = self
+            .saml_replay_cache
+            .write()
+            .map_err(|_| "SSO SAML replay cache lock is poisoned".to_string())?;
+        let now = Instant::now();
+        // TTL prune + bounded size keep the cache from growing without limit.
+        cache.retain(|_, inserted| now.duration_since(*inserted) < SAML_REPLAY_TTL);
+        if cache.contains_key(id) {
+            return Err("SAML assertion ID was already accepted (replay rejected)".to_string());
+        }
+        if cache.len() >= SAML_REPLAY_MAX {
+            if let Some(oldest) = cache
+                .iter()
+                .min_by_key(|(_, inserted)| **inserted)
+                .map(|(key, _)| key.clone())
+            {
+                cache.remove(&oldest);
+            }
+        }
+        cache.insert(id.to_string(), now);
+        Ok(())
+    }
+
+    /// Validate the time window `[not_before, not_on_or_after]` with a small
+    /// clock-skew tolerance. Missing bounds are skipped for IdP-initiated
+    /// assertions that omit Conditions; when present they are enforced.
+    fn validate_saml_time_window(not_before: Option<i64>, not_on_or_after: Option<i64>) -> Result<(), String> {
+        let now = chrono::Utc::now().timestamp();
+        if let Some(nbf) = not_before {
+            if now < nbf - SAML_TIME_SKEW_SECS {
+                return Err("SAML assertion is not yet valid (NotBefore)".to_string());
+            }
+        }
+        if let Some(noa) = not_on_or_after {
+            if now > noa + SAML_TIME_SKEW_SECS {
+                return Err("SAML assertion has expired (NotOnOrAfter)".to_string());
+            }
+        }
+        Ok(())
+    }
+
+    /// Enforce the full SAML claim scope against the configured service
+    /// provider. Called on BOTH the signed release path and the debug-only
+    /// unsigned escape hatch, before any session is created.
+    fn validate_saml_claims(&self, assertion: &SamlAssertion, config: &SsoConfig) -> Result<(), String> {
+        let normalize = |value: &str| value.trim().trim_end_matches('/').to_ascii_lowercase();
+
+        // 1. Issuer must match the configured issuer. An explicit expected
+        // issuer (OPENLLM_SAML_EXPECTED_ISSUER) overrides config.issuer_url when
+        // present, mirroring OPENLLM_SSO_REDIRECT_URI for callbacks.
+        let expected_issuer = std::env::var("OPENLLM_SAML_EXPECTED_ISSUER")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| config.issuer_url.clone());
+        let issuer = assertion
+            .issuer
+            .as_deref()
+            .ok_or("SAML assertion is missing <Issuer>; refusing to create a session")?;
+        if normalize(issuer) != normalize(&expected_issuer) {
+            return Err(format!(
+                "SAML issuer '{issuer}' does not match the configured issuer '{expected_issuer}'"
+            ));
+        }
+
+        // 2. AudienceRestriction, when present, must include this SP. Some IdPs
+        // use the redirect_uri (ACS URL) instead of client_id as the audience,
+        // so either is accepted.
+        if !assertion.audiences.is_empty() {
+            let audience_ok = assertion.audiences.iter().any(|audience| {
+                normalize(audience) == normalize(&config.client_id)
+                    || normalize(audience) == normalize(&config.redirect_uri)
+            });
+            if !audience_ok {
+                return Err(
+                    "SAML audience does not include this service provider (client_id/redirect_uri)"
+                        .to_string(),
+                );
+            }
+        }
+
+        // 3. Recipient, when present, must equal the configured callback.
+        if let Some(recipient) = assertion.recipient.as_deref() {
+            if normalize(recipient) != normalize(&config.redirect_uri) {
+                return Err(format!(
+                    "SAML Recipient '{recipient}' does not match the configured redirect_uri '{}'",
+                    config.redirect_uri
+                ));
+            }
+        }
+
+        // 4. InResponseTo, when present, must match a single-use pending ID.
+        if let Some(in_response_to) = assertion.in_response_to.as_deref() {
+            self.consume_saml_request_id(in_response_to)?;
+        }
+
+        // 5. Validity window, with skew.
+        Self::validate_saml_time_window(assertion.not_before, assertion.not_on_or_after)?;
+
+        // 6. Replay protection: reject and record the assertion ID.
+        self.check_and_record_saml_assertion_id(assertion.assertion_id.as_deref())?;
+
+        Ok(())
     }
 
     fn ensure_config_table(conn: &Connection) -> Result<(), String> {
@@ -541,7 +725,16 @@ impl SsoManager {
                 "Processing an UNSIGNED SAML assertion for local development only; \
                  this escape hatch is disabled in release builds"
             );
-            xml_bytes.clone()
+            // Keep the debug escape hatch (no signature verification), but parse
+            // only the assertion subtree and apply the exact same claim checks
+            // as the signed release path below.
+            let doc = parse_xml_document(&xml_bytes)?;
+            let mut assertions = Vec::new();
+            descendants(&doc, "Assertion", &mut assertions);
+            if assertions.len() != 1 {
+                return Err("SAML requires exactly one Assertion element".to_string());
+            }
+            serialize_local_names(assertions[0]).into_bytes()
         } else {
             let cert_pem = config
                 .saml_idp_cert_pem
@@ -563,6 +756,9 @@ impl SsoManager {
             serialize_local_names(assertions[0]).into_bytes()
         };
         let assertion = parse_saml_assertion(&identity_xml)?;
+        // Fail closed: validate issuer/audience/recipient/InResponseTo/validity
+        // window/replay BEFORE any session is created or persisted.
+        self.validate_saml_claims(&assertion, &config)?;
         let resolved_tier = self.resolve_tier(&assertion.groups, &config.group_tier_mapping);
         let now = chrono::Utc::now().timestamp();
         let session = SsoSession {
@@ -802,50 +998,130 @@ fn base64_decode_standard(input: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// Minimal SAML assertion parser — extracts NameID, email, groups, and NotOnOrAfter.
+fn parse_rfc3339_timestamp(value: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(value.trim())
+        .ok()
+        .map(|dt| dt.timestamp())
+}
+
+/// Minimal SAML assertion parser. It reads from the single assertion subtree
+/// (signature-verified in release, parsed-only in the debug escape hatch) and
+/// extracts every claim needed for scope validation:
+/// issuer, audiences, recipient, InResponseTo, validity window and ID, in
+/// addition to the identity data (NameID/email/groups).
+///
+/// `identity_xml` is the assertion serialized with local element names by
+/// `serialize_local_names`, so both the signed path and the debug unsigned path
+/// can share this tree-based parser regardless of namespace prefixes.
 fn parse_saml_assertion(xml_bytes: &[u8]) -> Result<SamlAssertion, String> {
-    let xml = String::from_utf8_lossy(xml_bytes).to_string();
-    let name_id = extract_xml_value(&xml, "NameID").unwrap_or_default();
-    let email = extract_xml_value(&xml, "AttributeValue")
-        .or_else(|| extract_xml_value(&xml, "email"));
-    let groups = extract_xml_values(&xml, "AttributeValue")
+    let doc = parse_xml_document(xml_bytes)?;
+    // The input is the single assertion subtree serialized with local names by
+    // serialize_local_names, so the root itself is the Assertion.
+    if doc.local_name() != "Assertion" {
+        return Err("SAML response has no Assertion element".to_string());
+    }
+    let assertion = &doc;
+
+    let issuer = assertion
+        .child("Issuer")
+        .map(|node| node.text.trim().to_string())
+        .filter(|text| !text.is_empty());
+
+    let assertion_id = assertion
+        .attr("ID")
+        .or_else(|| assertion.attr("Id"))
+        .map(str::to_string);
+
+    let name_id = {
+        let mut nodes = Vec::new();
+        descendants(assertion, "NameID", &mut nodes);
+        nodes
+            .first()
+            .map(|node| node.text.trim().to_string())
+            .unwrap_or_default()
+    };
+
+    // AttributeValue elements: first is the email, the rest are groups. This
+    // matches the repo's long-standing interpretation of the test IdP's layout.
+    let mut value_nodes = Vec::new();
+    descendants(assertion, "AttributeValue", &mut value_nodes);
+    let values: Vec<String> = value_nodes
         .into_iter()
-        .filter(|v| !v.is_empty() && v != &name_id && v != &email.clone().unwrap_or_default())
+        .map(|node| node.text.trim().to_string())
+        .filter(|value| !value.is_empty())
         .collect();
-    let not_on_or_after = extract_xml_value(&xml, "NotOnOrAfter")
-        .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
-        .map(|dt| dt.timestamp());
-    Ok(SamlAssertion { name_id, email, groups, session_index: None, not_on_or_after })
-}
+    let email = values
+        .first()
+        .cloned()
+        .or_else(|| {
+            let mut nodes = Vec::new();
+            descendants(assertion, "email", &mut nodes);
+            nodes.first().map(|node| node.text.trim().to_string())
+        });
+    let groups = values
+        .iter()
+        .filter(|value| **value != name_id && Some(*value) != email.as_ref())
+        .cloned()
+        .collect();
 
-fn extract_xml_value(xml: &str, tag: &str) -> Option<String> {
-    let open = format!("<{}", tag);
-    let close = format!("</{}>", tag);
-    let start = xml.find(&open)?;
-    let content_start = xml[start..].find('>')? + start + 1;
-    let end = xml[content_start..].find(&close)? + content_start;
-    Some(xml[content_start..end].to_string())
-}
-
-fn extract_xml_values(xml: &str, tag: &str) -> Vec<String> {
-    let mut values = Vec::new();
-    let mut search_from = 0;
-    let open = format!("<{}", tag);
-    let close = format!("</{}>", tag);
-    while let Some(start) = xml[search_from..].find(&open) {
-        let abs_start = search_from + start;
-        if let Some(content_offset) = xml[abs_start..].find('>') {
-            let content_start = abs_start + content_offset + 1;
-            if let Some(end_offset) = xml[content_start..].find(&close) {
-                let value = xml[content_start..content_start + end_offset].to_string();
-                values.push(value);
-                search_from = content_start + end_offset + close.len();
-                continue;
+    // AudienceRestriction → all Audience values.
+    let mut audiences = Vec::new();
+    let mut restrictions = Vec::new();
+    descendants(assertion, "AudienceRestriction", &mut restrictions);
+    for restriction in restrictions {
+        for child in &restriction.children {
+            if child.local_name() == "Audience" {
+                let audience = child.text.trim().to_string();
+                if !audience.is_empty() {
+                    audiences.push(audience);
+                }
             }
         }
-        break;
     }
-    values
+
+    // SubjectConfirmationData carries Recipient / InResponseTo / NotOnOrAfter.
+    let mut confirmations = Vec::new();
+    descendants(assertion, "SubjectConfirmationData", &mut confirmations);
+    let confirmation = confirmations.first();
+    let recipient = confirmation
+        .and_then(|node| node.attr("Recipient"))
+        .map(str::to_string)
+        .filter(|value| !value.is_empty());
+    let in_response_to = confirmation
+        .and_then(|node| node.attr("InResponseTo"))
+        .map(str::to_string)
+        .filter(|value| !value.is_empty());
+
+    // Conditions carries NotBefore / NotOnOrAfter; fall back to the
+    // SubjectConfirmationData NotOnOrAfter when Conditions omits it.
+    let mut conditions = Vec::new();
+    descendants(assertion, "Conditions", &mut conditions);
+    let conditions_node = conditions.first();
+    let not_before = conditions_node
+        .and_then(|node| node.attr("NotBefore"))
+        .and_then(parse_rfc3339_timestamp);
+    let not_on_or_after = conditions_node
+        .and_then(|node| node.attr("NotOnOrAfter"))
+        .and_then(parse_rfc3339_timestamp)
+        .or_else(|| {
+            confirmation
+                .and_then(|node| node.attr("NotOnOrAfter"))
+                .and_then(parse_rfc3339_timestamp)
+        });
+
+    Ok(SamlAssertion {
+        name_id,
+        email,
+        groups,
+        session_index: None,
+        not_before,
+        not_on_or_after,
+        issuer,
+        audiences,
+        recipient,
+        in_response_to,
+        assertion_id,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1545,6 +1821,12 @@ pub async fn complete_oidc_auth(
 }
 
 /// Process a SAML response from the IdP.
+///
+/// The release path verifies the enveloped signature against the pinned IdP
+/// certificate, then (in `SsoManager::process_saml_assertion`) validates the
+/// assertion's issuer, audience, recipient, InResponseTo, validity window and
+/// replay status before any session is created. The debug-only unsigned escape
+/// hatch skips signature verification but applies the identical claim checks.
 #[tauri::command(rename_all = "snake_case")]
 pub fn process_saml_response(
     db_path: tauri::State<'_, PathBuf>,
