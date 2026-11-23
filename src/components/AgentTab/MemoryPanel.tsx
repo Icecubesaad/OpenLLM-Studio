@@ -259,7 +259,7 @@ export function MemoryPanel({ workspaceRoot }: MemoryPanelProps) {
             buttonRef={(el) => { tabRefs.current[0] = el; }}
             label="Agent memory"
             count={facts.length}
-            controls="memory-panel-recalled"
+            controls={tab === 'recalled' ? 'memory-panel-recalled' : undefined}
           />
           <TabButton
             id="memory-tab-notes"
@@ -269,7 +269,7 @@ export function MemoryPanel({ workspaceRoot }: MemoryPanelProps) {
             buttonRef={(el) => { tabRefs.current[1] = el; }}
             label="Notes"
             dot={dirty}
-            controls="memory-panel-notes"
+            controls={tab === 'notes' ? 'memory-panel-notes' : undefined}
           />
         </div>
         {tab === 'notes' && (
@@ -430,7 +430,7 @@ function TabButton({
   label: string;
   count?: number;
   dot?: boolean;
-  controls: string;
+  controls?: string;
 }) {
   return (
     <button
@@ -439,7 +439,7 @@ function TabButton({
       role="tab"
       id={id}
       aria-selected={active}
-      aria-controls={controls}
+      aria-controls={controls || undefined}
       tabIndex={active ? 0 : -1}
       onClick={onClick}
       onKeyDown={onKeyDown}

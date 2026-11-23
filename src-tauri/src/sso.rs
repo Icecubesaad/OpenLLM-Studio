@@ -1,7 +1,7 @@
 use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 use std::collections::HashMap;
 
@@ -740,17 +740,111 @@ fn extract_xml_values(xml: &str, tag: &str) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
+// Authorization
+// ---------------------------------------------------------------------------
+
+fn open_sso_governance_db(db_path: &Path) -> Result<Connection, String> {
+    crate::team_host::rbac::open_governance_db(db_path).map_err(|e| e.to_string())
+}
+
+/// Provider configuration and session teardown are policy writes: on a
+/// governed install only the licence-derived authoritative actor holding
+/// `policy:write` may perform them. Standalone installs keep the local-operator
+/// UX — `require_actor_permission` logs a WARN and allows the action.
+pub fn require_sso_admin(db_path: &Path) -> Result<(), String> {
+    let conn = open_sso_governance_db(db_path)?;
+    let actor = crate::team_host::rbac::resolve_authoritative_claim(&conn);
+    crate::team_host::rbac::require_actor_permission(
+        &conn,
+        &actor,
+        crate::team_host::rbac::Permission::PolicyWrite,
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// Read-only SSO getters require `audit:read` on governed installs.
+pub fn require_sso_read(db_path: &Path) -> Result<(), String> {
+    let conn = open_sso_governance_db(db_path)?;
+    let actor = crate::team_host::rbac::resolve_authoritative_claim(&conn);
+    crate::team_host::rbac::require_actor_permission(
+        &conn,
+        &actor,
+        crate::team_host::rbac::Permission::AuditRead,
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// The OIDC/SAML login commands bootstrap the session itself, so requiring an
+/// *existing* enforced SSO session there would deadlock login. They still
+/// refuse unknown renderer-supplied identities on a governed install: the
+/// licence-derived authoritative actor must be a known active member with
+/// `audit:read` (held by every role, including Viewer). Ungoverned installs
+/// keep the local-operator allow with a WARN.
+pub fn require_sso_login(db_path: &Path) -> Result<(), String> {
+    use std::str::FromStr;
+
+    let conn = open_sso_governance_db(db_path)?;
+    if !crate::team_host::rbac::governance_configured(&conn) {
+        tracing::warn!(
+            "No team governance configured; allowing SSO login bootstrap for the local operator"
+        );
+        return Ok(());
+    }
+    let actor = crate::team_host::rbac::resolve_authoritative_claim(&conn);
+    if actor.trim().is_empty() {
+        return Err("Unable to resolve an authoritative identity for SSO login.".to_string());
+    }
+    // Deliberately check the roster directly instead of calling
+    // `require_actor_permission`: that helper enforces an existing SSO session
+    // when enforcement is on, which would make the session-bootstrapping login
+    // commands unreachable. Every role holds `audit:read`, so this still refuses
+    // an unknown renderer-supplied identity on a governed install.
+    let role: Option<String> = conn
+        .query_row(
+            "SELECT role FROM team_members WHERE lower(email) = lower(?1) AND status = 'active'",
+            rusqlite::params![actor],
+            |row| row.get(0),
+        )
+        .ok();
+    let owner: Option<String> = conn
+        .query_row(
+            "SELECT owner_email FROM team_identity WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .ok();
+    let permitted = match role {
+        Some(role) => {
+            let role = crate::team_host::rbac::TeamRole::from_str(&role)
+                .unwrap_or(crate::team_host::rbac::TeamRole::Member);
+            crate::team_host::rbac::permission_matrix(role)
+                .contains(&crate::team_host::rbac::Permission::AuditRead)
+        }
+        None => owner
+            .as_deref()
+            .is_some_and(|owner| owner.eq_ignore_ascii_case(&actor)),
+    };
+    if permitted {
+        Ok(())
+    } else {
+        Err(format!("No active team membership for '{actor}'"))
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Tauri command wrappers
 // ---------------------------------------------------------------------------
 
 /// Configure the SSO provider.
 #[tauri::command(rename_all = "snake_case")]
 pub fn configure_sso(
+    db_path: tauri::State<'_, PathBuf>,
     license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
     sso: tauri::State<'_, SsoManager>,
     config: SsoConfig,
 ) -> Result<(), String> {
     license_manager.require_feature(crate::license_manager::Feature::Sso)?;
+    require_sso_admin(db_path.as_path())?;
     let expected_redirect = std::env::var("OPENLLM_SSO_REDIRECT_URI").ok();
     validate_sso_config_with_expected(&config, expected_redirect.as_deref())?;
     sso.set_config(config)?;
@@ -760,31 +854,37 @@ pub fn configure_sso(
 /// Get the current SSO configuration.
 #[tauri::command(rename_all = "snake_case")]
 pub fn get_sso_config(
+    db_path: tauri::State<'_, PathBuf>,
     license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
     sso: tauri::State<'_, SsoManager>,
 ) -> Result<Option<SsoConfig>, String> {
     license_manager.require_feature(crate::license_manager::Feature::Sso)?;
+    require_sso_read(db_path.as_path())?;
     Ok(sso.get_config())
 }
 
 /// Check whether SSO is enabled.
 #[tauri::command(rename_all = "snake_case")]
 pub fn is_sso_enabled(
+    db_path: tauri::State<'_, PathBuf>,
     license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
     sso: tauri::State<'_, SsoManager>,
 ) -> Result<bool, String> {
     license_manager.require_feature(crate::license_manager::Feature::Sso)?;
+    require_sso_read(db_path.as_path())?;
     Ok(sso.is_enabled())
 }
 
 /// Begin OIDC authentication and return the authorization URL.
 #[tauri::command(rename_all = "snake_case")]
 pub fn begin_oidc_auth(
+    db_path: tauri::State<'_, PathBuf>,
     license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
     sso: tauri::State<'_, SsoManager>,
     state: String,
 ) -> Result<String, String> {
     license_manager.require_feature(crate::license_manager::Feature::Sso)?;
+    require_sso_login(db_path.as_path())?;
     sso.begin_oidc_auth(&state)
 }
 
@@ -793,53 +893,63 @@ pub fn begin_oidc_auth(
 /// must forward it from the callback URL.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn complete_oidc_auth(
+    db_path: tauri::State<'_, PathBuf>,
     license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
     sso: tauri::State<'_, SsoManager>,
     code: String,
     state: String,
 ) -> Result<SsoSession, String> {
     license_manager.require_feature(crate::license_manager::Feature::Sso)?;
+    require_sso_login(db_path.as_path())?;
     sso.complete_oidc_auth(&code, &state).await
 }
 
 /// Process a SAML response from the IdP.
 #[tauri::command(rename_all = "snake_case")]
 pub fn process_saml_response(
+    db_path: tauri::State<'_, PathBuf>,
     license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
     sso: tauri::State<'_, SsoManager>,
     saml_response_b64: String,
 ) -> Result<SsoSession, String> {
     license_manager.require_feature(crate::license_manager::Feature::Sso)?;
+    require_sso_login(db_path.as_path())?;
     sso.process_saml_assertion(&saml_response_b64)
 }
 
 /// Get the current cached SSO session.
 #[tauri::command(rename_all = "snake_case")]
 pub fn get_sso_session(
+    db_path: tauri::State<'_, PathBuf>,
     license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
     sso: tauri::State<'_, SsoManager>,
 ) -> Result<Option<SsoSession>, String> {
     license_manager.require_feature(crate::license_manager::Feature::Sso)?;
+    require_sso_read(db_path.as_path())?;
     Ok(sso.current_session())
 }
 
 /// Check whether a valid SSO session exists.
 #[tauri::command(rename_all = "snake_case")]
 pub fn has_valid_sso_session(
+    db_path: tauri::State<'_, PathBuf>,
     license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
     sso: tauri::State<'_, SsoManager>,
 ) -> Result<bool, String> {
     license_manager.require_feature(crate::license_manager::Feature::Sso)?;
+    require_sso_read(db_path.as_path())?;
     Ok(sso.has_valid_session())
 }
 
 /// Sign out and clear the SSO session.
 #[tauri::command(rename_all = "snake_case")]
 pub fn sso_sign_out(
+    db_path: tauri::State<'_, PathBuf>,
     license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
     sso: tauri::State<'_, SsoManager>,
 ) -> Result<(), String> {
     license_manager.require_feature(crate::license_manager::Feature::Sso)?;
+    require_sso_admin(db_path.as_path())?;
     sso.sign_out()
 }
 

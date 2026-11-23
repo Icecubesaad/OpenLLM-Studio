@@ -1,6 +1,6 @@
 use axum::{
     body::Body,
-    extract::{Path as AxumPath, State},
+    extract::{Path as AxumPath, Query, State},
     http::{
         header::{AUTHORIZATION, CONTENT_TYPE},
         HeaderValue, Method, StatusCode,
@@ -313,6 +313,15 @@ pub fn create_router(state: AppState) -> Router {
         .route("/scim/v2/ServiceProviderConfig", get(scim_service_provider_config))
         .route("/scim/v2/ResourceTypes", get(scim_resource_types))
         .route("/scim/v2/Schemas", get(scim_schemas))
+        // O2 — fleet background tasks over HTTP. Every route is bearer-gated by
+        // the shared middleware above and delegates to the pure `fleet_tasks`
+        // queue logic against the team host's shared database path.
+        .route(
+            "/fleet/tasks",
+            get(fleet_list_tasks_handler).post(fleet_create_task_handler),
+        )
+        .route("/fleet/tasks/:id/claim", post(fleet_claim_task_handler))
+        .route("/fleet/tasks/:id/complete", post(fleet_complete_task_handler))
         .layer(build_cors_layer())
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -2071,16 +2080,241 @@ pub fn scim_status(db_path: tauri::State<'_, PathBuf>) -> Result<Value, String> 
     scim_status_value(db_path.as_path())
 }
 
+/// Gate SCIM runtime changes the same way other governance writes are gated:
+/// a Team-tier licence plus `policy:write` from the licence-derived actor. On a
+/// standalone install `require_actor_permission` logs a WARN and keeps the
+/// local-operator behaviour.
+pub fn require_scim_admin(db_path: &std::path::Path) -> Result<(), String> {
+    let conn = rbac::open_governance_db(db_path)?;
+    let actor = rbac::resolve_authoritative_claim(&conn);
+    rbac::require_actor_permission(&conn, &actor, rbac::Permission::PolicyWrite)
+        .map_err(|e| e.to_string())
+}
+
 /// Tauri command: enable or disable the SCIM 2.0 endpoint at runtime.
 #[tauri::command(rename_all = "snake_case")]
 pub fn scim_set_enabled(
     db_path: tauri::State<'_, PathBuf>,
+    license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
     enabled: bool,
 ) -> Result<Value, String> {
+    license_manager.require_feature(crate::license_manager::Feature::SettingsEnforcement)?;
+    require_scim_admin(db_path.as_path())?;
     let conn = open_native_connection(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
     ensure_team_schema(&conn)?;
     set_scim_enabled(&conn, enabled)?;
     scim_status_value(db_path.as_path())
+}
+
+// ---------------------------------------------------------------------------
+// O2 — Fleet task HTTP API
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+pub struct FleetCreateTaskRequest {
+    pub title: String,
+    pub prompt: String,
+    /// Untrusted on a governed install: `fleet_tasks::effective_actor` replaces
+    /// it with the authoritative (licence-derived) identity there.
+    #[serde(default)]
+    pub created_by: Option<String>,
+    pub max_attempts: Option<i64>,
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FleetListTasksQuery {
+    pub status: Option<String>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FleetClaimTaskRequest {
+    pub node: String,
+    #[serde(default)]
+    pub actor: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FleetCompleteTaskRequest {
+    pub result: String,
+    #[serde(default)]
+    pub actor: Option<String>,
+}
+
+fn fleet_api_error(status: StatusCode, message: String) -> Response {
+    (status, Json(json!({ "error": message }))).into_response()
+}
+
+/// Claim a *specific* queued task by id.
+///
+/// `fleet_tasks::claim_task` only exposes the oldest-queued variant, so this
+/// HTTP-only helper applies the same lease transition scoped to `:id`. It still
+/// funnels lease reclamation through the queue module's pure function.
+fn fleet_claim_task_by_id(
+    conn: &Connection,
+    id: &str,
+    node: &str,
+    actor: &str,
+) -> Result<Option<crate::fleet_tasks::FleetTask>, String> {
+    crate::fleet_tasks::ensure_tables(conn)?;
+    crate::fleet_tasks::requeue_expired_leases(conn)?;
+    let actor = actor.trim();
+    let node = node.trim();
+    if actor.is_empty() || node.is_empty() {
+        return Err("A valid actor and node id are required to claim a task.".to_string());
+    }
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("DB error: {e}"))?;
+    let now = chrono::Utc::now().to_rfc3339();
+    let lease_until = (chrono::Utc::now() + chrono::Duration::seconds(300)).to_rfc3339();
+    let changed = tx
+        .execute(
+            "UPDATE fleet_tasks SET status = 'running', assigned_node = ?1, \
+             lease_until = ?2, claimed_by = ?3, updated_at = ?4 \
+             WHERE id = ?5 AND status = 'queued' AND attempts < max_attempts",
+            rusqlite::params![node, lease_until, actor, now, id],
+        )
+        .map_err(|e| format!("DB error: {e}"))?;
+    if changed == 0 {
+        tx.commit().map_err(|e| format!("DB error: {e}"))?;
+        return Ok(None);
+    }
+    let task = tx
+        .query_row(
+            "SELECT id, title, prompt, status, assigned_node, created_by, created_at, \
+             updated_at, result, error, attempts, max_attempts, idempotency_key, \
+             lease_until, claimed_by FROM fleet_tasks WHERE id = ?1",
+            rusqlite::params![id],
+            |row| {
+                Ok(crate::fleet_tasks::FleetTask {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    prompt: row.get(2)?,
+                    status: row.get(3)?,
+                    assigned_node: row.get(4)?,
+                    created_by: row.get(5)?,
+                    created_at: row.get(6)?,
+                    updated_at: row.get(7)?,
+                    result: row.get(8)?,
+                    error: row.get(9)?,
+                    attempts: row.get(10)?,
+                    max_attempts: row.get(11)?,
+                    idempotency_key: row.get(12)?,
+                    lease_until: row.get(13)?,
+                    claimed_by: row.get(14)?,
+                })
+            },
+        )
+        .map_err(|e| format!("DB error: {e}"))?;
+    tx.commit().map_err(|e| format!("DB error: {e}"))?;
+    Ok(Some(task))
+}
+
+async fn fleet_create_task_handler(
+    State(state): State<AppState>,
+    Json(req): Json<FleetCreateTaskRequest>,
+) -> Response {
+    let conn = match open_native_connection(&state.db_path) {
+        Ok(conn) => conn,
+        Err(e) => {
+            return fleet_api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}"))
+        }
+    };
+    let actor = match crate::fleet_tasks::effective_actor(&conn, req.created_by.as_deref().unwrap_or("")) {
+        Ok(actor) => actor,
+        Err(e) => return fleet_api_error(StatusCode::FORBIDDEN, e),
+    };
+    if let Err(e) = crate::fleet_tasks::authorize(&conn, &actor, "fleet:task_create") {
+        return fleet_api_error(StatusCode::FORBIDDEN, e);
+    }
+    match crate::fleet_tasks::create_task(
+        &conn,
+        &req.title,
+        &req.prompt,
+        &actor,
+        req.max_attempts,
+        req.idempotency_key.as_deref(),
+    ) {
+        Ok(task) => (StatusCode::CREATED, Json(task)).into_response(),
+        Err(e) => fleet_api_error(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn fleet_list_tasks_handler(
+    State(state): State<AppState>,
+    Query(query): Query<FleetListTasksQuery>,
+) -> Response {
+    let conn = match open_native_connection(&state.db_path) {
+        Ok(conn) => conn,
+        Err(e) => {
+            return fleet_api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}"))
+        }
+    };
+    let actor = match crate::fleet_tasks::effective_actor(&conn, "") {
+        Ok(actor) => actor,
+        Err(e) => return fleet_api_error(StatusCode::FORBIDDEN, e),
+    };
+    if let Err(e) = crate::fleet_tasks::authorize(&conn, &actor, "fleet:task_read") {
+        return fleet_api_error(StatusCode::FORBIDDEN, e);
+    }
+    match crate::fleet_tasks::list_tasks(&conn, query.status.as_deref(), query.limit) {
+        Ok(tasks) => Json(tasks).into_response(),
+        Err(e) => fleet_api_error(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn fleet_claim_task_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<FleetClaimTaskRequest>,
+) -> Response {
+    let conn = match open_native_connection(&state.db_path) {
+        Ok(conn) => conn,
+        Err(e) => {
+            return fleet_api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}"))
+        }
+    };
+    let actor = match crate::fleet_tasks::effective_actor(&conn, req.actor.as_deref().unwrap_or("")) {
+        Ok(actor) => actor,
+        Err(e) => return fleet_api_error(StatusCode::FORBIDDEN, e),
+    };
+    if let Err(e) = crate::fleet_tasks::authorize(&conn, &actor, "fleet:task_create") {
+        return fleet_api_error(StatusCode::FORBIDDEN, e);
+    }
+    match fleet_claim_task_by_id(&conn, &id, &req.node, &actor) {
+        Ok(Some(task)) => Json(task).into_response(),
+        Ok(None) => fleet_api_error(
+            StatusCode::NOT_FOUND,
+            "Fleet task not found or not queued.".to_string(),
+        ),
+        Err(e) => fleet_api_error(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn fleet_complete_task_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<FleetCompleteTaskRequest>,
+) -> Response {
+    let conn = match open_native_connection(&state.db_path) {
+        Ok(conn) => conn,
+        Err(e) => {
+            return fleet_api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}"))
+        }
+    };
+    let actor = match crate::fleet_tasks::effective_actor(&conn, req.actor.as_deref().unwrap_or("")) {
+        Ok(actor) => actor,
+        Err(e) => return fleet_api_error(StatusCode::FORBIDDEN, e),
+    };
+    if let Err(e) = crate::fleet_tasks::authorize(&conn, &actor, "fleet:task_create") {
+        return fleet_api_error(StatusCode::FORBIDDEN, e);
+    }
+    match crate::fleet_tasks::complete_task(&conn, &id, &req.result, &actor) {
+        Ok(task) => Json(task).into_response(),
+        Err(e) => fleet_api_error(StatusCode::BAD_REQUEST, e),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2602,6 +2836,133 @@ mod tests {
                 "/scim/v2/Users/does-not-exist",
                 Some(patch),
                 "secret-token",
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        }
+    }
+
+    mod fleet_route_tests {
+        use super::*;
+        use axum::body::to_bytes;
+        use axum::http::{header, Request};
+        use tower::ServiceExt;
+
+        async fn call(
+            router: Router,
+            method: &str,
+            uri: &str,
+            body: Option<&str>,
+            token: Option<&str>,
+        ) -> Response {
+            let mut builder = Request::builder().method(method).uri(uri);
+            if let Some(token) = token {
+                builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+            }
+            let req = if let Some(body) = body {
+                builder
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap()
+            } else {
+                builder.body(Body::empty()).unwrap()
+            };
+            router.oneshot(req).await.unwrap()
+        }
+
+        async fn body_json(resp: Response) -> Value {
+            let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            serde_json::from_slice(&bytes).unwrap()
+        }
+
+        #[tokio::test]
+        async fn fleet_task_routes_are_bearer_gated() {
+            let dir = tempfile::tempdir().unwrap();
+            let db = dir.path().join("fleet.db");
+            let router = create_router(AppState::new(db, Arc::new("fleet-token".to_string())));
+            for (method, uri) in [
+                ("POST", "/fleet/tasks"),
+                ("GET", "/fleet/tasks"),
+                ("POST", "/fleet/tasks/x/claim"),
+                ("POST", "/fleet/tasks/x/complete"),
+            ] {
+                let resp = call(router.clone(), method, uri, None, None).await;
+                assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "{method} {uri}");
+                let resp = call(router.clone(), method, uri, None, Some("wrong-token")).await;
+                assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "{method} {uri}");
+            }
+        }
+
+        #[tokio::test]
+        async fn fleet_task_routes_create_list_claim_complete() {
+            let dir = tempfile::tempdir().unwrap();
+            let db = dir.path().join("fleet.db");
+            let router = create_router(AppState::new(db, Arc::new("fleet-token".to_string())));
+
+            let create = r#"{"title":"rotate keys","prompt":"rotate the signing keys","created_by":"admin@example.com"}"#;
+            let resp = call(
+                router.clone(),
+                "POST",
+                "/fleet/tasks",
+                Some(create),
+                Some("fleet-token"),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::CREATED);
+            let task = body_json(resp).await;
+            let id = task["id"].as_str().unwrap().to_string();
+            assert_eq!(task["status"], "queued");
+
+            let resp = call(
+                router.clone(),
+                "GET",
+                "/fleet/tasks",
+                None,
+                Some("fleet-token"),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let list = body_json(resp).await;
+            assert_eq!(list.as_array().unwrap().len(), 1);
+
+            let claim = format!(
+                r#"{{"node":"node-1","actor":"admin@example.com"}}"#
+            );
+            let resp = call(
+                router.clone(),
+                "POST",
+                &format!("/fleet/tasks/{id}/claim"),
+                Some(&claim),
+                Some("fleet-token"),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let claimed = body_json(resp).await;
+            assert_eq!(claimed["id"], id);
+            assert_eq!(claimed["status"], "running");
+            assert_eq!(claimed["claimed_by"], "admin@example.com");
+
+            let complete = r#"{"result":"done","actor":"admin@example.com"}"#;
+            let resp = call(
+                router.clone(),
+                "POST",
+                &format!("/fleet/tasks/{id}/complete"),
+                Some(complete),
+                Some("fleet-token"),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let done = body_json(resp).await;
+            assert_eq!(done["status"], "completed");
+            assert_eq!(done["result"], "done");
+
+            // Claiming an already-completed task by id is a 404.
+            let resp = call(
+                router,
+                "POST",
+                &format!("/fleet/tasks/{id}/claim"),
+                Some(&claim),
+                Some("fleet-token"),
             )
             .await;
             assert_eq!(resp.status(), StatusCode::NOT_FOUND);

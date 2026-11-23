@@ -232,6 +232,46 @@ const mockPoolJobs: Record<string, unknown>[] = [];
 /** In-memory SCIM provisioning state for browser dev mode (never persisted). */
 let mockScimEnabled = false;
 
+/** In-memory custom evidence templates for browser dev mode (never persisted). */
+interface MockEvidenceTemplate {
+  id: string;
+  name: string;
+  sections_json: string;
+  created_by: string;
+  created_at: string;
+}
+const mockEvidenceTemplates: MockEvidenceTemplate[] = [];
+let mockSelectedEvidenceTemplateId: string | null = null;
+
+const MOCK_EVIDENCE_SOURCES = [
+  'access_control',
+  'data_residency',
+  'governance',
+  'policy',
+  'model_inventory',
+  'audit_log',
+];
+
+/** A plausible live snapshot for a section, so the render view shows real data. */
+function mockEvidenceSnapshot(source: string): Record<string, unknown> {
+  switch (source) {
+    case 'access_control':
+      return { sso_enforced: false, rbac_owner: 'dev@example.com', local_accounts: 1, mfa_required: false };
+    case 'data_residency':
+      return { region: 'local', air_gapped: false, external_domains: [], data_classes: ['public', 'internal'] };
+    case 'governance':
+      return { policy_version: '0.1.7', approvers: ['dev@example.com'], reviews: [] };
+    case 'policy':
+      return { force_local_only: false, require_signed_receipts: true, allowed_providers: ['local'] };
+    case 'model_inventory':
+      return { models: [{ name: 'llama3.2:3b', digest: 'mock-digest', approved: true }], total: 1 };
+    case 'audit_log':
+      return { events: [{ event_type: 'app_start', severity: 'info', chain_index: 1 }], valid: true };
+    default:
+      return { source };
+  }
+}
+
 /** Shipped vertical kits, mirroring `starter_kits::list_kits` (snake_case wire). */
 const MOCK_STARTER_KITS = [
   {
@@ -1183,6 +1223,87 @@ export const mockHandlers: Record<
     signing_public_key: 'mock-public-key',
     disclaimer: 'Browser mock attestation — not a real signature.',
   }),
+
+  // --- Custom evidence templates (snake_case wire, see enterpriseIpc.ts) ---
+  evidence_template_save: async (args: Record<string, unknown>) => {
+    const sectionsJson = String(args.sections_json ?? '');
+    let sections: Array<{ key?: unknown; title?: unknown; source?: unknown; control?: unknown }>;
+    try {
+      sections = JSON.parse(sectionsJson) as typeof sections;
+    } catch {
+      throw new Error(`Invalid sections_json: ${sectionsJson}`);
+    }
+    if (!Array.isArray(sections) || sections.length === 0) {
+      throw new Error('An evidence template needs at least one section.');
+    }
+    const keys = new Set<string>();
+    for (const section of sections) {
+      const key = String(section?.key ?? '').trim();
+      const title = String(section?.title ?? '').trim();
+      const source = String(section?.source ?? '');
+      if (!key || !title) throw new Error('Every template section needs a key and a title.');
+      if (!MOCK_EVIDENCE_SOURCES.includes(source)) {
+        throw new Error(`Unknown evidence source '${source}'. Expected one of: ${MOCK_EVIDENCE_SOURCES.join(', ')}`);
+      }
+      if (keys.has(key)) throw new Error(`Duplicate template section key '${key}'.`);
+      keys.add(key);
+    }
+    const name = String(args.name ?? '').trim();
+    if (!name) throw new Error('An evidence template needs a name.');
+    const id = String(args.id ?? '').trim();
+    const stamp = now();
+    if (id) {
+      const existing = mockEvidenceTemplates.find((t) => t.id === id);
+      if (!existing) throw new Error(`Unknown evidence template '${id}'.`);
+      existing.name = name;
+      existing.sections_json = sectionsJson;
+      return existing;
+    }
+    const template: MockEvidenceTemplate = {
+      id: `evt_${uuid().replace(/-/g, '')}`,
+      name,
+      sections_json: sectionsJson,
+      created_by: 'dev@example.com',
+      created_at: stamp,
+    };
+    mockEvidenceTemplates.push(template);
+    return template;
+  },
+  evidence_template_list: async () => mockEvidenceTemplates.map((t) => ({ ...t })),
+  evidence_template_render: async (args: Record<string, unknown>) => {
+    const id = String(args.id ?? '');
+    const template = mockEvidenceTemplates.find((t) => t.id === id);
+    if (!template) throw new Error(`Unknown evidence template '${id}'.`);
+    let sections: Array<{ key: string; title: string; source: string; control?: string | null }> = [];
+    try {
+      sections = JSON.parse(template.sections_json) as typeof sections;
+    } catch {
+      throw new Error(`Invalid sections_json: ${template.sections_json}`);
+    }
+    return {
+      template_id: template.id,
+      template_name: template.name,
+      generated_at: now(),
+      sections: sections.map((section) => ({
+        key: section.key,
+        title: section.title,
+        source: section.source,
+        control: section.control ?? null,
+        data: mockEvidenceSnapshot(section.source),
+      })),
+    };
+  },
+  evidence_template_select: async (args: Record<string, unknown>) => {
+    const id = args.id == null ? null : String(args.id);
+    if (id && !mockEvidenceTemplates.some((t) => t.id === id)) {
+      throw new Error(`Unknown evidence template '${id}'.`);
+    }
+    mockSelectedEvidenceTemplateId = id;
+    return undefined;
+  },
+  evidence_template_selected: async () =>
+    mockEvidenceTemplates.find((t) => t.id === mockSelectedEvidenceTemplateId) ?? null,
+  verify_passport_pdf: async () => ({ valid: true, reason: '', trust: 'self-attested' }),
 
   // --- O3 GPU capacity pool (snake_case wire, see enterpriseIpc.ts) ---
   gpu_pool_list_nodes: async () => mockPoolNodes.slice(),

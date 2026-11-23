@@ -716,8 +716,31 @@ pub fn resolve_app_secret(name: &str) -> Result<String, AppError> {
     .map_err(AppError::RuntimeError)
 }
 
+/// Gate secret-vault mutations with `policy:write` once governance is
+/// configured. The actor is the licence-derived authoritative claim, never a
+/// renderer argument; on standalone installs `require_actor_permission` logs a
+/// WARN and preserves the local-operator behaviour. This check lives only in
+/// the command wrappers — the backend plaintext reader (`resolve_app_secret`)
+/// and the encryption helpers stay usable by trusted Rust call sites.
+pub fn require_secret_vault_admin(db_path: &Path) -> Result<(), String> {
+    let conn = crate::team_host::rbac::open_governance_db(db_path)
+        .map_err(|e| e.to_string())?;
+    let actor = crate::team_host::rbac::resolve_authoritative_claim(&conn);
+    crate::team_host::rbac::require_actor_permission(
+        &conn,
+        &actor,
+        crate::team_host::rbac::Permission::PolicyWrite,
+    )
+    .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
-pub fn set_app_secret(name: String, value: String) -> Result<(), String> {
+pub fn set_app_secret(
+    db_path: tauri::State<'_, PathBuf>,
+    name: String,
+    value: String,
+) -> Result<(), String> {
+    require_secret_vault_admin(db_path.as_path())?;
     validate_app_secret_name(&name)?;
     validate_plaintext_value(&value)?;
     with_vault_lock(|| {
@@ -737,7 +760,11 @@ pub fn set_app_secret(name: String, value: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn delete_app_secret(name: String) -> Result<(), String> {
+pub fn delete_app_secret(
+    db_path: tauri::State<'_, PathBuf>,
+    name: String,
+) -> Result<(), String> {
+    require_secret_vault_admin(db_path.as_path())?;
     validate_app_secret_name(&name)?;
     with_vault_lock(|| {
         let mut store = load_store_unlocked()?;

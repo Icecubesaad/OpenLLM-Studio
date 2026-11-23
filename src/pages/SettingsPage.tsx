@@ -16,6 +16,7 @@ import {
   ClassificationPanel,
   CompliancePassportPanel,
   ConnectPanel,
+  EvidenceTemplatesPanel,
   FleetConsole,
   GpuPoolPanel,
   HealthDashboard,
@@ -69,7 +70,7 @@ const TAB_IDS = new Set<string>(TABS.map((t) => t.id));
 
 /** Sub-sections added to the existing Team & Enterprise tab. None are plan-gated:
  *  these are local tools and every user can inspect their own receipts. */
-type AdoptSection = 'health' | 'receipts' | 'passport' | 'setup' | 'readiness' | 'fleet' | 'gpu-pool' | 'tax' | 'kits' | 'connect' | 'classification';
+type AdoptSection = 'health' | 'receipts' | 'passport' | 'setup' | 'readiness' | 'fleet' | 'gpu-pool' | 'tax' | 'kits' | 'connect' | 'classification' | 'evidence-templates';
 
 const ADOPT_SECTIONS: { id: AdoptSection; label: string }[] = [
   { id: 'health', label: 'Health' },
@@ -83,6 +84,7 @@ const ADOPT_SECTIONS: { id: AdoptSection; label: string }[] = [
   { id: 'kits', label: 'Starter kits' },
   { id: 'connect', label: 'Connect' },
   { id: 'classification', label: 'Classification' },
+  { id: 'evidence-templates', label: 'Evidence templates' },
 ];
 
 /** Read (and consume) a one-shot request to open a specific tab, e.g. from the upgrade dialog. */
@@ -411,6 +413,7 @@ export function SettingsPage() {
                   {adoptSection === 'kits' && <StarterKitsPanel />}
                   {adoptSection === 'connect' && <ConnectPanel />}
                   {adoptSection === 'classification' && <ClassificationPanel />}
+                  {adoptSection === 'evidence-templates' && <EvidenceTemplatesPanel />}
                 </div>
               </section>
             </div>

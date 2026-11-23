@@ -907,3 +907,125 @@ export async function starterKitDetails(kitId: string): Promise<StarterKitDetail
     files: Array.isArray(r.files) ? r.files : [],
   };
 }
+
+// ---------------------------------------------------------------------------
+// Custom evidence templates (ADOPT A6).
+//
+// Rust serializes the template structs in snake_case and the commands take
+// snake_case arguments. These adapters convert to camelCase views for the UI;
+// `data` sections are kept verbatim so live snapshot keys are never rewritten.
+// ---------------------------------------------------------------------------
+
+export interface EvidenceTemplateSectionView {
+  key: string;
+  title: string;
+  source: string;
+  control: string | null;
+}
+
+export interface EvidenceTemplateView {
+  id: string;
+  name: string;
+  sectionsJson: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface RenderedSectionView {
+  key: string;
+  title: string;
+  source: string;
+  control: string | null;
+  data: unknown;
+}
+
+export interface RenderedEvidenceTemplateView {
+  templateId: string;
+  templateName: string;
+  generatedAt: string;
+  sections: RenderedSectionView[];
+}
+
+function normalizeEvidenceTemplate(raw: unknown): EvidenceTemplateView {
+  const r = fromWire<Partial<EvidenceTemplateView>>(raw ?? {});
+  return {
+    id: r.id ?? '',
+    name: r.name ?? '',
+    sectionsJson: r.sectionsJson ?? '[]',
+    createdBy: r.createdBy ?? '',
+    createdAt: r.createdAt ?? '',
+  };
+}
+
+function normalizeRenderedTemplate(raw: unknown): RenderedEvidenceTemplateView {
+  const source = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const sections = Array.isArray(source.sections) ? source.sections : [];
+  // Strip `data` before fromWire so snapshot payload keys keep their wire case.
+  const header = fromWire<Partial<RenderedEvidenceTemplateView>>(
+    Object.fromEntries(Object.entries(source).filter(([key]) => key !== 'sections')),
+  );
+  return {
+    templateId: header.templateId ?? '',
+    templateName: header.templateName ?? '',
+    generatedAt: header.generatedAt ?? '',
+    sections: sections.map((item) => {
+      const section = fromWire<Partial<RenderedSectionView>>(item ?? {});
+      return {
+        key: section.key ?? '',
+        title: section.title ?? '',
+        source: section.source ?? '',
+        control: section.control ?? null,
+        data: (item as Record<string, unknown>)?.data ?? null,
+      };
+    }),
+  };
+}
+
+export async function listEvidenceTemplates(): Promise<EvidenceTemplateView[]> {
+  const raw = await invoke<unknown>('evidence_template_list');
+  return (Array.isArray(raw) ? raw : []).map(normalizeEvidenceTemplate);
+}
+
+export async function saveEvidenceTemplate(input: {
+  id?: string | null;
+  name: string;
+  sectionsJson: string;
+}): Promise<EvidenceTemplateView> {
+  const raw = await invoke<unknown>('evidence_template_save', {
+    id: input.id ?? null,
+    name: input.name,
+    sections_json: input.sectionsJson,
+  });
+  return normalizeEvidenceTemplate(raw);
+}
+
+export async function renderEvidenceTemplate(id: string): Promise<RenderedEvidenceTemplateView> {
+  return normalizeRenderedTemplate(await invoke<unknown>('evidence_template_render', { id }));
+}
+
+export async function selectEvidenceTemplate(id: string | null): Promise<void> {
+  await invoke<void>('evidence_template_select', { id });
+}
+
+export async function selectedEvidenceTemplate(): Promise<EvidenceTemplateView | null> {
+  const raw = await invoke<unknown>('evidence_template_selected');
+  return raw ? normalizeEvidenceTemplate(raw) : null;
+}
+
+export interface PdfVerificationView {
+  valid: boolean;
+  reason: string;
+  trust: string;
+}
+
+/** Verify a passport PDF that was written to an on-disk path. */
+export async function verifyPassportPdf(path: string): Promise<PdfVerificationView> {
+  const r = fromWire<Partial<PdfVerificationView>>(
+    (await invoke<unknown>('verify_passport_pdf', { path })) ?? {},
+  );
+  return {
+    valid: Boolean(r.valid),
+    reason: r.reason ?? '',
+    trust: r.trust ?? '',
+  };
+}

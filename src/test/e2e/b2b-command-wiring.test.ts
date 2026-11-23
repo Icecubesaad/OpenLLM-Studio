@@ -30,6 +30,22 @@ function extractRegisteredCommands(): Set<string> {
     const name = m[1];
     if (name && name !== 'tauri') commands.add(name);
   }
+
+  // Some handlers are registered under an explicit IPC name via
+  // #[tauri::command(rename = "...")] (the Rust function has a different
+  // identifier). Collect those names from the Rust sources too.
+  const rustDir = path.join(ZCODE_ROOT, 'src-tauri/src');
+  const walk = (dir: string): string[] =>
+    fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+      const full = path.join(dir, entry.name);
+      return entry.isDirectory() ? walk(full) : entry.name.endsWith('.rs') ? [full] : [];
+    });
+  for (const file of walk(rustDir)) {
+    const src = fs.readFileSync(file, 'utf-8');
+    const renameRegex = /#\[tauri::command\([^)]*rename\s*=\s*"([^"]+)"[^)]*\)\]/g;
+    let renamed;
+    while ((renamed = renameRegex.exec(src)) !== null) commands.add(renamed[1]);
+  }
   return commands;
 }
 

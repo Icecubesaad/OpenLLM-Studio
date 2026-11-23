@@ -11,6 +11,8 @@ import {
   exportPassportPdf,
   exportSbom,
   exportTrace,
+  verifyPassportPdf,
+  type PdfVerificationView,
 } from '../../lib/enterpriseIpc';
 import { useAppStore } from '../../store/appStore';
 import {
@@ -77,10 +79,12 @@ export function CompliancePassportPanel() {
   const [raw, setRaw] = useState<string | null>(null);
   const [parsed, setParsed] = useState<Record<string, unknown> | null>(null);
   const [verification, setVerification] = useState<PassportVerification | null>(null);
-  const [busy, setBusy] = useState<'generate' | 'verify' | 'sbom' | 'pdf' | 'trace' | 'attest' | null>(null);
+  const [busy, setBusy] = useState<'generate' | 'verify' | 'verify-pdf' | 'sbom' | 'pdf' | 'trace' | 'attest' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [acknowledged, setAcknowledged] = useState(false);
+  const [pdfPath, setPdfPath] = useState<string | null>(null);
+  const [pdfVerification, setPdfVerification] = useState<PdfVerificationView | null>(null);
 
   const handleGenerate = async () => {
     setBusy('generate');
@@ -137,7 +141,7 @@ export function CompliancePassportPanel() {
     }
   };
 
-  type ExportKind = 'sbom' | 'pdf' | 'trace' | 'attest';
+  type ExportKind = 'sbom' | 'pdf' | 'verify-pdf' | 'trace' | 'attest';
 
   /** Shared busy / error / notice flow for every backend evidence export. */
   const runExport = async (kind: ExportKind, label: string, work: () => Promise<void>) => {
@@ -187,6 +191,8 @@ export function CompliancePassportPanel() {
         data-testid="passport-export-pdf"
         onClick={() => void runExport('pdf', 'Passport PDF', async () => {
           const path = await exportPassportPdf(`openllm-compliance-passport-${fileDateStamp()}.pdf`);
+          setPdfPath(path);
+          setPdfVerification(null);
           setExportNotice(`Passport PDF written to ${path}`);
           addToast('Passport PDF written', 'success');
         })}
@@ -194,6 +200,17 @@ export function CompliancePassportPanel() {
         disabled={!raw || busy !== null}
       >
         Download PDF passport
+      </Button>
+      <Button
+        data-testid="passport-verify-pdf"
+        onClick={() => void runExport('verify-pdf', 'PDF verification', async () => {
+          if (!pdfPath) return;
+          setPdfVerification(await verifyPassportPdf(pdfPath));
+        })}
+        loading={busy === 'verify-pdf'}
+        disabled={!pdfPath || busy !== null}
+      >
+        Verify PDF signature
       </Button>
       <Button
         data-testid="passport-export-trace"
@@ -246,6 +263,18 @@ export function CompliancePassportPanel() {
       {exportNotice && (
         <div className="mt-4">
           <Notice tone="ok">{exportNotice}</Notice>
+        </div>
+      )}
+
+      {pdfVerification && (
+        <div className="mt-4">
+          <Notice
+            tone={pdfVerification.valid ? 'ok' : 'danger'}
+            title={pdfVerification.valid ? 'PDF signature verified' : 'PDF signature verification failed'}
+          >
+            Trust: {pdfVerification.trust || 'unknown'}
+            {pdfVerification.reason && <> · {pdfVerification.reason}</>}
+          </Notice>
         </div>
       )}
 

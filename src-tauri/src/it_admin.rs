@@ -1,6 +1,6 @@
 use crate::audit_logger;
 use crate::error::AppError;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Digest;
@@ -526,6 +526,9 @@ impl ComplianceSuite {
         period_end: &str,
     ) -> Result<Soc2EvidencePackage, String> {
         let conn = Connection::open(db_path).map_err(|e| format!("DB error: {e}"))?;
+        // P4 — a fresh database has no template tables yet; create them
+        // idempotently before we look for a selected template.
+        ensure_evidence_template_schema(&conn)?;
         let now = chrono::Utc::now();
 
         let mut artifacts = Vec::new();
@@ -608,6 +611,32 @@ impl ComplianceSuite {
             format: "json".to_string(),
             payload: model_payload,
         });
+
+        // P4 — when an administrator has selected a custom template, render it
+        // with live snapshot data and include it as a signed artifact of this
+        // SOC 2 pack. Without a selection the pack is byte-for-byte unchanged.
+        let selected_id: Option<String> = conn
+            .query_row(
+                "SELECT template_id FROM evidence_template_selection WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("DB error: {e}"))?;
+        if let Some(id) = selected_id {
+            if let Some(template) = template_by_id(&conn, &id)? {
+                let rendered = render_evidence_template(db_path, &template)?;
+                artifacts.push(EvidenceArtifact {
+                    id: format!("soc2-template-{}-{}", template.id, now.timestamp()),
+                    control: "CC1.1".to_string(),
+                    title: format!("Custom evidence template: {}", template.name),
+                    generated_at: now.to_rfc3339(),
+                    format: "json".to_string(),
+                    payload: serde_json::to_string(&rendered)
+                        .map_err(|e| format!("Serialize error: {e}"))?,
+                });
+            }
+        }
 
         generate_signed_package(db_path, "SOC 2", period_start, period_end, artifacts)
     }
@@ -877,6 +906,302 @@ impl ComplianceSuite {
     }
 }
 
+// ─── Custom evidence templates (P4) ────────────────────────────────────────
+//
+// A template is a named list of sections. Every section names a *real* data
+// source backed by one of the snapshot builders above (or the audit log), so a
+// rendered template always contains live device data — it is never a static
+// narrative. A selected template is woven into SOC 2 pack generation as its
+// own signed artifact.
+
+/// Data sources a template section may reference.
+pub const EVIDENCE_TEMPLATE_SOURCES: [&str; 6] = [
+    "access_control",
+    "data_residency",
+    "governance",
+    "policy",
+    "model_inventory",
+    "audit_log",
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvidenceTemplateSection {
+    /// Stable identifier used as the artifact key inside the rendered report.
+    pub key: String,
+    pub title: String,
+    /// One of [`EVIDENCE_TEMPLATE_SOURCES`].
+    pub source: String,
+    #[serde(default)]
+    pub control: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvidenceTemplate {
+    pub id: String,
+    pub name: String,
+    /// JSON array of [`EvidenceTemplateSection`].
+    pub sections_json: String,
+    pub created_by: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RenderedSection {
+    pub key: String,
+    pub title: String,
+    pub source: String,
+    pub control: Option<String>,
+    /// Live snapshot data produced by the section's source builder.
+    pub data: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RenderedEvidenceTemplate {
+    pub template_id: String,
+    pub template_name: String,
+    pub generated_at: String,
+    pub sections: Vec<RenderedSection>,
+}
+
+/// Create the template + selection tables. Idempotent; called by the save path
+/// and defensively by SOC 2 generation so a fresh database needs no migration.
+pub fn ensure_evidence_template_schema(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS evidence_templates (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            sections_json TEXT NOT NULL,
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS evidence_template_selection (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            template_id TEXT NOT NULL
+         );",
+    )
+    .map_err(|e| format!("DB error: {e}"))
+}
+
+fn parse_template_sections(sections_json: &str) -> Result<Vec<EvidenceTemplateSection>, String> {
+    let sections: Vec<EvidenceTemplateSection> = serde_json::from_str(sections_json)
+        .map_err(|e| format!("Invalid sections_json: {e}"))?;
+    if sections.is_empty() {
+        return Err("An evidence template needs at least one section.".to_string());
+    }
+    let mut keys = std::collections::BTreeSet::new();
+    for section in &sections {
+        if section.key.trim().is_empty() || section.title.trim().is_empty() {
+            return Err("Every template section needs a key and a title.".to_string());
+        }
+        if !EVIDENCE_TEMPLATE_SOURCES.contains(&section.source.as_str()) {
+            return Err(format!(
+                "Unknown evidence source '{}'. Expected one of: {}",
+                section.source,
+                EVIDENCE_TEMPLATE_SOURCES.join(", ")
+            ));
+        }
+        if !keys.insert(section.key.as_str()) {
+            return Err(format!("Duplicate template section key '{}'.", section.key));
+        }
+    }
+    Ok(sections)
+}
+
+fn row_to_template(row: &rusqlite::Row<'_>) -> rusqlite::Result<EvidenceTemplate> {
+    Ok(EvidenceTemplate {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        sections_json: row.get(2)?,
+        created_by: row.get(3)?,
+        created_at: row.get(4)?,
+    })
+}
+
+fn template_by_id(conn: &Connection, id: &str) -> Result<Option<EvidenceTemplate>, String> {
+    conn.query_row(
+        "SELECT id, name, sections_json, created_by, created_at \
+         FROM evidence_templates WHERE id = ?1",
+        rusqlite::params![id],
+        row_to_template,
+    )
+    .optional()
+    .map_err(|e| format!("DB error: {e}"))
+}
+
+/// The template currently selected for SOC 2 pack generation, if any.
+pub fn selected_evidence_template(db_path: &Path) -> Result<Option<EvidenceTemplate>, String> {
+    let conn = Connection::open(db_path).map_err(|e| format!("DB error: {e}"))?;
+    ensure_evidence_template_schema(&conn)?;
+    let id: Option<String> = conn
+        .query_row(
+            "SELECT template_id FROM evidence_template_selection WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("DB error: {e}"))?;
+    match id {
+        Some(id) => template_by_id(&conn, &id),
+        None => Ok(None),
+    }
+}
+
+/// Insert a new template, or update the name/sections of an existing one.
+pub fn save_evidence_template(
+    db_path: &Path,
+    id: Option<&str>,
+    name: &str,
+    sections_json: &str,
+    created_by: &str,
+) -> Result<EvidenceTemplate, String> {
+    let conn = Connection::open(db_path).map_err(|e| format!("DB error: {e}"))?;
+    ensure_evidence_template_schema(&conn)?;
+    let sections = parse_template_sections(sections_json)?;
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("An evidence template needs a name.".to_string());
+    }
+    let now = chrono::Utc::now().to_rfc3339();
+    let canonical_sections = serde_json::to_string(&sections)
+        .map_err(|e| format!("Serialize error: {e}"))?;
+    let author = if created_by.trim().is_empty() {
+        "local-operator"
+    } else {
+        created_by.trim()
+    };
+
+    let template_id = match id {
+        Some(existing) if !existing.trim().is_empty() => {
+            if template_by_id(&conn, existing)?.is_none() {
+                return Err(format!("Unknown evidence template '{existing}'."));
+            }
+            conn.execute(
+                "UPDATE evidence_templates SET name = ?1, sections_json = ?2 WHERE id = ?3",
+                rusqlite::params![name, canonical_sections, existing],
+            )
+            .map_err(|e| format!("DB error: {e}"))?;
+            existing.to_string()
+        }
+        _ => {
+            let new_id = format!("evt_{}", uuid::Uuid::new_v4().simple());
+            conn.execute(
+                "INSERT INTO evidence_templates (id, name, sections_json, created_by, created_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![new_id, name, canonical_sections, author, now],
+            )
+            .map_err(|e| format!("DB error: {e}"))?;
+            new_id
+        }
+    };
+    template_by_id(&conn, &template_id)?.ok_or_else(|| "Failed to save template.".to_string())
+}
+
+pub fn list_evidence_templates(db_path: &Path) -> Result<Vec<EvidenceTemplate>, String> {
+    let conn = Connection::open(db_path).map_err(|e| format!("DB error: {e}"))?;
+    ensure_evidence_template_schema(&conn)?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, name, sections_json, created_by, created_at \
+             FROM evidence_templates ORDER BY created_at, id",
+        )
+        .map_err(|e| format!("DB error: {e}"))?;
+    let rows = stmt
+        .query_map([], row_to_template)
+        .map_err(|e| format!("DB error: {e}"))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("DB error: {e}"))
+}
+
+/// Select (or clear, with `None`) the template woven into SOC 2 packs.
+pub fn select_evidence_template(db_path: &Path, id: Option<&str>) -> Result<(), String> {
+    let conn = Connection::open(db_path).map_err(|e| format!("DB error: {e}"))?;
+    ensure_evidence_template_schema(&conn)?;
+    if let Some(id) = id {
+        if template_by_id(&conn, id)?.is_none() {
+            return Err(format!("Unknown evidence template '{id}'."));
+        }
+        conn.execute(
+            "INSERT INTO evidence_template_selection (id, template_id) VALUES (1, ?1) \
+             ON CONFLICT(id) DO UPDATE SET template_id = excluded.template_id",
+            rusqlite::params![id],
+        )
+        .map_err(|e| format!("DB error: {e}"))?;
+    } else {
+        conn.execute("DELETE FROM evidence_template_selection WHERE id = 1", [])
+            .map_err(|e| format!("DB error: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Render a template with live device data from the existing snapshot builders.
+pub fn render_evidence_template(
+    db_path: &Path,
+    template: &EvidenceTemplate,
+) -> Result<RenderedEvidenceTemplate, String> {
+    let sections = parse_template_sections(&template.sections_json)?;
+    let conn = Connection::open(db_path).map_err(|e| format!("DB error: {e}"))?;
+    let mut rendered = Vec::with_capacity(sections.len());
+    for section in sections {
+        let payload = match section.source.as_str() {
+            "access_control" => ComplianceSuite::access_control_snapshot(&conn)?,
+            "data_residency" => ComplianceSuite::data_residency_snapshot(&conn)?,
+            "governance" => ComplianceSuite::governance_snapshot(&conn)?,
+            "policy" => ComplianceSuite::policy_snapshot(&conn)?,
+            "model_inventory" => ComplianceSuite::model_inventory_snapshot(db_path)?,
+            "audit_log" => audit_logger::export_audit_events(
+                db_path.to_string_lossy().as_ref(),
+                audit_logger::AuditFilter::default(),
+                audit_logger::AuditExportFormat::Json,
+            )
+            .map_err(|e| format!("Audit export failed: {e}"))?,
+            other => return Err(format!("Unsupported evidence source '{other}'.")),
+        };
+        let data: Value =
+            serde_json::from_str(&payload).map_err(|e| format!("Invalid snapshot JSON: {e}"))?;
+        rendered.push(RenderedSection {
+            key: section.key,
+            title: section.title,
+            source: section.source,
+            control: section.control,
+            data,
+        });
+    }
+    Ok(RenderedEvidenceTemplate {
+        template_id: template.id.clone(),
+        template_name: template.name.clone(),
+        generated_at: chrono::Utc::now().to_rfc3339(),
+        sections: rendered,
+    })
+}
+
+/// Author of a template mutation: the licence-derived authoritative identity
+/// on governed installs, never a renderer-supplied string.
+fn evidence_template_author(db_path: &Path) -> String {
+    let author = crate::team_host::rbac::open_governance_db(db_path)
+        .ok()
+        .map(|conn| crate::team_host::rbac::resolve_authoritative_claim(&conn))
+        .unwrap_or_default();
+    let author = author.trim().to_string();
+    if author.is_empty() {
+        "local-operator".to_string()
+    } else {
+        author
+    }
+}
+
+/// Read gate for template list/render: soft-fails open on standalone installs.
+pub fn require_evidence_template_read(db_path: &Path) -> Result<(), String> {
+    let conn = crate::team_host::rbac::open_governance_db(db_path)
+        .map_err(|e| e.to_string())?;
+    let actor = crate::team_host::rbac::resolve_authoritative_claim(&conn);
+    crate::team_host::rbac::require_actor_permission(
+        &conn,
+        &actor,
+        crate::team_host::rbac::Permission::AuditRead,
+    )
+    .map_err(|e| e.to_string())
+}
+
 /// Canonical, deterministic payload covered by an evidence-package signature.
 /// Signature, public key, digest and environment-dependent trust level are
 /// excluded so a package verifies identically on every machine.
@@ -1102,6 +1427,41 @@ pub fn require_policy_write(db_path: &Path) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
+/// Sentinel returned in place of a stored proxy password on every renderer-
+/// facing view. The real value stays in `proxy_config.proxy_password` for the
+/// proxy client; it is never serialized back to the webview.
+pub const PROXY_PASSWORD_MASK: &str = "****";
+
+/// Gate proxy-configuration reads with `audit:read`. On a standalone install
+/// `require_actor_permission` logs a WARN and allows the local operator; once
+/// governance is configured the licence-derived authoritative actor must hold
+/// the read permission.
+pub fn require_proxy_read(db_path: &Path) -> Result<(), String> {
+    let conn = crate::team_host::rbac::open_governance_db(db_path)
+        .map_err(|e| e.to_string())?;
+    let actor = crate::team_host::rbac::resolve_authoritative_claim(&conn);
+    crate::team_host::rbac::require_actor_permission(
+        &conn,
+        &actor,
+        crate::team_host::rbac::Permission::AuditRead,
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// Renderer-safe view of [`get_proxy_config`]: identical to the stored config
+/// except that `proxy_auth.password` is replaced with [`PROXY_PASSWORD_MASK`].
+pub fn get_proxy_config_masked(db_path: &Path) -> Result<Option<ProxyConfig>, String> {
+    let mut config = get_proxy_config(db_path)?;
+    if let Some(ref mut proxy) = config {
+        if let Some(ref mut auth) = proxy.proxy_auth {
+            if !auth.password.is_empty() {
+                auth.password = PROXY_PASSWORD_MASK.to_string();
+            }
+        }
+    }
+    Ok(config)
+}
+
 // ─── Tauri command wrappers ───────────────────────────────────────────
 // These expose the plain functions above as `#[tauri::command]` handlers so
 // the frontend can invoke them. The db_path is injected via Tauri State.
@@ -1121,7 +1481,17 @@ pub async fn apply_deployment_config_command(
 pub async fn load_deployment_config_command(
     db_path: tauri::State<'_, std::path::PathBuf>,
 ) -> Result<DeploymentConfig, String> {
-    load_deployment_config(db_path.as_path())
+    let mut config = load_deployment_config(db_path.as_path())?;
+    // The persisted deployment JSON also carries proxy_settings; mask that
+    // password too so no renderer-facing path can recover the plaintext.
+    if let Some(ref mut proxy) = config.proxy_settings {
+        if let Some(ref mut auth) = proxy.proxy_auth {
+            if !auth.password.is_empty() {
+                auth.password = PROXY_PASSWORD_MASK.to_string();
+            }
+        }
+    }
+    Ok(config)
 }
 
 /// Get auto-update settings.
@@ -1143,11 +1513,76 @@ pub async fn set_auto_update_config_command(
 }
 
 /// Get proxy configuration from the IT-managed proxy_config table.
+///
+/// Gated by `audit:read` once governance is configured, and always returns a
+/// masked password so the stored credential cannot be scraped from the webview.
 #[tauri::command]
 pub async fn get_proxy_config_command(
     db_path: tauri::State<'_, std::path::PathBuf>,
 ) -> Result<Option<ProxyConfig>, String> {
-    get_proxy_config(db_path.as_path())
+    require_proxy_read(db_path.as_path())?;
+    get_proxy_config_masked(db_path.as_path())
+}
+
+/// Save (create or update) a custom evidence template.
+#[tauri::command(rename_all = "snake_case")]
+pub fn evidence_template_save(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    id: Option<String>,
+    name: String,
+    sections_json: String,
+) -> Result<EvidenceTemplate, String> {
+    require_policy_write(db_path.as_path())?;
+    let author = evidence_template_author(db_path.as_path());
+    save_evidence_template(
+        db_path.as_path(),
+        id.as_deref(),
+        &name,
+        &sections_json,
+        &author,
+    )
+}
+
+/// List all saved custom evidence templates.
+#[tauri::command(rename_all = "snake_case")]
+pub fn evidence_template_list(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+) -> Result<Vec<EvidenceTemplate>, String> {
+    require_evidence_template_read(db_path.as_path())?;
+    list_evidence_templates(db_path.as_path())
+}
+
+/// Render a template with live data from the device's snapshot builders.
+#[tauri::command(rename_all = "snake_case")]
+pub fn evidence_template_render(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    id: String,
+) -> Result<RenderedEvidenceTemplate, String> {
+    require_evidence_template_read(db_path.as_path())?;
+    let conn = Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    ensure_evidence_template_schema(&conn)?;
+    let template = template_by_id(&conn, &id)?
+        .ok_or_else(|| format!("Unknown evidence template '{id}'."))?;
+    render_evidence_template(db_path.as_path(), &template)
+}
+
+/// Choose which template (if any) is woven into SOC 2 pack generation.
+#[tauri::command(rename_all = "snake_case")]
+pub fn evidence_template_select(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    id: Option<String>,
+) -> Result<(), String> {
+    require_policy_write(db_path.as_path())?;
+    select_evidence_template(db_path.as_path(), id.as_deref())
+}
+
+/// The currently selected template, if any.
+#[tauri::command(rename_all = "snake_case")]
+pub fn evidence_template_selected(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+) -> Result<Option<EvidenceTemplate>, String> {
+    require_evidence_template_read(db_path.as_path())?;
+    selected_evidence_template(db_path.as_path())
 }
 
 /// Export a GPO/ADMX template for IT-managed deployment.
@@ -1608,5 +2043,135 @@ mod compliance_tests {
         let json = ComplianceSuite::access_control_snapshot(&conn).expect("snapshot");
         assert!(json.contains("a@example.com"));
         assert!(json.contains("admin"));
+    }
+
+    #[test]
+    fn evidence_template_save_list_render_uses_real_snapshot_data() {
+        let db = tempfile::NamedTempFile::new().unwrap();
+        {
+            let conn = Connection::open(db.path()).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS team_members (
+                    id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+                    role TEXT NOT NULL DEFAULT 'member', status TEXT NOT NULL DEFAULT 'active',
+                    joined_at TEXT NOT NULL, last_active TEXT
+                 );",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO team_members (id, email, name, role, status, joined_at)
+                 VALUES ('m1', 'template-admin@example.com', 'Admin', 'admin', 'active', '1')",
+                [],
+            )
+            .unwrap();
+        }
+
+        let sections = json!([
+            {"key": "roster", "title": "Logical access", "source": "access_control", "control": "CC6.1"},
+            {"key": "residency", "title": "Residency", "source": "data_residency"}
+        ])
+        .to_string();
+        let template = save_evidence_template(
+            db.path(),
+            None,
+            "  Quarterly access review  ",
+            &sections,
+            "admin@example.com",
+        )
+        .unwrap();
+        assert!(!template.id.is_empty());
+        assert_eq!(template.name, "Quarterly access review");
+        assert_eq!(template.created_by, "admin@example.com");
+
+        let listed = list_evidence_templates(db.path()).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, template.id);
+
+        let rendered = render_evidence_template(db.path(), &template).unwrap();
+        assert_eq!(rendered.sections.len(), 2);
+        assert_eq!(rendered.sections[0].source, "access_control");
+        assert_eq!(rendered.sections[0].control.as_deref(), Some("CC6.1"));
+        // The rendered section carries the *real* roster row, not a placeholder.
+        let rendered_json = serde_json::to_string(&rendered).unwrap();
+        assert!(rendered_json.contains("template-admin@example.com"));
+        assert!(rendered_json.contains("\"data\""));
+
+        // Unknown sources and duplicate keys are rejected at save time.
+        let bad_source = json!([{"key":"x","title":"x","source":"make_stuff_up"}]).to_string();
+        assert!(save_evidence_template(db.path(), None, "Bad", &bad_source, "a").is_err());
+        let duplicate = json!([
+            {"key":"x","title":"x","source":"policy"},
+            {"key":"x","title":"y","source":"policy"}
+        ])
+        .to_string();
+        assert!(save_evidence_template(db.path(), None, "Bad", &duplicate, "a").is_err());
+
+        // Updating keeps id and original author.
+        let updated = save_evidence_template(
+            db.path(),
+            Some(&template.id),
+            "Renamed",
+            &sections,
+            "someone-else@example.com",
+        )
+        .unwrap();
+        assert_eq!(updated.id, template.id);
+        assert_eq!(updated.name, "Renamed");
+        assert_eq!(updated.created_by, template.created_by);
+
+        select_evidence_template(db.path(), Some(&template.id)).unwrap();
+        assert_eq!(
+            selected_evidence_template(db.path()).unwrap().unwrap().id,
+            template.id
+        );
+        select_evidence_template(db.path(), None).unwrap();
+        assert!(selected_evidence_template(db.path()).unwrap().is_none());
+    }
+
+    #[test]
+    fn selected_template_is_woven_into_signed_soc2_package() {
+        let _trust_guard = crate::signature_trust::TRUST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let db = signed_db();
+        {
+            let conn = Connection::open(db.path()).unwrap();
+            conn.execute(
+                "INSERT OR IGNORE INTO team_members (id, email, name, role, status, joined_at)
+                 VALUES ('m1', 'template-admin@example.com', 'Admin', 'admin', 'active', '1')",
+                [],
+            )
+            .unwrap();
+        }
+        let sections =
+            json!([{"key":"roster","title":"Roster","source":"access_control","control":"CC6.1"}])
+                .to_string();
+        let template = save_evidence_template(
+            db.path(),
+            None,
+            "Board evidence pack",
+            &sections,
+            "admin@example.com",
+        )
+        .unwrap();
+        select_evidence_template(db.path(), Some(&template.id)).unwrap();
+
+        let pkg = ComplianceSuite::generate_soc2_evidence_package(
+            db.path(),
+            "2026-06-01",
+            "2026-06-30",
+        )
+        .expect("generate package");
+        let artifact = pkg
+            .artifacts
+            .iter()
+            .find(|a| a.control == "CC1.1")
+            .expect("template-driven artifact");
+        assert!(artifact.title.contains("Board evidence pack"));
+        assert!(artifact.payload.contains("roster"));
+        assert!(artifact.payload.contains("template-admin@example.com"));
+
+        let verification = verify_evidence_package(&serde_json::to_string(&pkg).unwrap()).unwrap();
+        assert!(verification.valid, "{:?}", verification.reasons);
     }
 }

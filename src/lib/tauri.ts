@@ -1987,3 +1987,79 @@ export interface StarterKitDetails {
 export async function starterKitDetails(kitId: string): Promise<StarterKitDetails> {
   return invoke<StarterKitDetails>('starter_kit_details', { kit_id: kitId });
 }
+
+// --- Custom evidence templates (ADOPT) ---
+//
+// These structs are serialized by Rust with their default snake_case field
+// names, and the commands declare snake_case arguments. The UI-facing adapters
+// in `enterpriseIpc.ts` normalise them to camelCase for display.
+
+export interface EvidenceTemplateSection {
+  key: string;
+  title: string;
+  source: string;
+  control: string | null;
+}
+
+export interface EvidenceTemplate {
+  id: string;
+  name: string;
+  /** JSON array of `EvidenceTemplateSection`. */
+  sections_json: string;
+  created_by: string;
+  created_at: string;
+}
+
+export interface RenderedSection {
+  key: string;
+  title: string;
+  source: string;
+  control: string | null;
+  /** Live snapshot data produced by the section's source builder. */
+  data: unknown;
+}
+
+export interface RenderedEvidenceTemplate {
+  template_id: string;
+  template_name: string;
+  generated_at: string;
+  sections: RenderedSection[];
+}
+
+/** Verify the signature block appended to a PDF passport on disk. */
+export interface PdfVerification {
+  valid: boolean;
+  reason: string;
+  trust: string;
+}
+
+/** Create or update a custom evidence template. Pass `null` id to create. */
+export async function evidenceTemplateSave(
+  id: string | null,
+  name: string,
+  sections_json: string,
+): Promise<EvidenceTemplate> {
+  return invoke<EvidenceTemplate>('evidence_template_save', { id, name, sections_json });
+}
+
+export async function evidenceTemplateList(): Promise<EvidenceTemplate[]> {
+  return invoke<EvidenceTemplate[]>('evidence_template_list');
+}
+
+export async function evidenceTemplateRender(id: string): Promise<RenderedEvidenceTemplate> {
+  return invoke<RenderedEvidenceTemplate>('evidence_template_render', { id });
+}
+
+/** Choose which template is woven into SOC 2 pack generation; `null` clears it. */
+export async function evidenceTemplateSelect(id: string | null): Promise<void> {
+  return invoke<void>('evidence_template_select', { id });
+}
+
+export async function evidenceTemplateSelected(): Promise<EvidenceTemplate | null> {
+  return invoke<EvidenceTemplate | null>('evidence_template_selected');
+}
+
+/** The registered JS name is `verify_passport_pdf` (Rust handler is renamed). */
+export async function verifyPassportPdf(path: string): Promise<PdfVerification> {
+  return invoke<PdfVerification>('verify_passport_pdf', { path });
+}

@@ -204,6 +204,8 @@ describe('Enterprise / ADOPT surfaces', () => {
 
       const now = new Date().toISOString();
       let scimEnabled = false;
+      let evidenceTemplates: Array<Record<string, unknown>> = [];
+      let selectedEvidenceTemplateId: string | null = null;
       let routingPolicy = {
         allow_cloud_for_confidential: false,
         allowed_providers: ['local', 'on-prem', 'onprem'],
@@ -568,13 +570,13 @@ describe('Enterprise / ADOPT surfaces', () => {
     const subNavLabels = await labelsOf('[aria-label="ADOPT tool sections"] button');
     const expectedLabels = [
       'Health', 'Receipts', 'Passport', 'Business setup', 'Readiness & ROI',
-      'Fleet', 'GPU pool', 'No-license tax', 'Starter kits', 'Connect', 'Classification',
+      'Fleet', 'GPU pool', 'No-license tax', 'Starter kits', 'Connect', 'Classification', 'Evidence templates',
     ];
     for (const label of expectedLabels) {
       console.log(`ADOPT sub-nav "${label}" present:`, subNavLabels.some((text) => text.includes(label)));
       expect(subNavLabels.some((text) => text.includes(label))).toBe(true);
     }
-    expect(subNavLabels.length).toBe(11);
+    expect(subNavLabels.length).toBe(12);
     const tablist = await $('[role="tablist"][aria-label="ADOPT tool sections"]');
     await expect(tablist).toBeDisplayed();
 
@@ -600,9 +602,9 @@ describe('Enterprise / ADOPT surfaces', () => {
     expect(await focusedAdoptTab()).toBe('adopt-tab-health');
 
     await browser.keys('End');
-    const lastTab = await $('[data-testid="adopt-tab-classification"]');
+    const lastTab = await $('[data-testid="adopt-tab-evidence-templates"]');
     await expect(await lastTab.getAttribute('aria-selected')).toBe('true');
-    expect(await focusedAdoptTab()).toBe('adopt-tab-classification');
+    expect(await focusedAdoptTab()).toBe('adopt-tab-evidence-templates');
 
     await browser.keys('Home');
     await expect(await healthTab.getAttribute('aria-selected')).toBe('true');

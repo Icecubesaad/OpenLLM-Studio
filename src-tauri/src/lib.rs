@@ -1610,6 +1610,11 @@ pub fn run() {
             it_admin::get_siem_webhook_url_command,
             it_admin::set_siem_webhook_url_command,
             it_admin::send_evidence_to_siem,
+            it_admin::evidence_template_save,
+            it_admin::evidence_template_list,
+            it_admin::evidence_template_render,
+            it_admin::evidence_template_select,
+            it_admin::evidence_template_selected,
             team_host::scim_set_enabled,
             team_host::scim_status,
             // ─── OPERATE: GPU pool + vertical starter kits ───

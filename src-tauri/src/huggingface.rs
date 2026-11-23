@@ -648,11 +648,7 @@ impl HfClient {
                     } else {
                         0.0
                     };
-                    let eta_seconds = if speed_mbps > 0.0 && total_bytes > 0 {
-                        Some((((total_bytes - downloaded) as f64 / 1_048_576.0) / speed_mbps) as u64)
-                    } else {
-                        None
-                    };
+                    let eta_seconds = download_eta_seconds(total_bytes, downloaded, speed_mbps);
 
                     let progress = HfDownloadProgress {
                         model_name: model_name.to_string(),
@@ -996,6 +992,21 @@ impl HfClient {
     }
 }
 
+/// ETA for a download progress tick, in seconds.
+///
+/// `total_bytes` comes from a remote `Content-Length` header and can be smaller
+/// than the bytes already streamed when a server lies or a connection is reused
+/// with a stale length. A plain subtraction would panic (debug) or wrap to a
+/// huge ETA (release), so clamp the remainder at zero.
+pub fn download_eta_seconds(total_bytes: u64, downloaded: u64, speed_mbps: f64) -> Option<u64> {
+    if speed_mbps > 0.0 && total_bytes > 0 {
+        let remaining = total_bytes.saturating_sub(downloaded);
+        Some((((remaining as f64) / 1_048_576.0) / speed_mbps) as u64)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1019,5 +1030,15 @@ mod tests {
             < HfClient::quantization_order(&Some("Q4_K_M".to_string())));
         assert!(HfClient::quantization_order(&Some("Q4_K_M".to_string()))
             < HfClient::quantization_order(&Some("Q2_K".to_string())));
+    }
+
+    #[test]
+    fn test_download_eta_saturates_on_stale_content_length() {
+        // A bogus Content-Length smaller than the streamed bytes must clamp to
+        // zero instead of panicking/underflowing.
+        assert_eq!(download_eta_seconds(100, 500, 1.0), Some(0));
+        assert_eq!(download_eta_seconds(1_048_576, 0, 1.0), Some(1));
+        assert_eq!(download_eta_seconds(0, 0, 1.0), None);
+        assert_eq!(download_eta_seconds(100, 50, 0.0), None);
     }
 }
