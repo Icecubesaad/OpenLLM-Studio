@@ -142,6 +142,12 @@ fn required(value: &str, label: &str) -> Result<String, String> {
     Ok(value.to_string())
 }
 
+/// Compare authoritative identities after trimming and ASCII case-folding so
+/// `Alice@Example.com` cannot approve a request owned by `alice@example.com`.
+fn same_actor(left: &str, right: &str) -> bool {
+    left.trim().eq_ignore_ascii_case(right.trim())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct JitRequest {
     pub id: String,
@@ -279,15 +285,29 @@ pub fn create_jit_request(
     Ok(record)
 }
 
+/// Record an approval for a pending JIT request.
+///
+/// Security invariants:
+/// * The `approver` argument is kept only for call-site compatibility. The
+///   recorded approver is always `actor`, the authoritative identity resolved
+///   from the signed licence by RBAC in the Tauri command layer. A renderer can
+///   never write its own choice of approver into the request or its receipt.
+/// * Separation of duties: the authoritative approver must be a different
+///   identity from the request's owner (`requester`).
 pub fn approve_jit_request(
     conn: &Connection,
     id: &str,
-    approver: &str,
+    _approver: &str,
     actor: &str,
 ) -> Result<JitRequest, String> {
     ensure_tables(conn)?;
-    let approver = required(approver, "Approver")?;
+    let actor = required(actor, "Approver")?;
     let current = jit_by_id(conn, id)?;
+    if same_actor(&actor, &current.requester) {
+        return Err(
+            "Separation of duties: the JIT requester cannot approve their own request.".to_string(),
+        );
+    }
     if current.status != JIT_PENDING {
         return Err(format!("JIT request is already {}", current.status));
     }
@@ -304,16 +324,16 @@ pub fn approve_jit_request(
     conn.execute(
         "UPDATE jit_requests SET status = ?1, approver = ?2, decided_at = ?3 \
          WHERE id = ?4 AND status = ?5",
-        params![JIT_APPROVED, approver, decided, id, JIT_PENDING],
+        params![JIT_APPROVED, actor, decided, id, JIT_PENDING],
     )
     .map_err(|e| format!("DB error: {e}"))?;
     let record = jit_by_id(conn, id)?;
     emit_receipt(
         conn,
         "jit.approved",
-        Some(actor),
+        Some(&actor),
         Some(id),
-        &format!("approver={approver} resource={}", record.resource),
+        &format!("approver={actor} resource={}", record.resource),
     );
     Ok(record)
 }
@@ -419,9 +439,16 @@ pub fn cast_access_review_vote(
         return Err("Access review campaign is already closed.".to_string());
     }
     let id = format!("arv_{}", Uuid::new_v4().simple());
+    // One vote per reviewer per campaign. A repeat vote replaces the existing
+    // row instead of adding a new one, so COUNT(*) in auto_revoke_overdue can
+    // never be inflated by a reviewer voting repeatedly. The UNIQUE constraint
+    // in migration 045 is the backstop for direct DB writers.
     conn.execute(
         "INSERT INTO access_review_votes (id, review_id, reviewer, decision, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(review_id, reviewer) DO UPDATE SET
+             decision = excluded.decision,
+             created_at = excluded.created_at",
         params![id, review.id, actor, decision, now_rfc3339()],
     )
     .map_err(|e| format!("DB error: {e}"))?;
@@ -518,8 +545,8 @@ pub fn auto_revoke_overdue(conn: &Connection, now: &str) -> AutoRevokeResult {
 
 pub fn list_access_reviews(conn: &Connection) -> Result<Vec<AccessReview>, String> {
     ensure_tables(conn)?;
-    let _ = expire_nhi_assets(conn, &now_rfc3339());
-    let _ = auto_revoke_overdue(conn, &now_rfc3339());
+    // Read-only: campaigns are closed only by the explicit, write-gated
+    // `access_review_auto_revoke` command. Listing must never revoke access.
     let mut stmt = conn
         .prepare(&format!(
             "SELECT {REVIEW_COLS} FROM access_reviews ORDER BY created_at DESC, id DESC"
@@ -625,7 +652,8 @@ pub fn expire_nhi_assets(conn: &Connection, now: &str) -> usize {
 
 pub fn list_nhi(conn: &Connection) -> Result<Vec<NhiAsset>, String> {
     ensure_tables(conn)?;
-    let _ = expire_nhi_assets(conn, &now_rfc3339());
+    // Read-only: TTL expiry is performed only by the explicit, write-gated
+    // `nhi_expire` command, never as a side effect of listing.
     let mut stmt = conn
         .prepare(&format!(
             "SELECT {NHI_COLS} FROM nhi_assets ORDER BY created_at DESC, id DESC"
@@ -660,9 +688,14 @@ pub fn jit_approve(
     approver: String,
 ) -> Result<JitRequest, String> {
     let conn = open_connection(db_path.as_path())?;
+    // `approver` is accepted only to preserve the existing IPC shape; it is
+    // deliberately ignored. lib.rs wires this module's claim resolver to
+    // rbac::resolve_authoritative_claim, so `actor` is the signed-licence
+    // identity and the only value allowed to be recorded as the approver.
+    let _ = approver;
     let actor = effective_actor(&conn, "")?;
     authorize(&conn, &actor, "access:write")?;
-    approve_jit_request(&conn, &id, &approver, &actor)
+    approve_jit_request(&conn, &id, &actor, &actor)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -759,6 +792,18 @@ pub fn nhi_revoke(
     revoke_nhi(&conn, &id, &actor)
 }
 
+/// Explicit, write-gated NHI TTL sweep. Listing assets no longer mutates them;
+/// callers that want to apply expiry must invoke this command.
+#[tauri::command(rename_all = "snake_case")]
+pub fn nhi_expire(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+) -> Result<usize, String> {
+    let conn = open_connection(db_path.as_path())?;
+    let actor = effective_actor(&conn, "")?;
+    authorize(&conn, &actor, "access:write")?;
+    Ok(expire_nhi_assets(&conn, &now_rfc3339()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -777,18 +822,36 @@ mod tests {
         assert_eq!(request.requester, "alice");
         assert_eq!(request.duration_minutes, 30);
 
-        let approved = approve_jit_request(&conn, &request.id, "bob", "policy-engine").unwrap();
+        // A renderer-supplied value is ignored: only the authoritative actor
+        // is recorded as approver (and in the receipt).
+        let approved =
+            approve_jit_request(&conn, &request.id, "spoofed", "policy-engine").unwrap();
         assert_eq!(approved.status, JIT_APPROVED);
-        assert_eq!(approved.approver.as_deref(), Some("bob"));
+        assert_eq!(approved.approver.as_deref(), Some("policy-engine"));
         assert!(approved.decided_at.is_some());
         assert!(approve_jit_request(&conn, &request.id, "bob", "policy-engine").is_err());
+
+        // Separation of duties: the owner cannot approve their own request.
+        let own = create_jit_request(&conn, "prod-db", "self", 30, "carol").unwrap();
+        let error = approve_jit_request(&conn, &own.id, "carol", "CAROL").unwrap_err();
+        assert!(error.contains("Separation of duties"), "{error}");
+        let still_pending = list_jit(&conn)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == own.id)
+            .unwrap();
+        assert_eq!(still_pending.status, JIT_PENDING);
+        assert!(still_pending.approver.is_none());
 
         let expiring = create_jit_request(&conn, "prod-db", "old", 1, "alice").unwrap();
         let past = "2000-01-01T00:00:00+00:00";
         assert_eq!(expire_jit_requests(&conn, past), 0);
         let future = "2999-01-01T00:00:00+00:00";
-        assert_eq!(expire_jit_requests(&conn, future), 1);
+        // The `own` request from the separation-of-duties check is still
+        // pending too, so this sweep expires both.
+        assert_eq!(expire_jit_requests(&conn, future), 2);
         assert_eq!(jit_by_id(&conn, &expiring.id).unwrap().status, JIT_EXPIRED);
+        assert_eq!(jit_by_id(&conn, &own.id).unwrap().status, JIT_EXPIRED);
         assert!(list_jit(&conn).unwrap().iter().any(|r| r.id == expiring.id));
     }
 

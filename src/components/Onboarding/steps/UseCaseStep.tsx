@@ -26,15 +26,18 @@ export function UseCaseStep({ value, errors, onChange }: Props) {
           hint="Names the person or team accountable for the decision."
           error={errors.owner}
         >
-          <TextInput
-            id="pas-owner"
-            data-testid="pas-intake-owner"
-            value={value.owner}
-            placeholder="you@company.com"
-            autoComplete="organization-title"
-            aria-invalid={Boolean(errors.owner)}
-            onChange={(e) => patch({ owner: e.target.value })}
-          />
+          {({ describedBy }) => (
+            <TextInput
+              id="pas-owner"
+              data-testid="pas-intake-owner"
+              value={value.owner}
+              placeholder="you@company.com"
+              autoComplete="organization-title"
+              aria-invalid={Boolean(errors.owner)}
+              aria-describedby={describedBy}
+              onChange={(e) => patch({ owner: e.target.value })}
+            />
+          )}
         </Field>
         <Field
           label="Workflow"
@@ -42,14 +45,17 @@ export function UseCaseStep({ value, errors, onChange }: Props) {
           hint="What this assistant will actually do day to day."
           error={errors.use_case}
         >
-          <TextInput
-            id="pas-workflow"
-            data-testid="pas-intake-workflow"
-            value={value.use_case}
-            placeholder="Draft support replies from internal runbooks"
-            aria-invalid={Boolean(errors.use_case)}
-            onChange={(e) => patch({ use_case: e.target.value })}
-          />
+          {({ describedBy }) => (
+            <TextInput
+              id="pas-workflow"
+              data-testid="pas-intake-workflow"
+              value={value.use_case}
+              placeholder="Draft support replies from internal runbooks"
+              aria-invalid={Boolean(errors.use_case)}
+              aria-describedby={describedBy}
+              onChange={(e) => patch({ use_case: e.target.value })}
+            />
+          )}
         </Field>
       </div>
 
@@ -87,16 +93,19 @@ export function UseCaseStep({ value, errors, onChange }: Props) {
 
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Model preference" htmlFor="pas-model" hint="A local model keeps prompts on this machine.">
-          <Select
-            id="pas-model"
-            data-testid="pas-intake-model"
-            value={value.model_preference}
-            onChange={(e) => patch({ model_preference: e.target.value })}
-          >
-            <option value="local">Local open model</option>
-            <option value="private-cloud">Private cloud endpoint</option>
-            <option value="no-preference">No preference</option>
-          </Select>
+          {({ describedBy }) => (
+            <Select
+              id="pas-model"
+              data-testid="pas-intake-model"
+              value={value.model_preference}
+              aria-describedby={describedBy}
+              onChange={(e) => patch({ model_preference: e.target.value })}
+            >
+              <option value="local">Local open model</option>
+              <option value="private-cloud">Private cloud endpoint</option>
+              <option value="no-preference">No preference</option>
+            </Select>
+          )}
         </Field>
         <div className="rounded-2xl border border-[rgba(250,249,245,0.07)] bg-[rgba(14,14,13,0.4)] px-4 py-3">
           <p className="text-[13px] font-medium text-[#faf9f5]">Current baseline</p>
@@ -186,16 +195,19 @@ function NumberField({
 }) {
   return (
     <Field label={label} htmlFor={id} error={error}>
-      <TextInput
-        id={id}
-        data-testid={testId}
-        type="number"
-        min={0}
-        step="any"
-        value={Number.isFinite(value) ? value : 0}
-        aria-invalid={Boolean(error)}
-        onChange={(e) => onChange(e.target.value === '' ? 0 : Number(e.target.value))}
-      />
+      {({ describedBy }) => (
+        <TextInput
+          id={id}
+          data-testid={testId}
+          type="number"
+          min={0}
+          step="any"
+          value={Number.isFinite(value) ? value : 0}
+          aria-invalid={Boolean(error)}
+          aria-describedby={describedBy}
+          onChange={(e) => onChange(e.target.value === '' ? 0 : Number(e.target.value))}
+        />
+      )}
     </Field>
   );
 }

@@ -83,6 +83,10 @@ const COMPOSE: &str = include_str!("../../deploy/docker-compose.yml");
 
 pub const TARGETS: [&str; 4] = ["helm", "ecs", "terraform", "compose"];
 
+/// Only an approved intake may produce a deployment bundle. Kept local so this
+/// module remains self-contained when `#[path]`-included by integration tests.
+const APPROVED_STATUS: &str = "approved";
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct IntakeSummary {
     pub intake_id: String,
@@ -197,9 +201,9 @@ fn ensure_tables(conn: &Connection) -> Result<(), String> {
 
 fn read_intake_summary(conn: &Connection, intake_id: &str) -> Result<IntakeSummary, String> {
     ensure_tables(conn)?;
-    let row: Option<(String, String, String, String, String, Option<String>, String)> = conn
+    let row: Option<(String, String, String, String, String, Option<String>, String, String)> = conn
         .query_row(
-            "SELECT owner, use_case, data_class, traffic, model_preference, tier, baseline_json \
+            "SELECT owner, use_case, data_class, traffic, model_preference, tier, baseline_json, status \
              FROM use_cases WHERE id = ?1",
             params![intake_id],
             |row| {
@@ -211,13 +215,21 @@ fn read_intake_summary(conn: &Connection, intake_id: &str) -> Result<IntakeSumma
                     row.get(4)?,
                     row.get(5)?,
                     row.get(6)?,
+                    row.get(7)?,
                 ))
             },
         )
         .optional()
         .map_err(|e| format!("DB error: {e}"))?;
-    let (owner, use_case, data_class, traffic, model, tier, baseline) =
+    let (owner, use_case, data_class, traffic, model, tier, baseline, status) =
         row.ok_or_else(|| "Use case not found.".to_string())?;
+    // Bundles are approval-gated artifacts. Submitted / triaged / rejected
+    // intakes must never reach the deployment templates.
+    if !status.trim().eq_ignore_ascii_case(APPROVED_STATUS) {
+        return Err(format!(
+            "Intake must be approved before a deployment bundle can be generated (current status: {status})."
+        ));
+    }
     Ok(IntakeSummary {
         intake_id: intake_id.to_string(),
         owner: sanitize_value(&owner, 200),

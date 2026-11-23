@@ -8,14 +8,77 @@ export function isTauri(): boolean {
 }
 
 /**
+ * Read-only admin commands that the headless host is willing to serve over
+ * REST. The server keeps its own allowlist; this set only decides which browser
+ * calls are eligible for the REST bridge instead of the in-memory mock.
+ */
+const ADMIN_REST_COMMANDS = new Set([
+  'verify_audit_chain',
+  'intake_list',
+  'provider_list',
+  'get_usage_stats',
+  'list_team_members',
+  'passport_metadata',
+  'evidence_due_list',
+]);
+
+function readStoredSetting(key: string): string | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+/** localStorage wins so a browser session can point at a different headless host. */
+function adminRestEndpoint(): string | null {
+  const fromStorage = readStoredSetting('openllm.admin.api');
+  if (fromStorage?.trim()) return fromStorage.trim();
+  const fromEnv = import.meta.env.VITE_OPENLLM_ADMIN_API;
+  if (typeof fromEnv === 'string' && fromEnv.trim()) return fromEnv.trim();
+  return null;
+}
+
+async function invokeAdminRest<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  const endpoint = adminRestEndpoint() as string;
+  const token = readStoredSetting('openllm.admin.token') ?? '';
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ cmd, args: args ?? {} }),
+  });
+  if (!response.ok) {
+    let detail = '';
+    try {
+      detail = (await response.text()).slice(0, 500);
+    } catch {
+      // A non-JSON or unreadable error body must not hide the status code.
+    }
+    throw new Error(
+      `[tauriInvoke] Admin REST command ${cmd} failed (${response.status})` +
+        (detail ? `: ${detail}` : ''),
+    );
+  }
+  return (await response.json()) as T;
+}
+
+/**
  * Drop-in replacement for `@tauri-apps/api/core` invoke.
  * In the Tauri app it calls the real Rust backend. In browser dev mode
  * (npm run dev) it routes to in-memory mocks so the UI can be exercised
- * without the backend running.
+ * without the backend running. When an admin REST endpoint is configured,
+ * allowlisted read-only admin commands go to that endpoint instead of the mock.
  */
 async function invokeUnpinnedImpl<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (isTauri()) {
     return realInvoke<T>(cmd, args);
+  }
+  if (ADMIN_REST_COMMANDS.has(cmd) && adminRestEndpoint()) {
+    return invokeAdminRest<T>(cmd, args);
   }
   const handler = mockHandlers[cmd];
   if (!handler) {

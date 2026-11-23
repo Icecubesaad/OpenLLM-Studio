@@ -76,7 +76,7 @@ export function EvidenceStep({
       <div className="rounded-2xl border border-[rgba(250,249,245,0.07)] bg-[rgba(14,14,13,0.4)] p-4">
         <h2 className="text-[14px] font-semibold text-[#faf9f5]">Tamper test</h2>
         <p className="mt-1 max-w-[64ch] text-[13px] leading-relaxed text-[#a09d96]">
-          The signature covers the exact bytes of this JSON. Change one field and verification fails — it is how you detect an edited receipt later.
+          The signature covers the exact bytes of this JSON. Change one field and see what verification reports — that is how an edited receipt is detected later.
         </p>
         <Button
           className="mt-3"

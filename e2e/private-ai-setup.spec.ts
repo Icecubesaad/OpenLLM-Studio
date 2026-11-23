@@ -118,7 +118,12 @@ describe('Private AI setup wizard', () => {
 
     // 2 — Intake. Smart defaults are present; only owner/workflow need input.
     await (await $('[data-testid="pas-intake-owner"]')).waitForExist({ timeout: 15000 });
-    await (await $('[data-testid="pas-intake-owner"]')).setValue('qa@example.com');
+    // Hints/errors are generated with an id and linked via aria-describedby.
+    const owner = await $('[data-testid="pas-intake-owner"]');
+    const describedBy = await owner.getAttribute('aria-describedby');
+    expect(describedBy).toBeTruthy();
+    await expect(await $(`[id="${describedBy}"]`)).toBeExisting();
+    await owner.setValue('qa@example.com');
     await (await $('[data-testid="pas-intake-workflow"]')).setValue('Draft replies from internal runbooks');
     await (await $('[data-testid="pas-next"]')).click();
 
@@ -172,5 +177,24 @@ describe('Private AI setup wizard', () => {
     await (await $('[data-testid="private-ai-setup"]')).waitForExist({ timeout: 5000, reverse: true });
     const flag = await browser.execute(() => localStorage.getItem('openllm-private-setup-v1'));
     expect(flag).toBe('skipped');
+  });
+
+  it('pauses on Escape without losing the wizard, and can be reopened after skipping', async () => {
+    await bootFirstRun();
+
+    // Escape pauses — it must not write a flag or dismiss the golden path.
+    await browser.keys('Escape');
+    await expect(await $('[data-testid="pas-resume"]')).toBeExisting();
+    expect(await browser.execute(() => localStorage.getItem('openllm-private-setup-v1'))).toBeNull();
+    await (await $('[data-testid="pas-resume"]')).click();
+    await expect(await $('[data-testid="private-ai-setup"]')).toBeExisting();
+
+    // Skipping is explicit and reversible from the in-app entry point.
+    await (await $('[data-testid="pas-skip"]')).click();
+    await (await $('[data-testid="private-ai-setup"]')).waitForExist({ timeout: 5000, reverse: true });
+    await expect(await $('[data-testid="pas-reopen"]')).toBeExisting();
+    await (await $('[data-testid="pas-reopen"]')).click();
+    await expect(await $('[data-testid="private-ai-setup"]')).toBeExisting();
+    expect(await browser.execute(() => localStorage.getItem('openllm-private-setup-v1'))).toBeNull();
   });
 });

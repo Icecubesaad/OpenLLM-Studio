@@ -1,9 +1,15 @@
 import {
+  Children,
+  cloneElement,
+  createContext,
   forwardRef,
   useCallback,
+  useContext,
   useEffect,
+  useId,
   useRef,
   useState,
+  isValidElement,
   type ButtonHTMLAttributes,
   type InputHTMLAttributes,
   type ReactNode,
@@ -684,6 +690,17 @@ const BUTTON_VARIANT: Record<ButtonVariant, string> = {
     'border border-[rgba(224,112,112,0.34)] bg-[rgba(224,112,112,0.07)] font-medium text-[#ec8a86] hover:border-[rgba(224,112,112,0.55)] hover:bg-[rgba(224,112,112,0.14)]',
 };
 
+const TouchTargetContext = createContext(false);
+
+/**
+ * Opt a surface into 44px minimum touch targets for its buttons. Scoped
+ * (onboarding only by default) so the shared compact `sm` size keeps its
+ * original 32px height everywhere else.
+ */
+export function TouchTargetProvider({ children }: { children: ReactNode }) {
+  return <TouchTargetContext.Provider value={true}>{children}</TouchTargetContext.Provider>;
+}
+
 export interface KitButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant;
   size?: 'sm' | 'md';
@@ -694,6 +711,7 @@ export const Button = forwardRef<HTMLButtonElement, KitButtonProps>(function But
   { variant = 'secondary', size = 'md', loading = false, disabled, className, children, type = 'button', ...rest },
   ref,
 ) {
+  const largeTouchTarget = useContext(TouchTargetContext);
   return (
     <button
       ref={ref}
@@ -704,6 +722,7 @@ export const Button = forwardRef<HTMLButtonElement, KitButtonProps>(function But
         'inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl text-[13.5px] transition-colors focus-visible:rounded-xl motion-reduce:transition-none',
         'disabled:cursor-not-allowed disabled:opacity-50',
         size === 'sm' ? 'h-8 !px-3 !text-[12.5px]' : 'h-10 px-4',
+        largeTouchTarget && 'min-h-11',
         BUTTON_VARIANT[variant],
         className,
       )}
@@ -953,7 +972,20 @@ export function Slider({
   );
 }
 
-/** Labelled form field for stacked forms (SSO, deployment, invites). */
+/** Props handed to a render-prop Field child so the control can reference its message. */
+export interface FieldRenderProps {
+  /** id of the rendered hint/error message; pass to the control's aria-describedby. */
+  describedBy?: string;
+}
+
+/**
+ * Labelled form field for stacked forms (SSO, deployment, invites).
+ *
+ * The hint/error message gets a generated id and is linked to the control:
+ * normal element children receive `aria-describedby` automatically, and
+ * render-prop children can read `describedBy` explicitly. Errors keep
+ * `role="alert"` so assistive tech announces them.
+ */
 export function Field({
   label,
   hint,
@@ -966,22 +998,43 @@ export function Field({
   hint?: ReactNode;
   error?: ReactNode;
   htmlFor?: string;
-  children: ReactNode;
+  children: ReactNode | ((props: FieldRenderProps) => ReactNode);
   className?: string;
 }) {
+  const messageId = useId();
+  const describedBy = error || hint ? messageId : undefined;
+
+  let body: ReactNode;
+  if (typeof children === 'function') {
+    body = children({ describedBy });
+  } else if (describedBy) {
+    body = Children.map(children, (child) => {
+      if (!isValidElement<Record<string, unknown>>(child)) return child;
+      const existing = child.props['aria-describedby'];
+      const combined = [typeof existing === 'string' ? existing : undefined, describedBy]
+        .filter(Boolean)
+        .join(' ');
+      return cloneElement(child, { 'aria-describedby': combined });
+    });
+  } else {
+    body = children;
+  }
+
   return (
     <div className={className}>
       <label htmlFor={htmlFor} className="mb-1.5 block text-[13px] font-medium text-[#e8e4dc]">
         {label}
       </label>
-      {children}
+      {body}
       {error ? (
-        <p role="alert" className="mt-1.5 text-[12.5px] text-[#ec8a86]">
+        <p id={messageId} role="alert" className="mt-1.5 text-[12.5px] text-[#ec8a86]">
           {error}
         </p>
-      ) : (
-        hint && <p className="mt-1.5 text-[12.5px] leading-relaxed text-[#a09d96]">{hint}</p>
-      )}
+      ) : hint ? (
+        <p id={messageId} className="mt-1.5 text-[12.5px] leading-relaxed text-[#a09d96]">
+          {hint}
+        </p>
+      ) : null}
     </div>
   );
 }

@@ -2,6 +2,7 @@
 
 // Module declarations
 pub mod access_reviews;
+pub mod ai_metrics;
 pub mod app_logging;
 pub mod audit_logger;
 pub mod classification;
@@ -863,6 +864,8 @@ pub fn run() {
                 .execute_batch(include_str!("../migrations/045_product_layer.sql"))
                 .map_err(|error| AppError::RuntimeError(format!("DB error: {error}")))?;
             drop(init_conn);
+            // Start the signed-evidence scheduler (idempotent per db path).
+            evidence::start_evidence_scheduler(db_path.clone());
 
             // Egress persistence must be wired before any network-facing
             // command runs. On a governed install (owner / signed licence /
@@ -1747,9 +1750,12 @@ pub fn run() {
             access_reviews::nhi_register,
             access_reviews::nhi_list,
             access_reviews::nhi_revoke,
+            access_reviews::nhi_expire,
             evidence::evidence_schedule_export,
             evidence::evidence_retention_policy,
             evidence::evidence_scheduled_list,
+            evidence::evidence_due_list,
+            evidence::evidence_run_due,
             // ─── CLOUD CONNECT: provider adapters + signed model registry ───
             providers::provider_list,
             providers::provider_health,
@@ -1789,6 +1795,10 @@ pub fn run() {
             gpu_pool::gpu_pool_stats,
             starter_kits::starter_kit_list,
             starter_kits::starter_kit_apply,
+            // ─── AI metrics (latency, cache, error, cost) ───
+            ai_metrics::ai_metrics_record,
+            ai_metrics::ai_metrics_record_gateway_request,
+            ai_metrics::ai_metrics_snapshot,
             starter_kits::starter_kit_details,
         ])
         .run(tauri::generate_context!())

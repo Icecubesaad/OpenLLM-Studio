@@ -58,9 +58,20 @@ CREATE TABLE IF NOT EXISTS access_review_votes (
     review_id  TEXT NOT NULL,
     reviewer   TEXT NOT NULL,
     decision   TEXT NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    UNIQUE (review_id, reviewer)
 );
 CREATE INDEX IF NOT EXISTS idx_access_review_votes_review ON access_review_votes(review_id);
+-- Databases created before the one-vote-per-reviewer rule may already hold
+-- duplicates. Keep the earliest row so a repeated vote can never inflate the
+-- approval COUNT used by auto-revoke, then enforce the rule with an index that
+-- is also applied to those existing databases.
+DELETE FROM access_review_votes
+ WHERE id NOT IN (
+     SELECT MIN(id) FROM access_review_votes GROUP BY review_id, reviewer
+ );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_access_review_votes_reviewer_unique
+    ON access_review_votes(review_id, reviewer);
 
 -- Non-human identity (NHI) / agent inventory.
 CREATE TABLE IF NOT EXISTS nhi_assets (

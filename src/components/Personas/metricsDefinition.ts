@@ -1,7 +1,8 @@
 /**
  * Definitions for the four metric families. Every row is either a value read
- * from a real local command or an explicit "Not measured yet" with the reason.
- * Research targets live in their own column and are never presented as values.
+ * from a real local command (or derived from several real commands) or an
+ * explicit "Not measured yet" with the reason. Research targets live in their
+ * own column and are never presented as values.
  */
 import type {
   ChainVerificationView,
@@ -9,13 +10,31 @@ import type {
   GatewayKeyInfoView,
   GatewayUsageView,
   HostHealthView,
+  IntakeRecordView,
+  JitRequestView,
+  NhiAssetView,
+  PoolNodeView,
   PoolStatsView,
+  TeamMemberView,
   UsageByMemberView,
   UsageStatsView,
 } from '../../lib/enterpriseIpc';
+import {
+  activeNhiCount,
+  costPerOutcome as deriveCostPerOutcome,
+  evidenceCoverage as deriveEvidenceCoverage,
+  gpuUtilisation,
+  jitShare,
+  tokensPerUser,
+  type AiMetricsView,
+  type TeamBillingStatsView,
+} from './metricsModel';
 
 export type MetricFamily = 'Adoption' | 'Governance' | 'Cost / ROI' | 'Operations';
-export type SourceKey = 'usageStats' | 'usageByMember' | 'gpuPoolStats' | 'chain' | 'clusterMetrics' | 'health' | 'gatewayKeys' | 'gatewayUsage';
+export type SourceKey =
+  | 'usageStats' | 'usageByMember' | 'gpuPoolStats' | 'chain' | 'clusterMetrics'
+  | 'health' | 'gatewayKeys' | 'gatewayUsage' | 'aiMetrics' | 'billingStats'
+  | 'intakeRecords' | 'jitRequests' | 'nhiAssets' | 'gpuPoolNodes' | 'teamMembers';
 
 export interface Sources {
   usageStats: UsageStatsView | null;
@@ -27,6 +46,14 @@ export interface Sources {
   gatewayKeys: GatewayKeyInfoView[] | null;
   gatewayUsage: GatewayUsageView | null;
   errors: Partial<Record<SourceKey, string>>;
+  /** New telemetry sources are optional so older callers keep type-checking. */
+  aiMetrics?: AiMetricsView | null;
+  billingStats?: TeamBillingStatsView | null;
+  intakeRecords?: IntakeRecordView[] | null;
+  jitRequests?: JitRequestView[] | null;
+  nhiAssets?: NhiAssetView[] | null;
+  gpuPoolNodes?: PoolNodeView[] | null;
+  teamMembers?: TeamMemberView[] | null;
 }
 
 export type MetricValue =
@@ -53,6 +80,10 @@ const unavailable = (sources: Sources, key: SourceKey): MetricValue => ({
   why: sources.errors[key] ?? 'No data returned by this source.',
 });
 
+const percentText = (ratio: number, decimals = 0): string => `${(ratio * 100).toFixed(decimals)}%`;
+
+const AI_NO_SAMPLES = 'No inference samples have been recorded by ai_metrics_record yet, so there is no percentile to report.';
+
 function count(value: number | null | undefined, decimals = 0): string {
   const safe = typeof value === 'number' && Number.isFinite(value) ? value : 0;
   return new Intl.NumberFormat('en-US', {
@@ -70,7 +101,7 @@ export const METRIC_DEFINITIONS: MetricDefinition[] = [
     definition: 'Distinct people with at least one interaction in a seven-day window, divided by provisioned seats.',
     researchTarget: '≥70% of provisioned seats',
     source: 'get_usage_stats, get_usage_by_member',
-    value: () => unmeasured('No seven-day activity bucket and no provisioned-seat denominator are exposed. The shipped commands return lifetime aggregates only.'),
+    value: () => unmeasured('The shipped commands expose lifetime and current-period aggregates, not a seven-day activity bucket; a weekly figure would be invented.'),
   },
   {
     id: 'sessions-per-user',
@@ -117,7 +148,7 @@ export const METRIC_DEFINITIONS: MetricDefinition[] = [
     definition: 'Share of AI traffic that bypasses the approved gateway.',
     researchTarget: '3–4% considered healthy',
     source: 'none',
-    value: () => unmeasured('No egress or DNS usage telemetry exists. egress_snapshot is a policy snapshot, not a traffic measurement.'),
+    value: () => unmeasured('No egress or DNS traffic telemetry exists. egress_snapshot is a policy snapshot, not a traffic measurement; this is genuinely impossible without network data.'),
   },
 
   // ── Governance ─────────────────────────────────────────────────────────────
@@ -145,19 +176,39 @@ export const METRIC_DEFINITIONS: MetricDefinition[] = [
     id: 'evidence-coverage',
     family: 'Governance',
     name: 'Evidence coverage',
-    definition: 'Share of approved workflows that have at least one signed receipt.',
+    definition: 'Coverage proxy: verified receipts divided by approved use cases (capped at 100%). There is no per-workflow receipt join.',
     researchTarget: 'Track (no numeric research target)',
-    source: 'verify_audit_chain',
-    value: () => unmeasured('There is no workflow-to-receipt mapping, so no coverage percentage can be computed.'),
+    source: 'verify_audit_chain, intake_list',
+    value: (s) => {
+      if (!s.chain) return unavailable(s, 'chain');
+      if (!s.intakeRecords) return unavailable(s, 'intakeRecords');
+      const ratio = deriveEvidenceCoverage(s.chain, s.intakeRecords);
+      if (ratio === null) return unmeasured('No approved use cases are on record, so the coverage denominator is zero.');
+      return measured(`${percentText(ratio)} (proxy: ${count(s.chain.checked)} receipts / approved intakes)`);
+    },
   },
   {
     id: 'jit-share',
     family: 'Governance',
     name: 'JIT elevation share',
-    definition: 'Share of privileged actions performed through an approved just-in-time grant.',
+    definition: 'Share of decided just-in-time elevation requests that were approved. Privileged actions are not otherwise instrumented.',
     researchTarget: 'Track (no numeric research target)',
-    source: 'jit_list, RBAC require_permission',
-    value: () => unmeasured('JIT requests are stored, but privileged-action totals are not instrumented, so the share has no denominator.'),
+    source: 'jit_list',
+    value: (s) => {
+      if (!s.jitRequests) return unavailable(s, 'jitRequests');
+      const ratio = jitShare(s.jitRequests);
+      if (ratio === null) return unmeasured('No decided JIT requests are on record, so the approval share has no denominator.');
+      return measured(`${percentText(ratio)} of decided JIT grants approved`);
+    },
+  },
+  {
+    id: 'nhi-count',
+    family: 'Governance',
+    name: 'Active non-human identities',
+    definition: 'Registered machine and service identities that have not been revoked.',
+    researchTarget: 'Track (no numeric research target)',
+    source: 'nhi_list',
+    value: (s) => s.nhiAssets ? measured(count(activeNhiCount(s.nhiAssets))) : unavailable(s, 'nhiAssets'),
   },
   {
     id: 'inventory-completeness',
@@ -166,7 +217,7 @@ export const METRIC_DEFINITIONS: MetricDefinition[] = [
     definition: 'Share of assets with both an SBOM and a Compliance Passport.',
     researchTarget: 'All assets (no numeric research target)',
     source: 'generate_sbom, generate_compliance_passport',
-    value: () => unmeasured('No asset inventory rollup joins SBOM and passport documents.'),
+    value: () => unmeasured('No asset inventory rollup joins SBOM and passport documents, so this cannot be computed from the shipped commands.'),
   },
   {
     id: 'mttrv',
@@ -175,16 +226,16 @@ export const METRIC_DEFINITIONS: MetricDefinition[] = [
     definition: 'Mean elapsed time from a revoke or verification request to its recorded decision.',
     researchTarget: '<30 min',
     source: 'gateway_revoke_client_key',
-    value: () => unmeasured('Decision timestamps are not recorded as a timing series, so a mean cannot be computed.'),
+    value: () => unmeasured('Revoke/verification decision timestamps are not recorded as a timing series, so a mean cannot be computed.'),
   },
   {
     id: 'evidence-hours',
     family: 'Governance',
     name: 'Evidence hours',
-    definition: 'Manual evidence hours avoided after automation, measured against a captured baseline.',
-    researchTarget: '200–400 manual → 20–40 automated',
-    source: 'evidence templates',
-    value: () => unmeasured('Requires a before/after baseline captured in a pilot; no such baseline is stored.'),
+    definition: 'Manual evidence hours avoided after automation, measured against a captured before/after baseline.',
+    researchTarget: 'Research estimate only: 200–400 manual → 20–40 automated hours (not this installation)',
+    source: 'evidence templates (baseline required)',
+    value: () => unmeasured('No before/after baseline is stored. The 200–400 → 20–40 hours figure is a published research estimate, NOT a current value for this installation.'),
   },
   {
     id: 'gateway-keys',
@@ -210,28 +261,44 @@ export const METRIC_DEFINITIONS: MetricDefinition[] = [
     id: 'gpu-utilisation',
     family: 'Cost / ROI',
     name: 'GPU utilisation',
-    definition: 'Busy accelerator time divided by available accelerator time over a window.',
+    definition: 'VRAM occupancy proxy: registered VRAM on healthy nodes reporting loaded models, divided by all registered VRAM.',
     researchTarget: '≥50%',
-    source: 'gpu_pool_stats, get_cluster_metrics',
-    value: () => unmeasured('Pool stats record scheduled jobs and seconds, but no busy-time or capacity-time denominator is exposed.'),
+    source: 'gpu_pool_stats, gpu_pool_list_nodes',
+    value: (s) => {
+      if (!s.gpuPoolStats) return unavailable(s, 'gpuPoolStats');
+      if (!s.gpuPoolNodes) return unavailable(s, 'gpuPoolNodes');
+      const ratio = gpuUtilisation(s.gpuPoolStats, s.gpuPoolNodes);
+      if (ratio === null) return unmeasured('The pool reports no healthy nodes with loaded models, so VRAM occupancy cannot be computed.');
+      return measured(`${percentText(ratio)} VRAM occupied`);
+    },
   },
   {
     id: 'cache-hit-rate',
     family: 'Cost / ROI',
     name: 'Cache hit rate',
-    definition: 'Share of prompt tokens served from the prefix cache.',
+    definition: 'Share of recorded inference samples that served a prefix-cache hit.',
     researchTarget: '50–80%',
-    source: 'prefix_cache (Rust module)',
-    value: () => unmeasured('The prefix-cache module does not expose a hit/miss counter through any command.'),
+    source: 'ai_metrics_snapshot',
+    value: (s) => {
+      if (!s.aiMetrics) return unavailable(s, 'aiMetrics');
+      if (s.aiMetrics.cacheHitRate === null) return unmeasured(AI_NO_SAMPLES);
+      return measured(percentText(s.aiMetrics.cacheHitRate));
+    },
   },
   {
     id: 'cost-per-outcome',
     family: 'Cost / ROI',
     name: 'Cost per successful outcome',
-    definition: 'Attributed spend divided by a defined successful business outcome.',
+    definition: 'Metered spend in cents divided by approved use cases (the business-outcome count).',
     researchTarget: 'Trend down (no numeric target)',
-    source: 'get_usage_stats, usage_attestation',
-    value: () => unmeasured('No outcome definition exists, so there is no denominator for attributed spend.'),
+    source: 'get_team_billing_stats, intake_list',
+    value: (s) => {
+      if (!s.billingStats) return unavailable(s, 'billingStats');
+      if (!s.intakeRecords) return unavailable(s, 'intakeRecords');
+      const value = deriveCostPerOutcome(s.billingStats, s.intakeRecords);
+      if (value === null) return unmeasured('No approved use cases are on record, so attributed spend has no outcome denominator.');
+      return measured(`${count(value, 2)} cents per approved use case`);
+    },
   },
   {
     id: 'payback',
@@ -240,7 +307,22 @@ export const METRIC_DEFINITIONS: MetricDefinition[] = [
     definition: 'Implementation and run cost recovered by measured savings.',
     researchTarget: '13–24 months',
     source: 'none',
-    value: () => unmeasured('No runtime source. The readiness calculator takes this as user input, not telemetry.'),
+    value: () => unmeasured('No runtime source. The readiness calculator takes this as user input, not telemetry; finance data is genuinely required.'),
+  },
+  {
+    id: 'tokens-per-user',
+    family: 'Cost / ROI',
+    name: 'Tokens per user',
+    definition: 'Lifetime metered tokens divided by the active-user population of the current billing period.',
+    researchTarget: 'Track (no numeric research target)',
+    source: 'get_usage_stats, get_team_billing_stats',
+    value: (s) => {
+      if (!s.usageStats) return unavailable(s, 'usageStats');
+      if (!s.billingStats) return unavailable(s, 'billingStats');
+      const value = tokensPerUser(s.usageStats, s.billingStats);
+      if (value === null) return unmeasured('The billing period reports no active users, so tokens per user has no denominator.');
+      return measured(count(value));
+    },
   },
   {
     id: 'token-spend',
@@ -279,19 +361,53 @@ export const METRIC_DEFINITIONS: MetricDefinition[] = [
     id: 'ttft-p99',
     family: 'Operations',
     name: 'TTFT P99',
-    definition: '99th percentile time to first token for chat and RAG requests.',
+    definition: '99th percentile time to first token across recorded inference samples.',
     researchTarget: '300 ms chat / 400 ms RAG',
-    source: 'runtime_bench, health panel',
-    value: () => unmeasured('No P99 aggregation is exposed by the runtime benchmark or the health panel.'),
+    source: 'ai_metrics_snapshot',
+    value: (s) => {
+      if (!s.aiMetrics) return unavailable(s, 'aiMetrics');
+      if (s.aiMetrics.ttft.p99 === null) return unmeasured(AI_NO_SAMPLES);
+      return measured(`${count(s.aiMetrics.ttft.p99)} ms`);
+    },
   },
   {
     id: 'itl-p99',
     family: 'Operations',
     name: 'ITL P99',
-    definition: '99th percentile inter-token latency.',
+    definition: '99th percentile inter-token latency across recorded inference samples.',
     researchTarget: 'Track (no numeric research target)',
-    source: 'none',
-    value: () => unmeasured('No per-token latency stream is exposed.'),
+    source: 'ai_metrics_snapshot',
+    value: (s) => {
+      if (!s.aiMetrics) return unavailable(s, 'aiMetrics');
+      if (s.aiMetrics.itl.p99 === null) return unmeasured(AI_NO_SAMPLES);
+      return measured(`${count(s.aiMetrics.itl.p99)} ms`);
+    },
+  },
+  {
+    id: 'error-rate',
+    family: 'Operations',
+    name: 'Inference error rate',
+    definition: 'Share of recorded inference samples that ended in an error.',
+    researchTarget: '<5%',
+    source: 'ai_metrics_snapshot',
+    value: (s) => {
+      if (!s.aiMetrics) return unavailable(s, 'aiMetrics');
+      if (s.aiMetrics.errorRate === null) return unmeasured(AI_NO_SAMPLES);
+      return measured(percentText(s.aiMetrics.errorRate));
+    },
+  },
+  {
+    id: 'exception-rate',
+    family: 'Operations',
+    name: 'Exception rate',
+    definition: 'Share of recorded gateway requests that failed (egress denial or rejected approval).',
+    researchTarget: '<5%',
+    source: 'ai_metrics_snapshot',
+    value: (s) => {
+      if (!s.aiMetrics) return unavailable(s, 'aiMetrics');
+      if (s.aiMetrics.exceptionRate === null) return unmeasured('No gateway requests have been recorded by ai_metrics_record_gateway_request yet.');
+      return measured(percentText(s.aiMetrics.exceptionRate));
+    },
   },
   {
     id: 'error-budget',
@@ -300,7 +416,7 @@ export const METRIC_DEFINITIONS: MetricDefinition[] = [
     definition: 'Reliability budget and delivery-performance indicators.',
     researchTarget: 'Track (no numeric research target)',
     source: 'app_logging, get_crash_log',
-    value: () => unmeasured('No pipeline joins crash logs and delivery events into a reliability series.'),
+    value: () => unmeasured('No pipeline joins crash logs and delivery events into a reliability series; this needs external delivery data.'),
   },
   {
     id: 'eval-thresholds',
@@ -309,15 +425,6 @@ export const METRIC_DEFINITIONS: MetricDefinition[] = [
     definition: 'Pass/fail state of each evaluation suite.',
     researchTarget: 'Pass per suite',
     source: 'evals directory (CI)',
-    value: () => unmeasured('Evaluations run in CI and their results are not exposed to the running app.'),
-  },
-  {
-    id: 'exception-rate',
-    family: 'Operations',
-    name: 'Exception rate',
-    definition: 'Share of requests that end in an egress denial or rejected approval.',
-    researchTarget: '<5%',
-    source: 'egress denials, MCP approvals',
-    value: () => unmeasured('No rollup joins denial and approval events to total requests.'),
+    value: () => unmeasured('Evaluations run in CI and their run results are not exposed to the running app; no run data is available.'),
   },
 ];

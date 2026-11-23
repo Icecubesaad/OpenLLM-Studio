@@ -12,11 +12,14 @@ use crate::compliance_reports;
 use crate::egress;
 use crate::error::AppError;
 use crate::model_store;
-use rusqlite::{params, Connection, OptionalExtension};
+use chrono::Utc;
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 
@@ -1474,7 +1477,18 @@ pub struct EvidenceRetentionPolicy {
 
 fn ensure_product_tables(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(PRODUCT_LAYER_SQL)
-        .map_err(|e| format!("DB error: {e}"))
+        .map_err(|e| format!("DB error: {e}"))?;
+    // Migration 045 predates the scheduler's run ledger. Add the column
+    // defensively so databases created outside the normal startup path (tests,
+    // restored backups) are upgraded in place without a separate migration.
+    if !column_exists(conn, "evidence_export_schedules", "last_run_at") {
+        conn.execute(
+            "ALTER TABLE evidence_export_schedules ADD COLUMN last_run_at TEXT",
+            [],
+        )
+        .map_err(|e| format!("DB error: {e}"))?;
+    }
+    Ok(())
 }
 
 /// Audit evidence may never be kept for less than six months.
@@ -1638,24 +1652,70 @@ pub fn set_retention_policy(
 ) -> Result<EvidenceRetentionPolicy, String> {
     ensure_product_tables(conn)?;
     let months = validate_retention_months(months)?;
-    let updated_at = chrono::Utc::now().to_rfc3339();
-    conn.execute(
-        "INSERT INTO evidence_retention_policy (id, months, legal_hold, updated_at, updated_by)
-         VALUES (1, ?1, ?2, ?3, ?4)
-         ON CONFLICT(id) DO UPDATE SET
-             months = excluded.months,
-             legal_hold = excluded.legal_hold,
-             updated_at = excluded.updated_at,
-             updated_by = excluded.updated_by",
-        params![months, legal_hold as i64, updated_at, actor],
-    )
-    .map_err(|e| format!("DB error: {e}"))?;
+    // A retention policy is a floor, not a preference: a shorter request must
+    // never silently destroy evidence an earlier policy promised to keep.
+    // IMMEDIATE serialises concurrent writers so two admins cannot race past
+    // this check (issued on `&Connection` to keep the public signature stable).
+    let read_floor = || -> Result<i64, String> {
+        let existing: Option<i64> = conn
+            .query_row(
+                "SELECT months FROM evidence_retention_policy WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("DB error: {e}"))?;
+        Ok(existing.unwrap_or(MIN_RETENTION_MONTHS))
+    };
+    let floor = read_floor()?;
+    if months < floor {
+        return Err(format!(
+            "Retention cannot be shortened from {floor} to {months} months; \
+             the existing policy is a binding floor"
+        ));
+    }
+    conn.execute_batch("BEGIN IMMEDIATE")
+        .map_err(|e| format!("DB error: {e}"))?;
+    let outcome: Result<(), String> = (|| {
+        // Re-check under the write lock, not just in the pre-flight read.
+        let current_floor = read_floor()?;
+        if months < current_floor {
+            return Err(format!(
+                "Retention cannot be shortened from {current_floor} to {months} months; \
+                 the existing policy is a binding floor"
+            ));
+        }
+        // legal_hold is still recorded exactly as supplied: clearing it is an
+        // explicit administrative act and is signed in the receipt below.
+        let updated_at = chrono::Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT INTO evidence_retention_policy (id, months, legal_hold, updated_at, updated_by)
+             VALUES (1, ?1, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET
+                 months = excluded.months,
+                 legal_hold = excluded.legal_hold,
+                 updated_at = excluded.updated_at,
+                 updated_by = excluded.updated_by",
+            params![months, legal_hold as i64, updated_at, actor],
+        )
+        .map_err(|e| format!("DB error: {e}"))?;
+        Ok(())
+    })();
+    match outcome {
+        Ok(()) => conn
+            .execute_batch("COMMIT")
+            .map_err(|e| format!("DB error: {e}"))?,
+        Err(error) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            return Err(error);
+        }
+    }
     emit_schedule_receipt(
         conn,
         "evidence.retention_policy_set",
         Some(actor),
         None,
-        &format!("months={months} legal_hold={legal_hold}"),
+        &format!("months={months} legal_hold={legal_hold} floor={floor}"),
     );
     effective_retention_policy(conn)
 }
@@ -1705,6 +1765,485 @@ pub fn evidence_scheduled_list(
     )?;
     let conn = Connection::open(db_path.as_path()).map_err(|e| e.to_string())?;
     list_export_schedules(&conn)
+}
+
+// ── Real scheduled evidence delivery (local-only) ──────────────────────────
+//
+// A schedule is no longer just an intent: a background task claims due rows in
+// a transaction, generates the signed package, writes it under the app data
+// directory and appends a signed receipt recording the local delivery path.
+// There is deliberately NO network delivery — "recipient" stays an audit note.
+
+const SCHEDULER_POLL_SECS: u64 = 60;
+const SCHEDULED_EVIDENCE_DIR: &str = "scheduled-evidence";
+const SCHEDULE_GENERATED_EVENT: &str = "evidence.scheduled_export_generated";
+
+/// Read-only commands exposed through the headless admin bridge. Anything not
+/// in this list is rejected before it can reach the database.
+const ADMIN_READ_ALLOWLIST: &[&str] = &[
+    "verify_audit_chain",
+    "intake_list",
+    "provider_list",
+    "get_usage_stats",
+    "list_team_members",
+    "passport_metadata",
+    "evidence_due_list",
+];
+
+/// A schedule that is enabled, sane (>= 1 hour) and past its due time.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DueEvidenceSchedule {
+    pub id: String,
+    pub format: String,
+    pub interval_hours: i64,
+    pub recipient: String,
+    pub enabled: bool,
+    pub created_by: String,
+    pub created_at: String,
+    pub last_run_at: Option<String>,
+}
+
+/// Result of one claimed schedule run. Returned by the manual command and by
+/// the integration tests so they can assert the file, ledger and receipt.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ScheduledEvidenceRun {
+    pub schedule_id: String,
+    pub format: String,
+    /// Absolute path of the package written on this device.
+    pub path: String,
+    pub sha256: String,
+    pub bytes: u64,
+    pub last_run_at: String,
+    pub receipt_id: i64,
+    /// Always `local_file`; no network transport is implemented.
+    pub delivery: String,
+}
+
+/// Due schedules, evaluated by SQLite so the claim transaction uses the exact
+/// same predicate. `julianday` handles the RFC 3339 strings we store.
+pub fn list_due_schedules(conn: &Connection) -> Result<Vec<DueEvidenceSchedule>, String> {
+    ensure_product_tables(conn)?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, format, interval_hours, recipient, enabled, created_by, created_at, last_run_at \
+             FROM evidence_export_schedules \
+             WHERE enabled = 1 AND interval_hours >= 1 \
+               AND (last_run_at IS NULL \
+                    OR (julianday(last_run_at) + (interval_hours / 24.0)) <= julianday('now')) \
+             ORDER BY created_at ASC, id ASC",
+        )
+        .map_err(|e| format!("DB error: {e}"))?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(DueEvidenceSchedule {
+                id: row.get(0)?,
+                format: row.get(1)?,
+                interval_hours: row.get(2)?,
+                recipient: row.get(3)?,
+                enabled: row.get::<_, i64>(4)? != 0,
+                created_by: row.get(5)?,
+                created_at: row.get(6)?,
+                last_run_at: row.get(7)?,
+            })
+        })
+        .map_err(|e| format!("DB error: {e}"))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("DB error: {e}"))
+}
+
+/// Scheduler connections wait for the write lock instead of failing the tick
+/// when two schedulers (or a manual run) overlap.
+fn open_scheduler_db(db_path: &Path) -> Result<Connection, AppError> {
+    let conn = Connection::open(db_path)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    Ok(conn)
+}
+
+/// Schedule ids from the DB are used as a directory name, so refuse anything
+/// that is not a simple identifier even if a row was hand-edited.
+fn safe_schedule_component(id: &str) -> Result<String, AppError> {
+    if id.is_empty()
+        || id.len() > 128
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(AppError::RuntimeError(format!(
+            "Unsafe evidence schedule id: {id}"
+        )));
+    }
+    Ok(id.to_string())
+}
+
+fn write_scheduled_artifact(
+    db_path: &Path,
+    schedule: &DueEvidenceSchedule,
+    path: &Path,
+) -> Result<(), AppError> {
+    match schedule.format.as_str() {
+        "json" => {
+            let json = build_compliance_passport(db_path)?;
+            std::fs::write(path, json.as_bytes())?;
+        }
+        "csv" => {
+            let conn = Connection::open(db_path)?;
+            let csv = audit_logger::export_chain(&conn, AuditExportFormat::Csv)?;
+            std::fs::write(path, csv.as_bytes())?;
+        }
+        "pdf" => build_signed_passport_pdf(db_path, path)?,
+        "trace" => {
+            let bundle = build_trace_bundle(db_path)?;
+            std::fs::write(path, bundle.as_bytes())?;
+        }
+        other => {
+            return Err(AppError::RuntimeError(format!(
+                "Unsupported scheduled export format: {other}"
+            )))
+        }
+    }
+    Ok(())
+}
+
+/// If generation fails, hand the interval back so the next tick can retry.
+fn restore_claim(db_path: &Path, id: &str, previous: Option<String>, claimed_at: &str) {
+    match open_scheduler_db(db_path) {
+        Ok(mut conn) => match conn.transaction_with_behavior(TransactionBehavior::Immediate) {
+            Ok(tx) => {
+                let restored = tx.execute(
+                    "UPDATE evidence_export_schedules SET last_run_at = ?1 \
+                     WHERE id = ?2 AND last_run_at = ?3",
+                    params![previous, id, claimed_at],
+                );
+                if let Err(error) = restored.and_then(|_| tx.commit()) {
+                    eprintln!("[EVIDENCE] failed to release schedule claim {id}: {error}");
+                }
+            }
+            Err(error) => eprintln!("[EVIDENCE] failed to open claim rollback for {id}: {error}"),
+        },
+        Err(error) => eprintln!("[EVIDENCE] failed to open DB for claim rollback {id}: {error}"),
+    }
+}
+
+/// Claim one schedule and generate its package. `Ok(None)` means another
+/// worker claimed it first (or it became disabled) — never a duplicate run.
+fn run_one_schedule(
+    db_path: &Path,
+    schedule: &DueEvidenceSchedule,
+) -> Result<Option<ScheduledEvidenceRun>, AppError> {
+    let id = safe_schedule_component(&schedule.id)?;
+    let mut conn = open_scheduler_db(db_path)?;
+    ensure_product_tables(&conn).map_err(AppError::RuntimeError)?;
+    let claimed_at = Utc::now().to_rfc3339();
+
+    let previous = {
+        // IMMEDIATE takes the write lock before the due re-check, so concurrent
+        // schedulers cannot both observe "due" and both claim the same row.
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let still_due: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM evidence_export_schedules \
+                 WHERE id = ?1 AND enabled = 1 AND interval_hours >= 1 \
+                   AND (last_run_at IS NULL \
+                        OR (julianday(last_run_at) + (interval_hours / 24.0)) <= julianday('now')))",
+                params![&id],
+                |row| row.get::<_, i64>(0),
+            )
+            .map(|n| n != 0)?;
+        if !still_due {
+            return Ok(None);
+        }
+        let previous: Option<String> = tx
+            .query_row(
+                "SELECT last_run_at FROM evidence_export_schedules WHERE id = ?1",
+                params![&id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let changed = tx.execute(
+            "UPDATE evidence_export_schedules SET last_run_at = ?1 WHERE id = ?2",
+            params![&claimed_at, &id],
+        )?;
+        if changed != 1 {
+            return Ok(None);
+        }
+        tx.commit()?;
+        previous
+    };
+
+    let stamp = Utc::now().format("%Y%m%dT%H%M%S%.6fZ").to_string();
+    let dir = evidence_dir(db_path)
+        .join(SCHEDULED_EVIDENCE_DIR)
+        .join(&id);
+    if let Err(error) = std::fs::create_dir_all(&dir) {
+        restore_claim(db_path, &id, previous, &claimed_at);
+        return Err(error.into());
+    }
+    let path = dir.join(format!("{stamp}.{}", schedule.format));
+    if let Err(error) = write_scheduled_artifact(db_path, schedule, &path) {
+        restore_claim(db_path, &id, previous, &claimed_at);
+        return Err(error);
+    }
+    let file = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            restore_claim(db_path, &id, previous, &claimed_at);
+            return Err(error.into());
+        }
+    };
+    let bytes = file.len() as u64;
+    let sha256 = sha256_hex(&file);
+
+    // The receipt is the delivery record: it carries the local path and the
+    // digest, signed with the same device key as every other action receipt.
+    let details = format!(
+        "delivery=local_file path={} sha256={sha256} format={} bytes={bytes} recipient_recorded={}",
+        path.to_string_lossy(),
+        schedule.format,
+        schedule.recipient
+    );
+    let receipt = emit_receipt_on(
+        &conn,
+        SCHEDULE_GENERATED_EVENT,
+        AuditSeverity::Info,
+        Some(schedule.created_by.as_str()),
+        Some(&id),
+        &details,
+    )?;
+
+    Ok(Some(ScheduledEvidenceRun {
+        schedule_id: id,
+        format: schedule.format.clone(),
+        path: path.to_string_lossy().to_string(),
+        sha256,
+        bytes,
+        last_run_at: claimed_at,
+        receipt_id: receipt.id,
+        delivery: "local_file".to_string(),
+    }))
+}
+
+/// One scheduler tick. Idempotent and safe to call from multiple processes.
+pub fn run_due_schedules_once(db_path: &Path) -> Result<Vec<ScheduledEvidenceRun>, AppError> {
+    let conn = open_scheduler_db(db_path)?;
+    let due = list_due_schedules(&conn).map_err(AppError::RuntimeError)?;
+    drop(conn);
+    let mut runs = Vec::new();
+    for schedule in due {
+        match run_one_schedule(db_path, &schedule) {
+            Ok(Some(run)) => runs.push(run),
+            Ok(None) => {} // claimed elsewhere — not an error, not a duplicate
+            Err(error) => eprintln!(
+                "[EVIDENCE] scheduled export {} failed: {error}",
+                schedule.id
+            ),
+        }
+    }
+    Ok(runs)
+}
+
+async fn evidence_scheduler_loop(db_path: PathBuf) {
+    use tokio::time::{interval, Duration, MissedTickBehavior};
+    let mut ticker = interval(Duration::from_secs(SCHEDULER_POLL_SECS));
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    loop {
+        ticker.tick().await; // first tick fires immediately at startup
+        let db = db_path.clone();
+        match tokio::task::spawn_blocking(move || run_due_schedules_once(&db)).await {
+            Ok(Ok(runs)) => {
+                for run in runs {
+                    tracing::info!(
+                        schedule_id = %run.schedule_id,
+                        path = %run.path,
+                        receipt_id = run.receipt_id,
+                        "scheduled evidence package written locally"
+                    );
+                }
+            }
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "scheduled evidence tick failed");
+            }
+            Err(error) => {
+                tracing::warn!(%error, "scheduled evidence blocking task failed");
+            }
+        }
+    }
+}
+
+static SCHEDULER_STARTED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+/// Start the background evidence scheduler for this database. Safe to call
+/// more than once: a second call for the same db is a no-op.
+///
+/// Called from `lib.rs` setup after the database path and product tables exist:
+/// `evidence::start_evidence_scheduler(db_path.clone());`
+pub fn start_evidence_scheduler(db_path: PathBuf) {
+    let key = db_path
+        .canonicalize()
+        .unwrap_or_else(|_| db_path.clone())
+        .to_string_lossy()
+        .to_string();
+    let started = SCHEDULER_STARTED.get_or_init(|| Mutex::new(HashSet::new()));
+    let inserted = match started.lock() {
+        Ok(mut guard) => guard.insert(key),
+        Err(_) => {
+            eprintln!("[EVIDENCE] scheduler registry poisoned; not starting");
+            return;
+        }
+    };
+    if !inserted {
+        eprintln!("[EVIDENCE] scheduler already running for {}", db_path.display());
+        return;
+    }
+
+    // Tauri setup runs on a thread that may or may not be inside the Tokio
+    // runtime. Prefer a real Tokio task when there is one; otherwise give the
+    // scheduler its own single-threaded runtime on a named thread.
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(evidence_scheduler_loop(db_path));
+        return;
+    }
+    if let Err(error) = std::thread::Builder::new()
+        .name("evidence-scheduler".to_string())
+        .spawn(move || match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            Ok(runtime) => runtime.block_on(evidence_scheduler_loop(db_path)),
+            Err(error) => eprintln!("[EVIDENCE] scheduler runtime failed: {error}"),
+        })
+    {
+        eprintln!("[EVIDENCE] failed to spawn scheduler thread: {error}");
+    }
+}
+
+/// Inspect schedules that are currently due (Tauri command: `evidence_due_list`).
+#[tauri::command(rename_all = "snake_case")]
+pub fn evidence_due_list(
+    db_path: tauri::State<'_, PathBuf>,
+) -> Result<Vec<DueEvidenceSchedule>, String> {
+    require_evidence_permission(db_path.as_path(), crate::team_host::rbac::Permission::AuditRead)?;
+    let conn = Connection::open(db_path.as_path()).map_err(|e| e.to_string())?;
+    list_due_schedules(&conn)
+}
+
+/// Manually trigger one scheduler tick (Tauri command: `evidence_run_due`).
+#[tauri::command(rename_all = "snake_case")]
+pub fn evidence_run_due(
+    db_path: tauri::State<'_, PathBuf>,
+) -> Result<Vec<ScheduledEvidenceRun>, String> {
+    require_evidence_permission(
+        db_path.as_path(),
+        crate::team_host::rbac::Permission::ComplianceExport,
+    )?;
+    run_due_schedules_once(db_path.as_path()).map_err(|e| e.to_string())
+}
+
+/// Passport metadata without generating (and therefore without mutating) a
+/// passport: static product facts, trust level, SBOM file digest and the
+/// locally written scheduled packages.
+fn passport_metadata(db_path: &Path) -> Result<Value, AppError> {
+    let (sbom_status, sbom_sha256) = match std::fs::read(evidence_dir(db_path).join("sbom.json")) {
+        Ok(bytes) => ("generated", sha256_hex(&bytes)),
+        Err(_) => ("not_generated", String::new()),
+    };
+    let mut packages: Vec<(String, String, u64)> = Vec::new();
+    let root = evidence_dir(db_path).join(SCHEDULED_EVIDENCE_DIR);
+    if let Ok(entries) = std::fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            if let Ok(files) = std::fs::read_dir(entry.path()) {
+                for file in files.flatten() {
+                    if !file.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                        continue;
+                    }
+                    let path = file.path();
+                    if let Ok(bytes) = std::fs::read(&path) {
+                        packages.push((
+                            path.to_string_lossy().to_string(),
+                            sha256_hex(&bytes),
+                            bytes.len() as u64,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    packages.sort();
+    Ok(json!({
+        "product": {
+            "name": env!("CARGO_PKG_NAME"),
+            "version": env!("CARGO_PKG_VERSION"),
+        },
+        "signature_trust": crate::signature_trust::trust_level(),
+        "sbom_status": sbom_status,
+        "sbom_sha256": sbom_sha256,
+        "scheduled_packages": packages
+            .into_iter()
+            .map(|(path, sha256, bytes)| json!({ "path": path, "sha256": sha256, "bytes": bytes }))
+            .collect::<Vec<_>>(),
+        "disclaimer": DISCLAIMER,
+    }))
+}
+
+/// Dispatcher for the headless admin bridge. Only read-only commands listed in
+/// `ADMIN_READ_ALLOWLIST` can reach this point; write commands are rejected by
+/// name before any database access happens.
+pub fn admin_read_only_command(db_path: &Path, cmd: &str) -> Result<Value, AppError> {
+    if !ADMIN_READ_ALLOWLIST.contains(&cmd) {
+        return Err(AppError::RuntimeError(format!(
+            "Admin command '{cmd}' is not in the read-only allowlist"
+        )));
+    }
+    match cmd {
+        "verify_audit_chain" => {
+            let conn = Connection::open(db_path)?;
+            Ok(serde_json::to_value(audit_logger::verify_chain(&conn)?)?)
+        }
+        "intake_list" => {
+            let conn = Connection::open(db_path)?;
+            crate::use_case_intake::ensure_tables(&conn).map_err(AppError::RuntimeError)?;
+            Ok(serde_json::to_value(
+                crate::use_case_intake::list_intakes(&conn).map_err(AppError::RuntimeError)?,
+            )?)
+        }
+        "provider_list" => {
+            let providers = crate::providers::global_registry()
+                .lock()
+                .map(|registry| registry.list())
+                .map_err(|_| AppError::RuntimeError("Provider registry lock poisoned".into()))?;
+            Ok(serde_json::to_value(providers)?)
+        }
+        "get_usage_stats" => {
+            let stats = crate::usage_tracker::UsageTracker::get_stats(
+                db_path,
+                &crate::usage_tracker::UsageQuery {
+                    user_id: None,
+                    model_name: None,
+                    from_date: None,
+                    to_date: None,
+                    limit: None,
+                },
+            )
+            .map_err(AppError::RuntimeError)?;
+            Ok(serde_json::to_value(stats)?)
+        }
+        "list_team_members" => {
+            let conn = Connection::open(db_path)?;
+            crate::team_seats::ensure_tables(&conn).map_err(AppError::RuntimeError)?;
+            Ok(serde_json::to_value(
+                crate::team_seats::list_members(&conn).map_err(AppError::RuntimeError)?,
+            )?)
+        }
+        "passport_metadata" => passport_metadata(db_path),
+        "evidence_due_list" => {
+            let conn = Connection::open(db_path)?;
+            Ok(serde_json::to_value(
+                list_due_schedules(&conn).map_err(AppError::RuntimeError)?,
+            )?)
+        }
+        _ => Err(AppError::RuntimeError(format!(
+            "Admin command '{cmd}' is not in the read-only allowlist"
+        ))),
+    }
 }
 
 #[cfg(test)]
@@ -2047,6 +2586,28 @@ mod tests {
         // A shorter request must not overwrite the existing policy.
         assert!(set_retention_policy(&conn, 3, false, "admin@example.com").is_err());
         assert_eq!(effective_retention_policy(&conn).unwrap().months, 24);
+    }
+
+    #[test]
+    fn retention_never_shortens_a_longer_existing_policy() {
+        let conn = Connection::open_in_memory().unwrap();
+        audit_logger::ensure_table(&conn).unwrap();
+        let first = set_retention_policy(&conn, 36, true, "admin@example.com").unwrap();
+        assert_eq!(first.months, 36);
+        assert!(first.legal_hold);
+
+        // 12 months satisfies the absolute >= 6 floor but is still shorter
+        // than the 36 months already promised — it must be refused.
+        let error = set_retention_policy(&conn, 12, false, "admin@example.com").unwrap_err();
+        assert!(error.contains("cannot be shortened"), "{error}");
+        let unchanged = effective_retention_policy(&conn).unwrap();
+        assert_eq!(unchanged.months, 36);
+        assert!(unchanged.legal_hold);
+
+        // Extending (or holding steady) is allowed; legal_hold stays explicit.
+        let extended = set_retention_policy(&conn, 48, false, "admin@example.com").unwrap();
+        assert_eq!(extended.months, 48);
+        assert!(!extended.legal_hold);
     }
 
     #[test]

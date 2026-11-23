@@ -2,7 +2,8 @@ name: PR Compile & Test Gate
 
 # R2 (grok-multiplatform-audit.md, immediate action #6): a fast, secrets-free
 # compile gate on every PR that catches cross-platform breakages early —
-# `cargo check` + `npm run build` + vitest on Windows / Ubuntu / macOS, without
+# `cargo check` + `npm run build` + vitest on Windows / Ubuntu / macOS, plus the
+# marketing-site build (`npm run site:build`) on Ubuntu, without
 # the slow full Tauri bundle + signing path. The heavy release build lives in
 # build.yml / release.yml; the `compile` job runs on every push/PR and must stay
 # green before merge.
@@ -63,6 +64,10 @@ jobs:
 
       - name: Frontend build (TS typecheck gate)
         run: npm run build
+
+      - name: Marketing site build (Ubuntu; gates site/vite.config.ts surface)
+        if: matrix.platform == 'ubuntu-22.04'
+        run: npm run site:build
 
       - name: Unit tests (vitest, no file parallelism)
         # Windows vitest workers crash under default parallelism on this repo
@@ -127,10 +132,14 @@ jobs:
         working-directory: src-tauri
         run: |
           set -e
-          for t in receipts_tests notary_egress_tests fleet_tests gateway_tests \
-                   security_hardening_tests fresh_db_audit_tests enforcement_tests \
-                   identity_hardening_tests egress_coverage_tests providers_tests \
-                   gpu_pool_tests hardening_tests; do
+          # Discover every integration target from tests/*.rs instead of a
+          # hardcoded list: new suites must be gated automatically or they rot.
+          # Run one target per `cargo test --test` invocation (per-target
+          # isolation) because combining all --test targets in a single cargo
+          # build fails on Windows with this crate's reqwest rlib/bin-target
+          # setup. `set -e` still fails the step if any target fails.
+          for f in tests/*.rs; do
+            t=$(basename "$f" .rs)
             echo "== cargo test --test $t =="
             cargo test --test "$t"
           done

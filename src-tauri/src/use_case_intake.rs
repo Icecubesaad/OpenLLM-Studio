@@ -405,9 +405,11 @@ pub fn decide_intake(
         });
 
     let current = use_case_by_id(conn, id)?;
-    if matches!(current.status.as_str(), STATUS_APPROVED | STATUS_REJECTED) {
+    // A decision is only legal after triage: `submitted` intakes still need a
+    // tier and SLA clock, and approved/rejected decisions are terminal.
+    if current.status != STATUS_TRIAGED {
         return Err(format!(
-            "Use case is already {}",
+            "Only a triaged use case can be approved or rejected (current status: {}).",
             current.status
         ));
     }

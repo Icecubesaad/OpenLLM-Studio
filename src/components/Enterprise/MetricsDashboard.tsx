@@ -32,10 +32,22 @@ import {
   type SourceKey,
   type Sources,
 } from '../Personas/metricsDefinition';
+import {
+  loadAiMetrics,
+  loadGpuPoolNodes,
+  loadIntakeRecords,
+  loadJitRequests,
+  loadNhiAssets,
+  loadTeamBillingStats,
+  type AiMetricsView,
+  type TeamBillingStatsView,
+} from '../Personas/metricsModel';
+import type { IntakeRecordView, JitRequestView, NhiAssetView, PoolNodeView } from '../../lib/enterpriseIpc';
 
 const SOURCE_KEYS: SourceKey[] = [
   'usageStats', 'usageByMember', 'gpuPoolStats', 'chain',
   'clusterMetrics', 'health', 'gatewayKeys', 'gatewayUsage',
+  'aiMetrics', 'billingStats', 'intakeRecords', 'jitRequests', 'nhiAssets', 'gpuPoolNodes',
 ];
 
 async function loadSources(): Promise<Sources> {
@@ -48,6 +60,12 @@ async function loadSources(): Promise<Sources> {
     loadHealth(),
     listGatewayKeys(),
     loadGatewayUsage(),
+    loadAiMetrics(),
+    loadTeamBillingStats(),
+    loadIntakeRecords(),
+    loadJitRequests(),
+    loadNhiAssets(),
+    loadGpuPoolNodes(),
   ]);
   const errors: Partial<Record<SourceKey, string>> = {};
   const valueAt = <T,>(index: number): T | null => {
@@ -68,6 +86,12 @@ async function loadSources(): Promise<Sources> {
     health: valueAt<HostHealthView>(5),
     gatewayKeys: valueAt<GatewayKeyInfoView[]>(6),
     gatewayUsage: valueAt<GatewayUsageView>(7),
+    aiMetrics: valueAt<AiMetricsView | null>(8),
+    billingStats: valueAt<TeamBillingStatsView | null>(9),
+    intakeRecords: valueAt<IntakeRecordView[] | null>(10),
+    jitRequests: valueAt<JitRequestView[] | null>(11),
+    nhiAssets: valueAt<NhiAssetView[] | null>(12),
+    gpuPoolNodes: valueAt<PoolNodeView[] | null>(13),
     errors,
   };
 }

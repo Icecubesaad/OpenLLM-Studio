@@ -31,7 +31,8 @@ at the time of writing.
 
 At startup, before legacy-DB adoption and before migrations run, `run()` calls
 `ensure_pre_migration_snapshot(db_path, <app-data>/backups, CARGO_PKG_VERSION)`
-when the database already exists (`lib.rs:825-832`, helper at `lib.rs:696`). Exact semantics:
+when the database already exists (call site in `lib.rs:832-838`; the helper
+`ensure_pre_migration_snapshot` itself is at `lib.rs:708`). Exact semantics:
 
 - The snapshot is made with SQLite's online backup API
   (`Backup::run_to_completion(5, 250ms, None)`) — consistent even with other
@@ -83,23 +84,24 @@ copy is only a last resort.
 The `Backups` section (`src/components/BackupSection.tsx`, `id="backups"`) lists
 every snapshot in the app's backups directory and offers:
 
-- **Back up now** → `backup_database` (`src-tauri/src/commands.rs:5242`): a
-  consistent SQLite online backup named
+- **Back up now** → the `backup_database` command
+  (`src-tauri/src/commands.rs:5865`): a consistent SQLite online backup named
   `openllm-studio-backup-<YYYYMMDD-HHMMSS>.db`.
-- **Restore** (per row, behind a confirmation dialog) → `restore_database`
-  (`commands.rs:5316`, registered in `lib.rs:1328`). It first writes a
+- **Restore** (per row, behind a confirmation dialog) → the `restore_database`
+  command (`commands.rs:5939`, registered in `lib.rs:1526`). It first writes a
   `pre-restore-<timestamp>.db` safety snapshot of the current DB, then streams
   the chosen backup **into the live database** with the same online backup API.
   This works even while the SQL plugin holds the DB open (no Windows sharing
   violation) and leaves no stale WAL/SHM files. The command returns "Database
   restored. A restart is recommended to refresh all in-memory state."
-- **Delete** (per row) → `delete_database_backup` (`commands.rs:5372`). Restore
-  and delete are containment-checked: the path is canonicalized and must be a
-  file inside the app's backups directory.
+- **Delete** (per row) → the `delete_database_backup` command
+  (`commands.rs:5995`). Restore and delete are containment-checked: the path is
+  canonicalized and must be a file inside the app's backups directory.
 
-`list_database_backups` (`commands.rs:5275`) backs the list, newest first. These
-commands are registered at `lib.rs:1326-1329`; there is no separate CLI binary in
-this build, so use the UI or invoke the commands over the app's IPC surface.
+The `list_database_backups` command (`commands.rs:5898`) backs the list, newest
+first. These commands are registered at `lib.rs:1524-1527`; there is no separate
+CLI binary in this build, so use the UI or invoke the commands over the app's
+IPC surface.
 
 ### Manual file copy (last resort)
 
