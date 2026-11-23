@@ -11,6 +11,7 @@ import { APP_VERSION, RELEASE_MANIFEST_URL, isRemoteVersionNewer } from './lib/r
 import { fetchReleaseManifest, listModels } from './lib/tauri';
 import { invoke, invokeUnpinned } from './lib/tauriInvoke';
 import { Onboarding, onboardingDone } from './components/Onboarding';
+import { PrivateAiSetup, privateAiSetupDone } from './components/Onboarding/PrivateAiSetup';
 import { BrandMark } from './components/brand/BrandMark';
 import { BootScreen, BootButton } from './components/brand/BootScreen';
 import { useDelayedFlag } from './components/brand/motion';
@@ -44,6 +45,11 @@ function App() {
   const [dbRetry, setDbRetry] = useState(0);
   const [dbVitals, setDbVitals] = useState<DbVitals | null>(null);
   const [showOnboarding, setShowOnboarding] = useState(false);
+  const [showPrivateAiSetup, setShowPrivateAiSetup] = useState(false);
+  // The Private AI wizard follows the legacy first-run flow rather than
+  // stacking on top of it. Existing installations that already finished that
+  // flow are not interrupted; the localStorage flag keeps it a one-time path.
+  const onboardingWasShown = useRef(false);
   // The shell mounts on first departure from the landing screen and then stays
   // mounted, so navigating Home never tears down a running agent or a chat.
   const shellMounted = useRef(false);
@@ -137,6 +143,16 @@ function App() {
   useEffect(() => {
     if (dbPath && !onboardingDone()) setShowOnboarding(true);
   }, [dbPath]);
+
+  useEffect(() => {
+    if (showOnboarding) onboardingWasShown.current = true;
+  }, [showOnboarding]);
+
+  useEffect(() => {
+    if (dbPath && !showOnboarding && onboardingWasShown.current && !privateAiSetupDone()) {
+      setShowPrivateAiSetup(true);
+    }
+  }, [dbPath, showOnboarding]);
 
   // Load optimization settings (incl. num_ctx) at app start so the agent
   // context dial / budget use Settings → Context Length everywhere — not only
@@ -311,6 +327,9 @@ function App() {
           hasProviderKey={Boolean(openRouterKey)}
           onFinished={() => setShowOnboarding(false)}
         />
+      )}
+      {showPrivateAiSetup && (
+        <PrivateAiSetup onFinished={() => setShowPrivateAiSetup(false)} />
       )}
       {onLanding && (
         <ErrorBoundary label="Home" compact>

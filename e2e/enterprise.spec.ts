@@ -637,12 +637,13 @@ describe('Enterprise / ADOPT surfaces', () => {
     const expectedLabels = [
       'Health', 'Receipts', 'Passport', 'Business setup', 'Readiness & ROI',
       'Fleet', 'GPU pool', 'No-license tax', 'Starter kits', 'Connect', 'Classification', 'Evidence templates',
+      'Metrics', 'Persona',
     ];
     for (const label of expectedLabels) {
       console.log(`ADOPT sub-nav "${label}" present:`, subNavLabels.some((text) => text.includes(label)));
       expect(subNavLabels.some((text) => text.includes(label))).toBe(true);
     }
-    expect(subNavLabels.length).toBe(12);
+    expect(subNavLabels.length).toBe(14);
     const tablist = await $('[role="tablist"][aria-label="ADOPT tool sections"]');
     await expect(tablist).toBeDisplayed();
 
@@ -668,9 +669,9 @@ describe('Enterprise / ADOPT surfaces', () => {
     expect(await focusedAdoptTab()).toBe('adopt-tab-health');
 
     await browser.keys('End');
-    const lastTab = await $('[data-testid="adopt-tab-evidence-templates"]');
+    const lastTab = await $('[data-testid="adopt-tab-persona"]');
     await expect(await lastTab.getAttribute('aria-selected')).toBe('true');
-    expect(await focusedAdoptTab()).toBe('adopt-tab-evidence-templates');
+    expect(await focusedAdoptTab()).toBe('adopt-tab-persona');
 
     await browser.keys('Home');
     await expect(await healthTab.getAttribute('aria-selected')).toBe('true');

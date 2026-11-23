@@ -12,7 +12,7 @@ use crate::compliance_reports;
 use crate::egress;
 use crate::error::AppError;
 use crate::model_store;
-use rusqlite::Connection;
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -1442,6 +1442,271 @@ pub fn export_trace(db_path: tauri::State<'_, PathBuf>) -> Result<String, String
     build_trace_bundle(db_path.as_path()).map_err(|e| e.to_string())
 }
 
+// ── Scheduled export + audit retention (product layer E8) ───────────────────
+
+/// Canonical DDL for the product-layer tables (migration 045). Applied
+/// defensively by each command so a database opened outside the normal startup
+/// path still has the schedule / retention tables.
+const PRODUCT_LAYER_SQL: &str = include_str!("../migrations/045_product_layer.sql");
+
+const MIN_RETENTION_MONTHS: i64 = 6;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EvidenceExportSchedule {
+    pub id: String,
+    pub format: String,
+    pub interval_hours: i64,
+    /// A delivery target recorded as an intent. This app never sends evidence
+    /// over the network on its own.
+    pub recipient: String,
+    pub enabled: bool,
+    pub created_by: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EvidenceRetentionPolicy {
+    pub months: i64,
+    pub legal_hold: bool,
+    pub updated_at: String,
+    pub updated_by: String,
+}
+
+fn ensure_product_tables(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(PRODUCT_LAYER_SQL)
+        .map_err(|e| format!("DB error: {e}"))
+}
+
+/// Audit evidence may never be kept for less than six months.
+pub fn validate_retention_months(months: i64) -> Result<i64, String> {
+    if months < MIN_RETENTION_MONTHS {
+        Err(format!(
+            "Audit retention must be at least {MIN_RETENTION_MONTHS} months (requested {months})"
+        ))
+    } else {
+        Ok(months)
+    }
+}
+
+/// Known export formats. `pdf` and `trace` are passport / TRACE bundle intents;
+/// the signed ledger exporters use `json` and `csv`.
+pub fn normalize_export_format(raw: &str) -> Result<String, String> {
+    let format = raw.trim().to_ascii_lowercase();
+    if matches!(format.as_str(), "json" | "csv" | "pdf" | "trace") {
+        Ok(format)
+    } else {
+        Err(format!(
+            "Unsupported export format '{raw}'; expected json, csv, pdf or trace"
+        ))
+    }
+}
+
+fn emit_schedule_receipt(
+    conn: &Connection,
+    event_type: &str,
+    actor: Option<&str>,
+    correlation_id: Option<&str>,
+    details: &str,
+) {
+    if let Err(error) = audit_logger::log_receipt(
+        conn,
+        event_type,
+        AuditSeverity::Info,
+        actor,
+        None,
+        None,
+        correlation_id,
+        Some("evidence_scheduler"),
+        Some("allow"),
+        details,
+    ) {
+        tracing::warn!(event_type, %error, "failed to write evidence schedule receipt");
+    }
+}
+
+/// Record a scheduled export intent. No network delivery is attempted here or
+/// anywhere else in the app: the schedule is stored so an external job can
+/// later pick it up, and a signed receipt documents the administrator's intent.
+pub fn create_export_schedule(
+    conn: &Connection,
+    format: &str,
+    interval_hours: i64,
+    recipient: &str,
+    actor: &str,
+) -> Result<EvidenceExportSchedule, String> {
+    ensure_product_tables(conn)?;
+    let format = normalize_export_format(format)?;
+    if !(1..=8760).contains(&interval_hours) {
+        return Err("Export interval must be between 1 and 8760 hours".to_string());
+    }
+    if recipient.trim().is_empty() {
+        return Err("Export recipient must not be empty".to_string());
+    }
+    let id = format!("ees_{}", uuid::Uuid::new_v4().simple());
+    let created_at = chrono::Utc::now().to_rfc3339();
+    conn.execute(
+        "INSERT INTO evidence_export_schedules
+            (id, format, interval_hours, recipient, enabled, created_by, created_at)
+         VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6)",
+        params![id, format, interval_hours, recipient.trim(), actor, created_at],
+    )
+    .map_err(|e| format!("DB error: {e}"))?;
+    let schedule = EvidenceExportSchedule {
+        id: id.clone(),
+        format,
+        interval_hours,
+        recipient: recipient.trim().to_string(),
+        enabled: true,
+        created_by: actor.to_string(),
+        created_at,
+    };
+    emit_schedule_receipt(
+        conn,
+        "evidence.export_scheduled",
+        Some(actor),
+        Some(&id),
+        "delivery=recorded_only (no network delivery performed)",
+    );
+    Ok(schedule)
+}
+
+pub fn list_export_schedules(conn: &Connection) -> Result<Vec<EvidenceExportSchedule>, String> {
+    ensure_product_tables(conn)?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, format, interval_hours, recipient, enabled, created_by, created_at \
+             FROM evidence_export_schedules ORDER BY created_at DESC, id DESC",
+        )
+        .map_err(|e| format!("DB error: {e}"))?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(EvidenceExportSchedule {
+                id: row.get(0)?,
+                format: row.get(1)?,
+                interval_hours: row.get(2)?,
+                recipient: row.get(3)?,
+                enabled: row.get::<_, i64>(4)? != 0,
+                created_by: row.get(5)?,
+                created_at: row.get(6)?,
+            })
+        })
+        .map_err(|e| format!("DB error: {e}"))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("DB error: {e}"))
+}
+
+/// Effective policy: six months and no legal hold until an administrator
+/// explicitly sets one.
+pub fn effective_retention_policy(conn: &Connection) -> Result<EvidenceRetentionPolicy, String> {
+    ensure_product_tables(conn)?;
+    let row: Option<(i64, i64, String, String)> = conn
+        .query_row(
+            "SELECT months, legal_hold, updated_at, updated_by FROM evidence_retention_policy WHERE id = 1",
+            [],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| format!("DB error: {e}"))?;
+    Ok(match row {
+        Some((months, hold, updated_at, updated_by)) => EvidenceRetentionPolicy {
+            months,
+            legal_hold: hold != 0,
+            updated_at,
+            updated_by,
+        },
+        None => EvidenceRetentionPolicy {
+            months: MIN_RETENTION_MONTHS,
+            legal_hold: false,
+            updated_at: String::new(),
+            updated_by: String::new(),
+        },
+    })
+}
+
+pub fn set_retention_policy(
+    conn: &Connection,
+    months: i64,
+    legal_hold: bool,
+    actor: &str,
+) -> Result<EvidenceRetentionPolicy, String> {
+    ensure_product_tables(conn)?;
+    let months = validate_retention_months(months)?;
+    let updated_at = chrono::Utc::now().to_rfc3339();
+    conn.execute(
+        "INSERT INTO evidence_retention_policy (id, months, legal_hold, updated_at, updated_by)
+         VALUES (1, ?1, ?2, ?3, ?4)
+         ON CONFLICT(id) DO UPDATE SET
+             months = excluded.months,
+             legal_hold = excluded.legal_hold,
+             updated_at = excluded.updated_at,
+             updated_by = excluded.updated_by",
+        params![months, legal_hold as i64, updated_at, actor],
+    )
+    .map_err(|e| format!("DB error: {e}"))?;
+    emit_schedule_receipt(
+        conn,
+        "evidence.retention_policy_set",
+        Some(actor),
+        None,
+        &format!("months={months} legal_hold={legal_hold}"),
+    );
+    effective_retention_policy(conn)
+}
+
+/// Record a scheduled evidence export (intent only; never delivers anything).
+#[tauri::command(rename_all = "snake_case")]
+pub fn evidence_schedule_export(
+    db_path: tauri::State<'_, PathBuf>,
+    format: String,
+    interval_hours: i64,
+    recipient: String,
+) -> Result<EvidenceExportSchedule, String> {
+    require_evidence_permission(
+        db_path.as_path(),
+        crate::team_host::rbac::Permission::ComplianceExport,
+    )?;
+    let conn = Connection::open(db_path.as_path()).map_err(|e| e.to_string())?;
+    let actor = crate::team_host::rbac::resolve_authoritative_claim(&conn);
+    create_export_schedule(&conn, &format, interval_hours, &recipient, &actor)
+}
+
+/// Set the audit retention floor. Durations shorter than six months are
+/// refused; an existing longer policy is never silently shortened.
+#[tauri::command(rename_all = "snake_case")]
+pub fn evidence_retention_policy(
+    db_path: tauri::State<'_, PathBuf>,
+    months: i64,
+    legal_hold: bool,
+) -> Result<EvidenceRetentionPolicy, String> {
+    require_evidence_permission(
+        db_path.as_path(),
+        crate::team_host::rbac::Permission::PolicyWrite,
+    )?;
+    let conn = Connection::open(db_path.as_path()).map_err(|e| e.to_string())?;
+    let actor = crate::team_host::rbac::resolve_authoritative_claim(&conn);
+    set_retention_policy(&conn, months, legal_hold, &actor)
+}
+
+/// List recorded export intents.
+#[tauri::command(rename_all = "snake_case")]
+pub fn evidence_scheduled_list(
+    db_path: tauri::State<'_, PathBuf>,
+) -> Result<Vec<EvidenceExportSchedule>, String> {
+    require_evidence_permission(
+        db_path.as_path(),
+        crate::team_host::rbac::Permission::AuditRead,
+    )?;
+    let conn = Connection::open(db_path.as_path()).map_err(|e| e.to_string())?;
+    list_export_schedules(&conn)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1762,5 +2027,46 @@ mod tests {
         assert!(conn
             .execute("UPDATE audit_events SET details = 'maintenance'", [])
             .is_ok());
+    }
+
+    #[test]
+    fn retention_policy_defaults_to_six_months_and_refuses_shorter() {
+        let conn = Connection::open_in_memory().unwrap();
+        let default = effective_retention_policy(&conn).unwrap();
+        assert_eq!(default.months, 6);
+        assert!(!default.legal_hold);
+        assert!(validate_retention_months(5).is_err());
+        assert!(validate_retention_months(0).is_err());
+        assert!(validate_retention_months(-1).is_err());
+        assert_eq!(validate_retention_months(6).unwrap(), 6);
+
+        let updated = set_retention_policy(&conn, 24, true, "admin@example.com").unwrap();
+        assert_eq!(updated.months, 24);
+        assert!(updated.legal_hold);
+        assert_eq!(effective_retention_policy(&conn).unwrap().months, 24);
+        // A shorter request must not overwrite the existing policy.
+        assert!(set_retention_policy(&conn, 3, false, "admin@example.com").is_err());
+        assert_eq!(effective_retention_policy(&conn).unwrap().months, 24);
+    }
+
+    #[test]
+    fn scheduled_export_records_intent_without_delivery() {
+        let conn = Connection::open_in_memory().unwrap();
+        audit_logger::ensure_table(&conn).unwrap();
+        assert!(normalize_export_format("JSON").unwrap() == "json");
+        assert!(normalize_export_format("xml").is_err());
+        assert!(create_export_schedule(&conn, "json", 0, "auditor@example.com", "a").is_err());
+        assert!(create_export_schedule(&conn, "json", 24, "", "a").is_err());
+
+        let schedule =
+            create_export_schedule(&conn, "json", 24, "auditor@example.com", "admin").unwrap();
+        assert_eq!(schedule.interval_hours, 24);
+        assert!(schedule.enabled);
+        assert_eq!(list_export_schedules(&conn).unwrap().len(), 1);
+        let events = audit_logger::query_audit_events(&conn, None).unwrap();
+        assert!(events
+            .iter()
+            .any(|event| event.event_type == "evidence.export_scheduled"
+                && event.details.contains("recorded_only")));
     }
 }

@@ -66,3 +66,8 @@ llama-server-readme.tmp.md
 .tmp-gtm-audit/
 __pycache__/
 *.pyc
+
+# Design skill generated artifacts
+site/.taste-skill/
+.hallmark/
+.taste-skill/

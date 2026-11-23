@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { invokeUnpinned } from './tauriInvoke';
 import { listen } from '@tauri-apps/api/event';
 import type { HardwareInfo, HfModel, HfModelFile, HfModelDetails, HfDownloadProgress, HfDownloadStatus, OptimizationSettings, ChatOptions, SemanticSearchResult, IndexingStats, TeamEnforcementConfig, SharedInferenceEndpoint, SavedAgentSession, AgentSession, GitBranchRequest, GitCommitRequest, GitPushRequest, GitPullRequest, CreatePrRequest, TeamBillingStats, TeamMember, InviteMemberRequest, UpdateRoleRequest, DataResidencyConfig, Soc2EvidencePackage, ClusterWorker, AddWorkerRequest, WorkerAddResponse, ClusterStatus, ClusterMetrics, ClusterTlsState, ClusterAuditEvent } from './types';
 import type { ReleaseManifest } from './release';
@@ -2062,4 +2063,109 @@ export async function evidenceTemplateSelected(): Promise<EvidenceTemplate | nul
 /** The registered JS name is `verify_passport_pdf` (Rust handler is renamed). */
 export async function verifyPassportPdf(path: string): Promise<PdfVerification> {
   return invoke<PdfVerification>('verify_passport_pdf', { path });
+}
+
+// ---------------------------------------------------------------------------
+// Private AI setup — intake, discovery, triage and deploy bundles.
+//
+// The backend agent declares these commands with snake_case arguments. They go
+// through `invokeUnpinned` (not the raw Tauri invoke) so browser dev and the
+// wdio harness hit the matching handlers in `tauriMock.ts`; in the packaged app
+// `invokeUnpinned` forwards to the real Rust command unchanged.
+// ---------------------------------------------------------------------------
+
+/** Mirrors the Rust `DiscoveryItem` (discovery_scan returns a bare array). */
+export interface DiscoveryItem {
+  kind: string;
+  name: string;
+  base_url: string;
+  reachable: boolean;
+  auth_hint: string;
+}
+
+/** Mirrors the Rust `UseCase` row returned by every intake command. */
+export interface IntakeRecord {
+  id: string;
+  owner: string;
+  use_case: string;
+  data_class: string;
+  traffic: string;
+  model_preference: string;
+  baseline_json: string;
+  tier: string | null;
+  status: string;
+  decision_reason: string | null;
+  review_json: string | null;
+  sla_due_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BundleFile {
+  path: string;
+  sha256: string;
+  bytes: number;
+}
+
+/** Mirrors the Rust `DeployBundle`. Valid targets: helm, ecs, terraform, compose. */
+export interface DeployBundle {
+  deployment_id: string;
+  directory: string;
+  target: string;
+  manifest_path: string;
+  files: BundleFile[];
+}
+
+export async function discoveryScan(): Promise<DiscoveryItem[]> {
+  return invokeUnpinned<DiscoveryItem[]>('discovery_scan');
+}
+
+export async function intakeCreate(input: {
+  owner: string;
+  use_case: string;
+  data_class: string;
+  traffic: string;
+  model_preference: string;
+  baseline_json: string;
+}): Promise<IntakeRecord> {
+  return invokeUnpinned<IntakeRecord>('intake_create', {
+    owner: input.owner,
+    use_case: input.use_case,
+    data_class: input.data_class,
+    traffic: input.traffic,
+    model_preference: input.model_preference,
+    baseline_json: input.baseline_json,
+  });
+}
+
+export async function intakeList(): Promise<IntakeRecord[]> {
+  return invokeUnpinned<IntakeRecord[]>('intake_list');
+}
+
+/** Rust normalizes `1`, `tier1`, `tier-1` and `t1` to `tier1`. */
+export async function intakeTriage(id: string, tier: string): Promise<IntakeRecord> {
+  return invokeUnpinned<IntakeRecord>('intake_triage', { id, tier });
+}
+
+/** Rust accepts only `approve` or `reject` (plus their past-tense aliases). */
+export async function intakeDecide(
+  id: string,
+  decision: string,
+  reviewJson: string,
+): Promise<IntakeRecord> {
+  return invokeUnpinned<IntakeRecord>('intake_decide', {
+    id,
+    decision,
+    review_json: reviewJson,
+  });
+}
+
+export async function deployBundleGenerate(
+  intakeId: string,
+  target: string,
+): Promise<DeployBundle> {
+  return invokeUnpinned<DeployBundle>('deploy_bundle_generate', {
+    intake_id: intakeId,
+    target,
+  });
 }

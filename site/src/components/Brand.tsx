@@ -1,4 +1,4 @@
-/** The coral hex mark, same file the app ships (public/logo.png). */
+/** The coral mark, the same file the app ships (public/logo.png). */
 export function BrandMark({ size = 28, className }: { size?: number; className?: string }) {
   return (
     <img
@@ -15,9 +15,9 @@ export function BrandMark({ size = 28, className }: { size?: number; className?:
 
 export function Wordmark() {
   return (
-    <span className="flex items-center gap-3">
+    <span className="brand__inner">
       <BrandMark size={30} />
-      <span className="display-sm text-[23px] leading-none text-ink">OpenLLM Studio</span>
+      <span className="brand__name">OpenLLM Studio</span>
     </span>
   );
 }

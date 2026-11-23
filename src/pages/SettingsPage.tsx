@@ -25,8 +25,10 @@ import {
 } from '../components/Enterprise';
 // These two were added by the O3/A5 work and are imported directly so the
 // shared barrel can stay untouched.
+import { MetricsDashboard } from '../components/Enterprise/MetricsDashboard';
 import { NoLicenseTaxCalculator } from '../components/Enterprise/NoLicenseTaxCalculator';
 import { StarterKitsPanel } from '../components/Enterprise/StarterKitsPanel';
+import { PersonaSwitcher } from '../components/Personas/PersonaSwitcher';
 import { AboutTab } from '../components/settings/AboutTab';
 import { Button, LoadingRows, Notice, PageHeader, UnsavedBar, cx, useSaveState } from '../components/settings/SettingsKit';
 import { useHardwareInfo } from '../hooks/useHardwareInfo';
@@ -70,7 +72,7 @@ const TAB_IDS = new Set<string>(TABS.map((t) => t.id));
 
 /** Sub-sections added to the existing Team & Enterprise tab. None are plan-gated:
  *  these are local tools and every user can inspect their own receipts. */
-type AdoptSection = 'health' | 'receipts' | 'passport' | 'setup' | 'readiness' | 'fleet' | 'gpu-pool' | 'tax' | 'kits' | 'connect' | 'classification' | 'evidence-templates';
+type AdoptSection = 'health' | 'receipts' | 'passport' | 'setup' | 'readiness' | 'fleet' | 'gpu-pool' | 'tax' | 'kits' | 'connect' | 'classification' | 'evidence-templates' | 'metrics' | 'persona';
 
 const ADOPT_SECTIONS: { id: AdoptSection; label: string }[] = [
   { id: 'health', label: 'Health' },
@@ -85,6 +87,8 @@ const ADOPT_SECTIONS: { id: AdoptSection; label: string }[] = [
   { id: 'connect', label: 'Connect' },
   { id: 'classification', label: 'Classification' },
   { id: 'evidence-templates', label: 'Evidence templates' },
+  { id: 'metrics', label: 'Metrics' },
+  { id: 'persona', label: 'Persona' },
 ];
 
 /** Read (and consume) a one-shot request to open a specific tab, e.g. from the upgrade dialog. */
@@ -414,6 +418,8 @@ export function SettingsPage() {
                   {adoptSection === 'connect' && <ConnectPanel />}
                   {adoptSection === 'classification' && <ClassificationPanel />}
                   {adoptSection === 'evidence-templates' && <EvidenceTemplatesPanel />}
+                  {adoptSection === 'metrics' && <MetricsDashboard />}
+                  {adoptSection === 'persona' && <PersonaSwitcher />}
                 </div>
               </section>
             </div>

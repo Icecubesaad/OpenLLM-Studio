@@ -1,6 +1,7 @@
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 
 // Module declarations
+pub mod access_reviews;
 pub mod app_logging;
 pub mod audit_logger;
 pub mod classification;
@@ -16,6 +17,8 @@ pub mod commands;
 pub mod compliance_reports;
 pub mod d1_client;
 pub mod db;
+pub mod deploy_bundle;
+pub mod discovery;
 pub mod document_parser;
 pub mod download_manager;
 pub mod egress;
@@ -59,6 +62,7 @@ pub mod telemetry;
 pub mod terminal;
 pub mod tuner;
 pub mod usage_tracker;
+pub mod use_case_intake;
 pub mod web_commands;
 
 #[cfg(test)]
@@ -852,6 +856,12 @@ pub fn run() {
             // Migrations 040-043 used to ship as dead SQL files. Apply them on
             // every startup so fresh installs and partial upgrades converge.
             feature_migrations::apply_feature_migrations(&init_conn)?;
+            // Product-layer tables (migration 045) are applied here as well as
+            // defensively by each owning module, so a fresh install is ready
+            // before the first IPC command can run.
+            init_conn
+                .execute_batch(include_str!("../migrations/045_product_layer.sql"))
+                .map_err(|error| AppError::RuntimeError(format!("DB error: {error}")))?;
             drop(init_conn);
 
             // Egress persistence must be wired before any network-facing
@@ -951,6 +961,138 @@ pub fn run() {
                     .map_err(|error| error.to_string())
                 },
             );
+
+            // ─── Product layer: intake and access-control hooks ───
+            // The signed licence is authoritative for these commands too; a
+            // renderer can never act as another user by claiming their email.
+            use_case_intake::set_claim_resolver(|conn, _renderer_claim| {
+                team_host::rbac::resolve_authoritative_claim(conn)
+            });
+            use_case_intake::set_authorizer(|conn, actor, action| {
+                let permission = match action {
+                    "intake:write" => team_host::rbac::Permission::PolicyWrite,
+                    "intake:read" => team_host::rbac::Permission::AuditRead,
+                    other => return Err(format!("Unknown intake permission: {other}")),
+                };
+                team_host::rbac::require_actor_permission(conn, actor, permission)
+                    .map_err(|e| e.to_string())
+            });
+            use_case_intake::set_receipt_logger(
+                |conn, event_type, actor, correlation_id, details| {
+                    audit_logger::log_receipt(
+                        conn,
+                        event_type,
+                        audit_logger::AuditSeverity::Info,
+                        actor,
+                        None,
+                        None,
+                        correlation_id,
+                        Some("use_case_intake"),
+                        Some("allow"),
+                        details,
+                    )
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+                },
+            );
+
+            access_reviews::set_claim_resolver(|conn, _renderer_claim| {
+                team_host::rbac::resolve_authoritative_claim(conn)
+            });
+            access_reviews::set_authorizer(|conn, actor, action| {
+                let permission = match action {
+                    "access:write" => team_host::rbac::Permission::PolicyWrite,
+                    "access:read" => team_host::rbac::Permission::AuditRead,
+                    other => return Err(format!("Unknown access permission: {other}")),
+                };
+                team_host::rbac::require_actor_permission(conn, actor, permission)
+                    .map_err(|e| e.to_string())
+            });
+            access_reviews::set_receipt_logger(
+                |conn, event_type, actor, correlation_id, details| {
+                    audit_logger::log_receipt(
+                        conn,
+                        event_type,
+                        audit_logger::AuditSeverity::Info,
+                        actor,
+                        None,
+                        None,
+                        correlation_id,
+                        Some("access_reviews"),
+                        Some("allow"),
+                        details,
+                    )
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+                },
+            );
+
+            // Deployment bundles (policy:write) and discovery (audit:read).
+            deploy_bundle::set_claim_resolver(|conn| {
+                team_host::rbac::resolve_authoritative_claim(conn)
+            });
+            deploy_bundle::set_authorizer(|conn, actor, action| {
+                if action != "bundle:write" {
+                    return Err(format!("Unknown bundle permission: {action}"));
+                }
+                let _ = team_host::rbac::ensure_rbac_schema(conn);
+                team_host::rbac::require_actor_permission(
+                    conn,
+                    actor,
+                    team_host::rbac::Permission::PolicyWrite,
+                )
+                .map_err(|e| e.to_string())
+            });
+            deploy_bundle::set_receipt_logger(
+                |conn, event_type, actor, correlation_id, details| {
+                    audit_logger::log_receipt(
+                        conn,
+                        event_type,
+                        audit_logger::AuditSeverity::Info,
+                        actor,
+                        None,
+                        None,
+                        correlation_id,
+                        Some("deploy_bundle"),
+                        Some("allow"),
+                        details,
+                    )
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+                },
+            );
+
+            discovery::set_claim_resolver(|conn| {
+                team_host::rbac::resolve_authoritative_claim(conn)
+            });
+            discovery::set_authorizer(|conn, actor, action| {
+                if action != "discovery:read" {
+                    return Err(format!("Unknown discovery permission: {action}"));
+                }
+                let _ = team_host::rbac::ensure_rbac_schema(conn);
+                team_host::rbac::require_actor_permission(
+                    conn,
+                    actor,
+                    team_host::rbac::Permission::AuditRead,
+                )
+                .map_err(|e| e.to_string())
+            });
+            discovery::set_receipt_logger(|conn, event_type, actor, _correlation_id, details| {
+                audit_logger::log_receipt(
+                    conn,
+                    event_type,
+                    audit_logger::AuditSeverity::Info,
+                    actor,
+                    None,
+                    None,
+                    None,
+                    Some("discovery"),
+                    Some("allow"),
+                    details,
+                )
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+            });
 
             let model_root = app_data_dir.join("models");
             std::fs::create_dir_all(&model_root)
@@ -1588,6 +1730,26 @@ pub fn run() {
             fleet_tasks::fleet_fail_task,
             fleet_tasks::fleet_cancel_task,
             fleet_tasks::fleet_task_stats,
+            // ─── PRODUCT LAYER: intake / discovery / bundles / access / evidence ───
+            use_case_intake::intake_create,
+            use_case_intake::intake_list,
+            use_case_intake::intake_triage,
+            use_case_intake::intake_decide,
+            discovery::discovery_scan,
+            deploy_bundle::deploy_bundle_generate,
+            access_reviews::jit_request,
+            access_reviews::jit_approve,
+            access_reviews::jit_list,
+            access_reviews::access_review_create,
+            access_reviews::access_review_list,
+            access_reviews::access_review_vote,
+            access_reviews::access_review_auto_revoke,
+            access_reviews::nhi_register,
+            access_reviews::nhi_list,
+            access_reviews::nhi_revoke,
+            evidence::evidence_schedule_export,
+            evidence::evidence_retention_policy,
+            evidence::evidence_scheduled_list,
             // ─── CLOUD CONNECT: provider adapters + signed model registry ───
             providers::provider_list,
             providers::provider_health,

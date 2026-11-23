@@ -1032,3 +1032,573 @@ export async function verifyPassportPdf(path: string): Promise<PdfVerificationVi
     trust: r.trust ?? '',
   };
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Product layer: intake / JIT / access reviews / NHI / discovery / bundles /
+// evidence scheduling, plus the existing read commands used by the metrics
+// dashboard. Command arguments are snake_case (the Rust declarations), and
+// returned rows are normalised to camelCase views with fromWire.
+// ─────────────────────────────────────────────────────────────────────────────
+
+// — Use-case intake (risk tier + SLA state machine) —————————————————————
+
+export interface IntakeRecordView {
+  id: string;
+  owner: string;
+  useCase: string;
+  dataClass: string;
+  traffic: string;
+  modelPreference: string;
+  baselineJson: string;
+  createdAt: string;
+  tier: string | null;
+  status: string;
+  decisionReason: string | null;
+  reviewJson: string | null;
+  slaDueAt: string | null;
+  updatedAt: string | null;
+}
+
+function normalizeIntake(raw: unknown): IntakeRecordView {
+  const r = fromWire<Partial<IntakeRecordView>>(raw ?? {});
+  return {
+    id: r.id ?? '',
+    owner: r.owner ?? '',
+    useCase: r.useCase ?? '',
+    dataClass: r.dataClass ?? 'internal',
+    traffic: r.traffic ?? 'low',
+    modelPreference: r.modelPreference ?? 'local',
+    baselineJson: r.baselineJson ?? '{}',
+    createdAt: r.createdAt ?? '',
+    tier: r.tier ?? null,
+    status: r.status ?? 'submitted',
+    decisionReason: r.decisionReason ?? null,
+    reviewJson: r.reviewJson ?? null,
+    slaDueAt: r.slaDueAt ?? null,
+    updatedAt: r.updatedAt ?? null,
+  };
+}
+
+export async function intakeCreate(input: {
+  owner: string;
+  useCase: string;
+  dataClass: string;
+  traffic: string;
+  modelPreference: string;
+  baselineJson?: string;
+}): Promise<IntakeRecordView> {
+  return normalizeIntake(await invoke<unknown>('intake_create', wireArgs({
+    owner: input.owner,
+    use_case: input.useCase,
+    data_class: input.dataClass,
+    traffic: input.traffic,
+    model_preference: input.modelPreference,
+    baseline_json: input.baselineJson ?? '{}',
+  })));
+}
+
+export async function intakeList(): Promise<IntakeRecordView[]> {
+  const raw = await invoke<unknown>('intake_list');
+  return (Array.isArray(raw) ? raw : []).map(normalizeIntake);
+}
+
+/** Rust takes `tier` as a string (`tier1`/`tier2`/`tier3`); `1`/`2`/`3` are accepted too. */
+export async function intakeTriage(id: string, tier: string | number): Promise<IntakeRecordView> {
+  return normalizeIntake(await invoke<unknown>('intake_triage', { id, tier: String(tier) }));
+}
+
+/** Both triage and decide return the updated `UseCase` record, not a separate DTO. */
+export async function intakeDecide(id: string, decision: string, reviewJson: string): Promise<IntakeRecordView> {
+  return normalizeIntake(await invoke<unknown>('intake_decide', { id, decision, review_json: reviewJson }));
+}
+
+// — Just-in-time elevation —————————————————————————————————————————————————
+
+export interface JitRequestView {
+  id: string;
+  resource: string;
+  reason: string;
+  requester: string;
+  approver: string | null;
+  durationMinutes: number;
+  status: string;
+  createdAt: string;
+  expiresAt: string;
+  decidedAt: string | null;
+}
+
+function normalizeJit(raw: unknown): JitRequestView {
+  const r = fromWire<Partial<JitRequestView>>(raw ?? {});
+  return {
+    id: r.id ?? '',
+    resource: r.resource ?? '',
+    reason: r.reason ?? '',
+    requester: r.requester ?? '',
+    approver: r.approver ?? null,
+    durationMinutes: typeof r.durationMinutes === 'number' ? r.durationMinutes : 0,
+    status: r.status ?? 'pending',
+    createdAt: r.createdAt ?? '',
+    expiresAt: r.expiresAt ?? '',
+    decidedAt: r.decidedAt ?? null,
+  };
+}
+
+export async function jitRequest(input: {
+  resource: string;
+  reason: string;
+  durationMinutes: number;
+}): Promise<JitRequestView> {
+  return normalizeJit(await invoke<unknown>('jit_request', wireArgs({
+    resource: input.resource,
+    reason: input.reason,
+    duration_minutes: input.durationMinutes,
+  })));
+}
+
+export async function jitApprove(id: string, approver: string): Promise<JitRequestView> {
+  return normalizeJit(await invoke<unknown>('jit_approve', { id, approver }));
+}
+
+export async function jitList(): Promise<JitRequestView[]> {
+  const raw = await invoke<unknown>('jit_list');
+  return (Array.isArray(raw) ? raw : []).map(normalizeJit);
+}
+
+// — Access-review campaigns ———————————————————————————————————————————————
+
+export interface AccessReviewView {
+  id: string;
+  campaignName: string;
+  createdBy: string;
+  dueAt: string;
+  status: string;
+  createdAt: string;
+  completedAt: string | null;
+}
+
+export interface AutoRevokeResultView {
+  campaignsClosed: number;
+  assetsRevoked: number;
+}
+
+function normalizeAccessReview(raw: unknown): AccessReviewView {
+  const r = fromWire<Partial<AccessReviewView>>(raw ?? {});
+  return {
+    id: r.id ?? '',
+    campaignName: r.campaignName ?? '',
+    createdBy: r.createdBy ?? '',
+    dueAt: r.dueAt ?? '',
+    status: r.status ?? 'open',
+    createdAt: r.createdAt ?? '',
+    completedAt: r.completedAt ?? null,
+  };
+}
+
+export async function accessReviewCreate(campaignName: string, dueDays?: number | null): Promise<AccessReviewView> {
+  return normalizeAccessReview(await invoke<unknown>('access_review_create', wireArgs({
+    campaign_name: campaignName,
+    due_days: dueDays ?? null,
+  })));
+}
+
+export async function accessReviewList(): Promise<AccessReviewView[]> {
+  const raw = await invoke<unknown>('access_review_list');
+  return (Array.isArray(raw) ? raw : []).map(normalizeAccessReview);
+}
+
+export async function accessReviewVote(id: string, decision: string): Promise<void> {
+  await invoke('access_review_vote', { id, decision });
+}
+
+export async function accessReviewAutoRevoke(): Promise<AutoRevokeResultView> {
+  const r = fromWire<Partial<AutoRevokeResultView>>(
+    (await invoke<unknown>('access_review_auto_revoke')) ?? {},
+  );
+  return {
+    campaignsClosed: r.campaignsClosed ?? 0,
+    assetsRevoked: r.assetsRevoked ?? 0,
+  };
+}
+
+// — Non-human identities —————————————————————————————————————————————————
+
+export interface NhiAssetView {
+  id: string;
+  name: string;
+  owner: string;
+  purpose: string;
+  expiresAt: string;
+  status: string;
+  createdAt: string;
+  revokedAt: string | null;
+}
+
+function normalizeNhi(raw: unknown): NhiAssetView {
+  const r = fromWire<Partial<NhiAssetView>>(raw ?? {});
+  return {
+    id: r.id ?? '',
+    name: r.name ?? '',
+    owner: r.owner ?? '',
+    purpose: r.purpose ?? '',
+    expiresAt: r.expiresAt ?? '',
+    status: r.status ?? 'active',
+    createdAt: r.createdAt ?? '',
+    revokedAt: r.revokedAt ?? null,
+  };
+}
+
+export async function nhiRegister(input: {
+  name: string;
+  owner: string;
+  purpose: string;
+  expiresAt: string;
+}): Promise<NhiAssetView> {
+  return normalizeNhi(await invoke<unknown>('nhi_register', wireArgs({
+    name: input.name,
+    owner: input.owner,
+    purpose: input.purpose,
+    expires_at: input.expiresAt,
+  })));
+}
+
+export async function nhiList(): Promise<NhiAssetView[]> {
+  const raw = await invoke<unknown>('nhi_list');
+  return (Array.isArray(raw) ? raw : []).map(normalizeNhi);
+}
+
+export async function nhiRevoke(id: string): Promise<NhiAssetView> {
+  return normalizeNhi(await invoke<unknown>('nhi_revoke', { id }));
+}
+
+// — Endpoint discovery & deployment bundles ————————————————————————————————
+
+export interface DiscoveredEndpointView {
+  id: string;
+  label: string;
+  kind: string;
+  address: string;
+  reachable: boolean;
+  detail: string | null;
+}
+
+export interface DiscoveryScanView {
+  endpoints: DiscoveredEndpointView[];
+  scannedAt: string;
+}
+
+/**
+ * Rust returns `Vec<DiscoveryItem>` (kind/name/base_url/reachable/auth_hint)
+ * with no scan timestamp. The older browser mock returned an object with
+ * `endpoints` and `scanned_at`; both shapes are accepted and normalised.
+ */
+export async function discoveryScan(): Promise<DiscoveryScanView> {
+  const raw = await invoke<unknown>('discovery_scan');
+  if (Array.isArray(raw)) {
+    return {
+      scannedAt: '',
+      endpoints: raw.map((row) => {
+        const r = fromWire<{
+          kind?: string; name?: string; baseUrl?: string; reachable?: boolean; authHint?: string;
+        }>(row);
+        return {
+          id: r.kind ?? '',
+          label: r.name ?? '',
+          kind: r.kind ?? '',
+          address: r.baseUrl ?? '',
+          reachable: Boolean(r.reachable),
+          detail: r.authHint ?? null,
+        };
+      }),
+    };
+  }
+  const r = fromWire<Partial<DiscoveryScanView>>(raw ?? {});
+  return {
+    scannedAt: r.scannedAt ?? '',
+    endpoints: (Array.isArray(r.endpoints) ? r.endpoints : []).map((endpoint) => ({
+      id: endpoint.id ?? '',
+      label: endpoint.label ?? '',
+      kind: endpoint.kind ?? '',
+      address: endpoint.address ?? '',
+      reachable: Boolean(endpoint.reachable),
+      detail: endpoint.detail ?? null,
+    })),
+  };
+}
+
+export interface BundleFileView {
+  path: string;
+  sha256: string;
+  bytes: number;
+}
+
+export interface DeployBundleView {
+  deploymentId: string;
+  directory: string;
+  target: string;
+  manifestPath: string;
+  files: BundleFileView[];
+  /** Legacy browser-mock fields, kept optional so both shapes render. */
+  intakeId?: string | null;
+  path?: string | null;
+  sha256?: string | null;
+  createdAt?: string | null;
+}
+
+export async function deployBundleGenerate(intakeId: string, target: string): Promise<DeployBundleView> {
+  const r = fromWire<Partial<DeployBundleView>>(
+    (await invoke<unknown>('deploy_bundle_generate', { intake_id: intakeId, target })) ?? {},
+  );
+  return {
+    deploymentId: r.deploymentId ?? r.intakeId ?? intakeId,
+    directory: r.directory ?? r.path ?? '',
+    target: r.target ?? target,
+    manifestPath: r.manifestPath ?? '',
+    files: (Array.isArray(r.files) ? r.files : []).map((file) => ({
+      path: file.path ?? '',
+      sha256: file.sha256 ?? '',
+      bytes: typeof file.bytes === 'number' ? file.bytes : 0,
+    })),
+    intakeId: r.intakeId ?? null,
+    path: r.path ?? null,
+    sha256: r.sha256 ?? null,
+    createdAt: r.createdAt ?? null,
+  };
+}
+
+// — Scheduled evidence export & retention —————————————────────────────────────
+
+export interface EvidenceExportScheduleView {
+  id: string;
+  format: string;
+  intervalHours: number;
+  recipient: string;
+  enabled: boolean;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface EvidenceRetentionPolicyView {
+  months: number;
+  legalHold: boolean;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+function normalizeSchedule(raw: unknown): EvidenceExportScheduleView {
+  const r = fromWire<Partial<EvidenceExportScheduleView>>(raw ?? {});
+  return {
+    id: r.id ?? '',
+    format: r.format ?? 'json',
+    intervalHours: typeof r.intervalHours === 'number' ? r.intervalHours : 0,
+    recipient: r.recipient ?? '',
+    enabled: Boolean(r.enabled),
+    createdBy: r.createdBy ?? '',
+    createdAt: r.createdAt ?? '',
+  };
+}
+
+function normalizeRetention(raw: unknown): EvidenceRetentionPolicyView {
+  const r = fromWire<Partial<EvidenceRetentionPolicyView>>(raw ?? {});
+  return {
+    months: typeof r.months === 'number' ? r.months : 6,
+    legalHold: Boolean(r.legalHold),
+    updatedAt: r.updatedAt ?? '',
+    updatedBy: r.updatedBy ?? '',
+  };
+}
+
+/** The backend derives the actor; it takes only format, interval and recipient. */
+export async function evidenceScheduleExport(input: {
+  format: string;
+  intervalHours: number;
+  recipient: string;
+}): Promise<EvidenceExportScheduleView> {
+  return normalizeSchedule(await invoke<unknown>('evidence_schedule_export', {
+    format: input.format,
+    interval_hours: input.intervalHours,
+    recipient: input.recipient,
+  }));
+}
+
+export async function evidenceScheduledList(): Promise<EvidenceExportScheduleView[]> {
+  const raw = await invoke<unknown>('evidence_scheduled_list');
+  return (Array.isArray(raw) ? raw : []).map(normalizeSchedule);
+}
+
+/**
+ * `evidence_retention_policy` is a SETTER in the shipped backend (months,
+ * legal_hold). There is no command to read the current policy, so views must
+ * show an explicit gap rather than displaying a default as if it were live.
+ */
+export async function evidenceSetRetentionPolicy(input: {
+  months: number;
+  legalHold: boolean;
+}): Promise<EvidenceRetentionPolicyView> {
+  return normalizeRetention(await invoke<unknown>('evidence_retention_policy', {
+    months: input.months,
+    legal_hold: input.legalHold,
+  }));
+}
+
+/**
+ * No read command is registered, so this deliberately returns null rather than
+ * guessing from a default. Views show an explicit "Not measured yet" gap.
+ */
+export async function evidenceRetentionPolicy(): Promise<EvidenceRetentionPolicyView | null> {
+  return null;
+}
+
+// — Existing read commands used by the four-family metrics dashboard —————————
+
+export interface UsageStatsView {
+  totalCompletions: number;
+  totalPromptTokens: number;
+  totalCompletionTokens: number;
+  totalTokens: number;
+  totalDurationMs: number;
+  totalCostCents: number;
+}
+
+export interface UsageByMemberView {
+  userId: string;
+  completions: number;
+  totalTokens: number;
+  totalCostCents: number;
+  lastActive: string | null;
+}
+
+export interface ChainVerificationView {
+  checked: number;
+  valid: boolean;
+  failedIndexes: number[];
+  rootHash: string;
+  signatureValid: boolean;
+}
+
+export interface ClusterMetricView {
+  name: string;
+  value: number;
+  [key: string]: unknown;
+}
+
+export interface HostHealthView {
+  running: boolean;
+  addr: string | null;
+  port: number;
+}
+
+function num(value: unknown, fallback = 0): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+export async function loadUsageStats(query?: {
+  userId?: string | null;
+  modelName?: string | null;
+  fromDate?: string | null;
+  toDate?: string | null;
+  limit?: number | null;
+}): Promise<UsageStatsView> {
+  const r = fromWire<Partial<UsageStatsView>>(
+    (await invoke<unknown>('get_usage_stats', { query: query ? wireArgs(query) : null })) ?? {},
+  );
+  return {
+    totalCompletions: num(r.totalCompletions),
+    totalPromptTokens: num(r.totalPromptTokens),
+    totalCompletionTokens: num(r.totalCompletionTokens),
+    totalTokens: num(r.totalTokens),
+    totalDurationMs: num(r.totalDurationMs),
+    totalCostCents: num(r.totalCostCents),
+  };
+}
+
+export async function loadUsageByMember(): Promise<UsageByMemberView[]> {
+  const raw = await invoke<unknown>('get_usage_by_member');
+  return (Array.isArray(raw) ? raw : []).map((row) => {
+    const r = fromWire<Partial<UsageByMemberView>>(row);
+    return {
+      userId: r.userId ?? '',
+      completions: num(r.completions),
+      totalTokens: num(r.totalTokens),
+      totalCostCents: num(r.totalCostCents),
+      lastActive: r.lastActive ?? null,
+    };
+  });
+}
+
+export async function verifyChain(): Promise<ChainVerificationView> {
+  const r = fromWire<Partial<ChainVerificationView>>((await invoke<unknown>('verify_audit_chain')) ?? {});
+  return {
+    checked: num(r.checked),
+    valid: Boolean(r.valid),
+    failedIndexes: Array.isArray(r.failedIndexes) ? r.failedIndexes.map((i) => Number(i)) : [],
+    rootHash: r.rootHash ?? '',
+    signatureValid: Boolean(r.signatureValid),
+  };
+}
+
+export async function loadClusterMetrics(): Promise<ClusterMetricView[]> {
+  const raw = await invoke<unknown>('get_cluster_metrics');
+  return (Array.isArray(raw) ? raw : []).map((row) => fromWire<ClusterMetricView>(row));
+}
+
+/** `health` in the plan maps to the shipped host-health command. */
+export async function loadHealth(): Promise<HostHealthView> {
+  const r = fromWire<Partial<HostHealthView>>((await invoke<unknown>('get_team_host_status')) ?? {});
+  return {
+    running: Boolean(r.running),
+    addr: r.addr ?? null,
+    port: num(r.port, 9876),
+  };
+}
+
+// The following existing commands are wrapped here (rather than imported from
+// lib/tauri.ts, which calls @tauri-apps/api/core directly) so admin views also
+// work in the browser console through tauriInvoke's mock routing.
+
+export interface TeamMemberView {
+  id: string;
+  email: string;
+  name: string;
+  role: 'admin' | 'member' | 'viewer';
+  status: string;
+}
+
+export async function loadTeamMembers(): Promise<TeamMemberView[]> {
+  const raw = await invoke<unknown>('list_team_members');
+  return (Array.isArray(raw) ? raw : []).map((row) => {
+    const r = fromWire<Partial<TeamMemberView>>(row);
+    return {
+      id: r.id ?? '',
+      email: r.email ?? '',
+      name: r.name ?? '',
+      role: r.role ?? 'viewer',
+      status: r.status ?? '',
+    };
+  });
+}
+
+export interface ProviderView {
+  id: string;
+  kind: string;
+  kindLabel: string;
+  dataClass: string;
+  model: string;
+}
+
+export async function loadProviders(): Promise<ProviderView[]> {
+  const raw = await invoke<unknown>('provider_list');
+  return (Array.isArray(raw) ? raw : []).map((row) => {
+    const r = fromWire<Partial<ProviderView>>(row);
+    return {
+      id: r.id ?? '',
+      kind: r.kind ?? '',
+      kindLabel: r.kindLabel ?? '',
+      dataClass: r.dataClass ?? '',
+      model: r.model ?? '',
+    };
+  });
+}
+
+export async function probeProvider(id: string): Promise<boolean> {
+  return Boolean(await invoke<unknown>('provider_health', { id }));
+}

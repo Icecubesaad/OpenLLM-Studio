@@ -76,7 +76,7 @@ export const FEATURES: FeatureGroup[] = [
   },
   {
     title: "Compliance",
-    rows: [{ label: "Compliance exports (GDPR, HIPAA, data residency, SOC 2 evidence)", values: [false, true, true, true] }],
+    rows: [{ label: "Audit exports for your own review (GDPR data, HIPAA-format report, residency, SOC 2 evidence)", values: [false, true, true, true] }],
   },
   {
     title: "Teams",

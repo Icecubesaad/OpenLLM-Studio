@@ -318,6 +318,25 @@ const MOCK_STARTER_KIT_DETAILS: Record<string, { readme: string; manifest: strin
   },
 };
 
+/** In-memory Private AI setup state for browser dev / wdio (never persisted). */
+interface MockIntake {
+  id: string;
+  owner: string;
+  use_case: string;
+  data_class: string;
+  traffic: string;
+  model_preference: string;
+  baseline_json: string;
+  tier: string | null;
+  status: string;
+  decision_reason: string | null;
+  review_json: string | null;
+  sla_due_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+const mockIntakes: MockIntake[] = [];
+
 export const mockHandlers: Record<
   string,
   (args: Record<string, unknown>) => unknown | Promise<unknown>
@@ -1385,4 +1404,96 @@ export const mockHandlers: Record<
     total_seconds: mockPoolJobs.reduce((sum, job) => sum + Number(job.seconds ?? 0), 0),
     chargeback: [],
   }),
+
+  // --- Private AI setup: discovery, intake, triage, decisions, bundles ---
+  // Wire shapes mirror the Rust structs in discovery.rs / use_case_intake.rs /
+  // deploy_bundle.rs so browser dev exercises the same contract as Tauri.
+  discovery_scan: async () => [
+    {
+      kind: 'ollama',
+      name: 'Local Ollama runtime',
+      base_url: 'http://127.0.0.1:11434',
+      reachable: true,
+      auth_hint: 'No credentials present',
+    },
+    {
+      kind: 'cloud_credentials',
+      name: 'Cloud credentials',
+      base_url: '',
+      reachable: true,
+      auth_hint: 'Credential variables detected; values are never shown',
+    },
+  ],
+  intake_create: async (args: Record<string, unknown>) => {
+    const stamp = now();
+    const record: MockIntake = {
+      id: `intake-${uuid()}`,
+      owner: String(args.owner ?? ''),
+      use_case: String(args.use_case ?? ''),
+      data_class: String(args.data_class ?? 'internal'),
+      traffic: String(args.traffic ?? 'low'),
+      model_preference: String(args.model_preference ?? 'local'),
+      baseline_json: String(args.baseline_json ?? '{}'),
+      tier: null,
+      status: 'submitted',
+      decision_reason: null,
+      review_json: null,
+      sla_due_at: null,
+      created_at: stamp,
+      updated_at: stamp,
+    };
+    mockIntakes.push(record);
+    return { ...record };
+  },
+  intake_list: async () => mockIntakes.map((item) => ({ ...item })),
+  intake_triage: async (args: Record<string, unknown>) => {
+    const record = mockIntakes.find((item) => item.id === String(args.id ?? '')) ?? mockIntakes[0];
+    if (!record) throw new Error('Use case not found.');
+    const rawTier = String(args.tier ?? '1').toLowerCase().replace(/[ _]/g, '-');
+    const tier = rawTier.includes('3') ? 'tier3' : rawTier.includes('2') ? 'tier2' : 'tier1';
+    const days = tier === 'tier3' ? 30 : tier === 'tier2' ? 15 : 5;
+    const autoApprove = tier === 'tier1' && ['public', 'internal', ''].includes(record.data_class);
+    record.tier = tier;
+    record.status = autoApprove ? 'approved' : 'triaged';
+    record.decision_reason = autoApprove
+      ? 'Auto-approved by policy: Tier 1 with public/internal data classification'
+      : null;
+    record.review_json = autoApprove
+      ? JSON.stringify({ auto: true, tier, policy: 'tier1_low_data_class' })
+      : null;
+    record.sla_due_at = new Date(Date.now() + days * 86_400_000).toISOString();
+    record.updated_at = now();
+    return { ...record };
+  },
+  intake_decide: async (args: Record<string, unknown>) => {
+    const decision = String(args.decision ?? '').toLowerCase();
+    if (!['approve', 'approved', 'allow', 'reject', 'rejected', 'deny'].includes(decision)) {
+      throw new Error("Decision must be 'approve' or 'reject'.");
+    }
+    const record = mockIntakes.find((item) => item.id === String(args.id ?? '')) ?? mockIntakes[0];
+    if (!record) throw new Error('Use case not found.');
+    record.status = ['reject', 'rejected', 'deny'].includes(decision) ? 'rejected' : 'approved';
+    record.review_json = String(args.review_json ?? '{}');
+    record.decision_reason = record.status === 'approved' ? 'Approved by reviewer' : 'Rejected by reviewer';
+    record.updated_at = now();
+    return { ...record };
+  },
+  deploy_bundle_generate: async (args: Record<string, unknown>) => {
+    const intakeId = String(args.intake_id ?? '');
+    const target = String(args.target ?? 'helm');
+    if (!['helm', 'ecs', 'terraform', 'compose'].includes(target)) {
+      throw new Error(`Unknown deploy target '${target}'.`);
+    }
+    const manifestPath = `/mock/bundles/${intakeId}-${target}/manifest.json`;
+    return {
+      deployment_id: `deploy-${uuid()}`,
+      directory: `/mock/bundles/${intakeId}-${target}`,
+      target,
+      manifest_path: manifestPath,
+      files: [
+        { path: manifestPath, sha256: `mock-sha256-${intakeId}-${target}`, bytes: 1024 },
+        { path: `/mock/bundles/${intakeId}-${target}/values.yaml`, sha256: `mock-sha256-values-${intakeId}`, bytes: 512 },
+      ],
+    };
+  },
 };
