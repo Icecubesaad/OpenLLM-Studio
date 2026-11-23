@@ -158,7 +158,7 @@ pub fn estimate_tokens(text: &str) -> i64 {
 /// Constant-time comparison of two secrets. Hashing both inputs to a fixed
 /// length first means neither the contents nor the length of the token affects
 /// the number of compared bytes, and the XOR/OR loop has no early exit.
-fn constant_time_secret_eq(a: &str, b: &str) -> bool {
+pub fn constant_time_secret_eq(a: &str, b: &str) -> bool {
     let left = Sha256::digest(a.as_bytes());
     let right = Sha256::digest(b.as_bytes());
     let mut diff = 0u8;

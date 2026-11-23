@@ -381,7 +381,7 @@ async fn auth_middleware(
         return Ok(next.run(req).await);
     }
 
-    if token == *state.auth_token {
+    if gateway::constant_time_secret_eq(token, &state.auth_token) {
         Ok(next.run(req).await)
     } else {
         Err(StatusCode::UNAUTHORIZED)

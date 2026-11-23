@@ -120,17 +120,18 @@ jobs:
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
 
-      # The Tauri v2 updater build REQUIRES the signing key (it produces the
-      # .sig + update manifest only when present). Fail fast with a clear
-      # message instead of an opaque compile error. Uses `secrets.*` directly
-      # in the condition — `env.*` here would always be empty because the
-      # secret is only injected into the Build step's env block.
+      # The Tauri v2 updater build requires the signing key. `secrets.*` is
+      # not available in a step-level `if:` expression in GitHub Actions, so
+      # inject it as an env var and validate in the shell instead.
       - name: Require updater signing key
-        if: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY == '' }}
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
-          echo "::error::TAURI_SIGNING_PRIVATE_KEY secret is not set. The updater build requires it."
-          echo "Add the two secrets from src-tauri/.tauri/updater.key (key contents + the password you chose when generating)."
-          exit 1
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY secret is not set. The updater build requires it."
+            echo "Add the two secrets from src-tauri/.tauri/updater.key (key contents + the password you chose when generating)."
+            exit 1
+          fi
 
       # The updater needs a manifest named exactly
       # `{{target}}-{{arch}}-{{current_version}}` (no extension) so the static

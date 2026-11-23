@@ -440,6 +440,72 @@ describe('Enterprise / ADOPT surfaces', () => {
           disclaimer: 'E2E mock attestation.',
         }),
 
+        // Custom evidence templates — stateful, snake_case wire (enterpriseIpc.ts).
+        // Without these the harness's generic fallback returns []/undefined and
+        // the Evidence templates panel can never reach its saved/rendered state.
+        evidence_template_list: () => evidenceTemplates.map((template) => ({ ...template })),
+        evidence_template_save: (args) => {
+          const name = String(args?.name ?? '').trim();
+          const sectionsJson = String(args?.sections_json ?? '');
+          if (!name) throw new Error('An evidence template needs a name.');
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(sectionsJson);
+          } catch {
+            throw new Error(`Invalid sections_json: ${sectionsJson}`);
+          }
+          if (!Array.isArray(parsed) || parsed.length === 0) {
+            throw new Error('An evidence template needs at least one section.');
+          }
+          const id = String(args?.id ?? '').trim();
+          if (id) {
+            const existing = evidenceTemplates.find((template) => template.id === id);
+            if (!existing) throw new Error(`Unknown evidence template '${id}'.`);
+            existing.name = name;
+            existing.sections_json = sectionsJson;
+            return { ...existing };
+          }
+          const template = {
+            id: `evt_${evidenceTemplates.length + 1}`,
+            name,
+            sections_json: sectionsJson,
+            created_by: 'e2e@example.com',
+            created_at: now,
+          };
+          evidenceTemplates.push(template);
+          return { ...template };
+        },
+        evidence_template_render: (args) => {
+          const id = String(args?.id ?? '');
+          const template = evidenceTemplates.find((item) => item.id === id);
+          if (!template) throw new Error(`Unknown evidence template '${id}'.`);
+          const sections = JSON.parse(template.sections_json) as Array<{
+            key: string; title: string; source: string; control?: string | null;
+          }>;
+          return {
+            template_id: template.id,
+            template_name: template.name,
+            generated_at: now,
+            sections: sections.map((section) => ({
+              key: section.key,
+              title: section.title,
+              source: section.source,
+              control: section.control ?? null,
+              data: { source: section.source, e2e: true },
+            })),
+          };
+        },
+        evidence_template_select: (args) => {
+          const id = args?.id == null ? null : String(args.id);
+          if (id && !evidenceTemplates.some((template) => template.id === id)) {
+            throw new Error(`Unknown evidence template '${id}'.`);
+          }
+          selectedEvidenceTemplateId = id;
+          return undefined;
+        },
+        evidence_template_selected: () =>
+          evidenceTemplates.find((template) => template.id === selectedEvidenceTemplateId) ?? null,
+
         // O3 GPU capacity pool — empty by default; mutating commands echo input.
         gpu_pool_list_nodes: () => [],
         gpu_pool_register_node: (args) => ({
@@ -1033,6 +1099,50 @@ describe('Enterprise / ADOPT surfaces', () => {
     } finally {
       await setInvokeFailure('fleet_task_stats', null);
     }
+  });
+
+  it('renders the Evidence templates panel and saves then renders a template', async () => {
+    await navigateTo('settings');
+    const teamTab = await $('[data-testid="settings-tab-team"]');
+    await teamTab.waitForExist({ timeout: 10000 });
+    await teamTab.click();
+    await scrollSettingsTop();
+
+    const nav = await $(adoptNav('Evidence templates'));
+    await nav.waitForExist({ timeout: 10000 });
+    await nav.click();
+
+    const panel = await $('#adopt-evidence-templates');
+    await panel.waitForExist({ timeout: 10000 });
+    await expect(panel).toBeDisplayed();
+    await expect(await $(panelHeading('adopt-evidence-templates', 'Evidence templates'))).toBeDisplayed();
+
+    // Primary action is present, and the mocked list starts empty.
+    const save = await $('[data-testid="evidence-template-save"]');
+    await expect(save).toBeDisplayed();
+    expect(await save.getText()).toContain('Save template');
+    await expect(await $('[data-testid="evidence-template-empty"]')).toBeDisplayed();
+
+    // Save a template through the mocked command, then confirm it renders.
+    await $('#evidence-template-name').setValue('E2E evidence template');
+    await $('#evidence-template-sections').setValue(JSON.stringify([
+      { key: 'access', title: 'Access control', source: 'access_control', control: 'AC-2' },
+    ]));
+    await save.click();
+
+    const saved = await $('//*[@id="adopt-evidence-templates"]//button[contains(., "E2E evidence template")]');
+    await saved.waitForExist({ timeout: 10000 });
+    const render = await $('[data-testid="evidence-template-render"]');
+    await expect(render).toBeDisplayed();
+    await render.click();
+
+    const rendered = await $('[data-testid="evidence-template-rendered"]');
+    await rendered.waitForExist({ timeout: 10000 });
+    await expect(rendered).toBeDisplayed();
+    expect(await rendered.getText()).toContain('E2E evidence template');
+    const data = await $('[data-testid="evidence-template-section-data"]');
+    expect(await data.getText()).toContain('"source": "access_control"');
+    await scrollSettingsTop();
   });
 
   it('reports no unhandled console errors on the enterprise views', async () => {

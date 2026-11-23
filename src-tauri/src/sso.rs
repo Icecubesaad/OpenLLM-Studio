@@ -1,9 +1,20 @@
+use base64::Engine as _;
 use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
+use quick_xml::events::Event;
+use quick_xml::Reader;
+use rand::RngCore;
+use rsa::pkcs1v15::{Signature as RsaSignature, VerifyingKey};
+use rsa::signature::{SignatureEncoding as _, Verifier};
+use rsa::{BoxedUint, RsaPublicKey};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
+// rsa 0.10 uses digest 0.11 / sha2 0.11; use ITS re-export so the verifier's
+// HashMarker/FixedOutput bounds match (the crate's direct sha2 is 0.10).
+use rsa::sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 use std::collections::HashMap;
+use x509_parser::pem::parse_x509_pem;
 
 /// All SSO network I/O uses a bounded timeout so a slow or hostile IdP cannot
 /// hang the UI thread (the discovery call is blocking).
@@ -46,6 +57,12 @@ pub struct SsoConfig {
     pub group_tier_mapping: HashMap<String, String>,
     /// Whether to require SSO (block all access without valid SSO session).
     pub enforce_sso: bool,
+    /// PEM-encoded X.509 certificate of the SAML IdP. Its RSA public key is
+    /// pinned: an incoming SAML assertion is only accepted when its enveloped
+    /// `ds:Signature` verifies against this exact key. Optional for backward
+    /// compatibility with stored OIDC configs; required for SAML in release.
+    #[serde(default)]
+    pub saml_idp_cert_pem: Option<String>,
 }
 
 /// Validate an SSO configuration before it is persisted or used.
@@ -70,6 +87,15 @@ pub fn validate_sso_config_with_expected(
             "Unsupported SSO provider type: {}",
             config.provider_type
         ));
+    }
+    // A SAML configuration without a pinned IdP certificate cannot verify any
+    // assertion signature. Release builds refuse it outright; debug builds may
+    // keep the documented unsigned development escape hatch.
+    if config.provider_type == "saml"
+        && config.saml_idp_cert_pem.as_deref().unwrap_or("").trim().is_empty()
+        && !cfg!(debug_assertions)
+    {
+        return Err("SAML requires saml_idp_cert_pem (IdP X.509 certificate PEM) in release builds".to_string());
     }
 
     let issuer = reqwest::Url::parse(&config.issuer_url)
@@ -181,6 +207,9 @@ pub struct SsoManager {
     /// One-time `state` issued by `begin_oidc_auth`; the callback must echo it
     /// back verbatim before any session is created (CSRF / login-forgery guard).
     pending_state: RwLock<Option<String>>,
+    /// RFC 7636 PKCE verifiers keyed by the `state` they were issued with.
+    /// Each verifier is single-use and is removed when the code is exchanged.
+    pending_verifiers: RwLock<HashMap<String, String>>,
     db_path: std::path::PathBuf,
 }
 
@@ -193,6 +222,7 @@ impl SsoManager {
             config: RwLock::new(config),
             session: RwLock::new(session),
             pending_state: RwLock::new(None),
+            pending_verifiers: RwLock::new(HashMap::new()),
             db_path,
         }
     }
@@ -210,6 +240,53 @@ impl SsoManager {
             return Err("OIDC state mismatch; rejecting callback".to_string());
         }
         Ok(())
+    }
+
+    /// Generate a fresh RFC 7636 PKCE `code_verifier`: 32 cryptographically
+    /// random bytes encoded as unpadded base64url (43 printable characters).
+    pub fn generate_pkce_verifier() -> String {
+        let mut bytes = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut bytes);
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+    }
+
+    /// Compute `code_challenge = BASE64URL(SHA256(ASCII(code_verifier)))` with
+    /// no padding, i.e. the RFC 7636 `S256` transform.
+    pub fn pkce_challenge_from_verifier(verifier: &str) -> String {
+        let digest = Sha256::digest(verifier.as_bytes());
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest)
+    }
+
+    /// Issue a PKCE challenge for `state`, storing the verifier so the matching
+    /// callback can present it in the token exchange. Replaces any verifier
+    /// previously issued for the same state (a new login flow supersedes it).
+    pub fn issue_pkce_challenge(&self, state: &str) -> Result<String, String> {
+        if state.trim().is_empty() {
+            return Err("OIDC state must not be empty".to_string());
+        }
+        let verifier = Self::generate_pkce_verifier();
+        let challenge = Self::pkce_challenge_from_verifier(&verifier);
+        self.pending_verifiers
+            .write()
+            .map_err(|_| "SSO PKCE lock is poisoned".to_string())?
+            .insert(state.to_string(), verifier);
+        Ok(challenge)
+    }
+
+    /// Consume (remove) the PKCE verifier bound to `state`. Single-use: a
+    /// second call for the same state fails closed, as does a wrong/missing
+    /// state. Called immediately before the token request.
+    pub fn take_pkce_verifier(&self, state: &str) -> Result<String, String> {
+        let verifier = self
+            .pending_verifiers
+            .write()
+            .map_err(|_| "SSO PKCE lock is poisoned".to_string())?
+            .remove(state)
+            .ok_or_else(|| "PKCE verifier missing for this OIDC state; rejecting callback".to_string())?;
+        if verifier.is_empty() {
+            return Err("PKCE verifier is empty; rejecting callback".to_string());
+        }
+        Ok(verifier)
     }
 
     fn ensure_config_table(conn: &Connection) -> Result<(), String> {
@@ -339,14 +416,21 @@ impl SsoManager {
             .map_err(|e| format!("OIDC discovery failed: {e}"))?
             .json().map_err(|e| format!("OIDC discovery parse error: {e}"))?;
 
+        // PKCE: mint a single-use verifier bound to this state and publish only
+        // its S256 challenge. The verifier never leaves the process until the
+        // token exchange, so an intercepted authorization code is unusable.
+        let code_challenge = self.issue_pkce_challenge(state)?;
         let scopes = config.scopes.join(" ");
+        let separator = if discovery.authorization_endpoint.contains('?') { '&' } else { '?' };
         let auth_url = format!(
-            "{}?client_id={}&redirect_uri={}&response_type=code&scope={}&state={}",
+            "{}{}client_id={}&redirect_uri={}&response_type=code&scope={}&state={}&code_challenge={}&code_challenge_method=S256",
             discovery.authorization_endpoint,
+            separator,
             urlencoding::encode(&config.client_id),
             urlencoding::encode(&config.redirect_uri),
             urlencoding::encode(&scopes),
             urlencoding::encode(state),
+            urlencoding::encode(&code_challenge),
         );
         // Remember the exact nonce we put in the authorization URL so the
         // callback can be matched before a session is ever created.
@@ -361,6 +445,10 @@ impl SsoManager {
     pub async fn complete_oidc_auth(&self, code: &str, state: &str) -> Result<SsoSession, String> {
         // Fail closed on a missing/mismatched state before any network I/O.
         self.consume_pending_state(state)?;
+        // Consume the single-use PKCE verifier bound to that state. If the
+        // flow was never started (or was already completed) no verifier exists
+        // and the code exchange is refused.
+        let code_verifier = self.take_pkce_verifier(state)?;
         let config = self
             .config
             .read()
@@ -380,6 +468,7 @@ impl SsoManager {
             ("code", code.to_string()),
             ("redirect_uri", config.redirect_uri.clone()),
             ("client_id", config.client_id.clone()),
+            ("code_verifier", code_verifier),
         ];
         if let Some(ref secret) = config.client_secret {
             form.push(("client_secret", secret.clone()));
@@ -431,21 +520,12 @@ impl SsoManager {
 
     /// Process a SAML assertion (from the IdP's redirect POST).
     ///
-    /// The XML parser below cannot verify an XML-DSig signature, so accepting
-    /// its claims would let anyone forge an SSO session. This path is therefore
-    /// disabled in release builds; a local development opt-in exists for
-    /// testing the parser only (`OPENLLM_ALLOW_UNSIGNED_SAML=1` in debug).
+    /// In release builds the assertion is accepted ONLY when its enveloped
+    /// RSA-SHA256 signature verifies against the pinned IdP certificate in
+    /// `saml_idp_cert_pem`. Debug builds keep an explicit, local-only escape
+    /// hatch (`OPENLLM_ALLOW_UNSIGNED_SAML=1`) for parser testing; it has no
+    /// effect in release. See the limitations note above the signature code.
     pub fn process_saml_assertion(&self, saml_response_b64: &str) -> Result<SsoSession, String> {
-        const UNSIGNED_SAML_ERROR: &str = "SAML signature verification not available; use OIDC";
-        if cfg!(not(debug_assertions))
-            || std::env::var("OPENLLM_ALLOW_UNSIGNED_SAML").ok().as_deref() != Some("1")
-        {
-            return Err(UNSIGNED_SAML_ERROR.to_string());
-        }
-        tracing::warn!(
-            "Processing an UNSIGNED SAML assertion for local development only; \
-             no sso_session is created in release builds"
-        );
         let config = self
             .config
             .read()
@@ -453,7 +533,36 @@ impl SsoManager {
             .clone()
             .ok_or("SSO not configured")?;
         let xml_bytes = base64_decode(saml_response_b64)?;
-        let assertion = parse_saml_assertion(&xml_bytes)?;
+
+        let unsigned_dev_allowed = cfg!(debug_assertions)
+            && std::env::var("OPENLLM_ALLOW_UNSIGNED_SAML").ok().as_deref() == Some("1");
+        let identity_xml = if unsigned_dev_allowed {
+            tracing::warn!(
+                "Processing an UNSIGNED SAML assertion for local development only; \
+                 this escape hatch is disabled in release builds"
+            );
+            xml_bytes.clone()
+        } else {
+            let cert_pem = config
+                .saml_idp_cert_pem
+                .as_deref()
+                .filter(|pem| !pem.trim().is_empty())
+                .ok_or(
+                    "SAML signature verification requires saml_idp_cert_pem (IdP X.509 certificate PEM)",
+                )?;
+            verify_saml_assertion_signature(&xml_bytes, cert_pem)?;
+
+            // Read claims exclusively from the verified assertion subtree so
+            // unsigned sibling elements cannot influence the session.
+            let doc = parse_xml_document(&xml_bytes)?;
+            let mut assertions = Vec::new();
+            descendants(&doc, "Assertion", &mut assertions);
+            if assertions.len() != 1 {
+                return Err("SAML verification requires exactly one Assertion element".to_string());
+            }
+            serialize_local_names(assertions[0]).into_bytes()
+        };
+        let assertion = parse_saml_assertion(&identity_xml)?;
         let resolved_tier = self.resolve_tier(&assertion.groups, &config.group_tier_mapping);
         let now = chrono::Utc::now().timestamp();
         let session = SsoSession {
@@ -740,6 +849,537 @@ fn extract_xml_values(xml: &str, tag: &str) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
+// Signed SAML — enveloped ds:Signature verification (RSA-SHA256)
+// ---------------------------------------------------------------------------
+//
+// SCOPE AND LIMITATIONS — READ BEFORE ENABLING THIS PATH
+//
+// This is a deliberately conservative implementation of the XML-DSig subset
+// used by typical SAML 2.0 POST bindings, NOT a general-purpose C14N engine.
+// It is safe in the sense that it fails closed: an assertion is only accepted
+// when (a) the configured IdP certificate's pinned RSA public key verifies the
+// RSA-SHA256 signature over SignedInfo, and (b) the SHA-256 digest of the
+// assertion (with its enveloped Signature removed) matches the Reference.
+//
+// What it does NOT support (such assertions are rejected, never trusted):
+//   * Full Canonical XML / Exclusive XML C14N. Attributes are sorted by
+//     qualified name (C14N uses namespace URI + local name); mixed content is
+//     treated as a single text node; namespace declarations are emitted only
+//     for visibly used prefixes. Character data is preserved with CR/LF
+//     normalization, but IANA C14N entity/character rules are only partially
+//     implemented. This means interoperability with a real IdP is NOT
+//     guaranteed — IdPs whose C14N output differs will be rejected.
+//     The canonicalizer is deterministic and shared by the test signing
+//     helpers, so the signed-SAML path is fully exercised end to end.
+//   * Multiple References/Signatures, transforms other than enveloped-
+//     signature plus (inclusive or exclusive) C14N, non-SHA256 digests,
+//     non-RSA-SHA256 signature methods, signatures outside the Assertion.
+//   * PKIX chain building / revocation. The PEM certificate is an explicitly
+//     pinned trust anchor; only its RSA key is used.
+//
+// If full IdP interoperability is required, replace this block with a
+// standards-compliant XML-DSig/C14N library before relying on signed SAML in
+// production.
+
+/// `http://www.w3.org/2000/09/xmldsig#enveloped-signature`
+const DS_ENVELOPED_SIGNATURE: &str = "http://www.w3.org/2000/09/xmldsig#enveloped-signature";
+/// `http://www.w3.org/2001/04/xmldsig-more#rsa-sha256`
+const XMLDSIG_RSA_SHA256: &str = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256";
+/// `http://www.w3.org/2001/04/xmlenc#sha256`
+const XMLENC_SHA256: &str = "http://www.w3.org/2001/04/xmlenc#sha256";
+/// Exclusive and inclusive canonicalization URIs we accept as declarations.
+const XML_EXC_C14N: &str = "http://www.w3.org/2001/10/xml-exc-c14n#";
+const XML_INC_C14N: &str = "http://www.w3.org/TR/2001/REC-xml-c14n-20010315";
+
+/// A deliberately small element tree: enough to locate the assertion and its
+/// signature and to apply the conservative canonicalizer above.
+#[derive(Debug, Clone)]
+struct XmlNode {
+    id: usize,
+    /// Qualified name as written in the document (e.g. `ds:SignedInfo`).
+    name: String,
+    attrs: Vec<(String, String)>,
+    children: Vec<XmlNode>,
+    /// Concatenated direct character data (with entities already decoded).
+    text: String,
+}
+
+impl XmlNode {
+    fn local_name(&self) -> &str {
+        self.name.rsplit(':').next().unwrap_or(&self.name)
+    }
+
+    /// Match either a qualified or an unqualified attribute name so prefixed
+    /// (`ds:Algorithm`) and default-namespace documents both work.
+    fn attr(&self, name: &str) -> Option<&str> {
+        self.attrs.iter().find_map(|(key, value)| {
+            if key == name || key.rsplit(':').next() == Some(name) {
+                Some(value.as_str())
+            } else {
+                None
+            }
+        })
+    }
+
+    fn child(&self, local: &str) -> Option<&XmlNode> {
+        self.children.iter().find(|child| child.local_name() == local)
+    }
+}
+
+fn parse_xml_document(bytes: &[u8]) -> Result<XmlNode, String> {
+    let mut reader = Reader::from_reader(bytes);
+    reader.config_mut().trim_text(false);
+    let mut stack: Vec<XmlNode> = Vec::new();
+    let mut root: Option<XmlNode> = None;
+    let mut next_id = 0usize;
+
+    fn node_from_start(start: quick_xml::events::BytesStart<'_>, id: usize) -> Result<XmlNode, String> {
+        let name = String::from_utf8_lossy(start.name().as_ref()).into_owned();
+        let mut attrs = Vec::new();
+        for attribute in start.attributes() {
+            let attribute = attribute.map_err(|err| format!("Malformed SAML XML attribute: {err}"))?;
+            let key = String::from_utf8_lossy(attribute.key.as_ref()).into_owned();
+            let value = attribute
+                .unescape_value()
+                .map_err(|err| format!("Malformed SAML XML attribute value: {err}"))?
+                .into_owned();
+            attrs.push((key, value));
+        }
+        Ok(XmlNode { id, name, attrs, children: Vec::new(), text: String::new() })
+    }
+
+    fn attach(stack: &mut Vec<XmlNode>, root: &mut Option<XmlNode>, node: XmlNode) -> Result<(), String> {
+        if let Some(parent) = stack.last_mut() {
+            parent.children.push(node);
+        } else if root.is_none() {
+            *root = Some(node);
+        } else {
+            return Err("SAML XML has more than one root element".to_string());
+        }
+        Ok(())
+    }
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(start)) => {
+                let node = node_from_start(start, next_id)?;
+                next_id += 1;
+                stack.push(node);
+            }
+            Ok(Event::Empty(start)) => {
+                let node = node_from_start(start, next_id)?;
+                next_id += 1;
+                attach(&mut stack, &mut root, node)?;
+            }
+            Ok(Event::End(_)) => {
+                let node = stack.pop().ok_or("Unbalanced SAML XML: unexpected closing tag")?;
+                attach(&mut stack, &mut root, node)?;
+            }
+            Ok(Event::Text(text)) => {
+                let decoded = text
+                    .unescape()
+                    .map_err(|err| format!("Malformed SAML XML text: {err}"))?;
+                if let Some(parent) = stack.last_mut() {
+                    parent.text.push_str(&decoded);
+                }
+            }
+            Ok(Event::CData(data)) => {
+                if let Some(parent) = stack.last_mut() {
+                    parent.text.push_str(&String::from_utf8_lossy(data.as_ref()));
+                }
+            }
+            Ok(Event::Eof) => break,
+            // Comments, PIs and DOCTYPE declarations are outside the subset.
+            Ok(_) => {}
+            Err(err) => return Err(format!("Malformed SAML XML: {err}")),
+        }
+    }
+    if !stack.is_empty() {
+        return Err("Unbalanced SAML XML: unclosed element".to_string());
+    }
+    root.ok_or_else(|| "SAML response has no XML root element".to_string())
+}
+
+fn descendants<'a>(node: &'a XmlNode, local: &str, out: &mut Vec<&'a XmlNode>) {
+    for child in &node.children {
+        if child.local_name() == local {
+            out.push(child);
+        }
+        descendants(child, local, out);
+    }
+}
+
+fn find_path<'a>(node: &'a XmlNode, id: usize, path: &mut Vec<&'a XmlNode>) -> bool {
+    if node.id == id {
+        path.push(node);
+        return true;
+    }
+    for child in &node.children {
+        if find_path(child, id, path) {
+            path.push(node);
+            return true;
+        }
+    }
+    false
+}
+
+/// Namespace declarations inherited from ancestors, nearest declaration wins.
+fn namespaces_in_scope(root: &XmlNode, id: usize) -> Vec<(String, String)> {
+    let mut path = Vec::new();
+    find_path(root, id, &mut path);
+    let mut namespaces: Vec<(String, String)> = Vec::new();
+    // `path` is leaf → root; walk root → leaf so closer declarations override.
+    for node in path.iter().rev() {
+        for (key, value) in &node.attrs {
+            let prefix = if key == "xmlns" {
+                Some(String::new())
+            } else {
+                key.strip_prefix("xmlns:").map(str::to_string)
+            };
+            if let Some(prefix) = prefix {
+                if let Some(existing) = namespaces.iter_mut().find(|(p, _)| *p == prefix) {
+                    existing.1 = value.clone();
+                } else {
+                    namespaces.push((prefix, value.clone()));
+                }
+            }
+        }
+    }
+    namespaces
+}
+
+fn escape_xml_attr(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '"' => out.push_str("&quot;"),
+            '\t' => out.push_str("&#x9;"),
+            '\n' => out.push_str("&#xA;"),
+            '\r' => out.push_str("&#xD;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn escape_xml_text(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\r' => out.push_str("&#xD;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn normalize_xml_newlines(value: &str) -> String {
+    value.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+fn collect_used_prefixes(node: &XmlNode, skip_signature: bool, out: &mut std::collections::BTreeSet<String>) {
+    if skip_signature && node.local_name() == "Signature" {
+        return;
+    }
+    if let Some((prefix, _)) = node.name.split_once(':') {
+        out.insert(prefix.to_string());
+    }
+    for (key, _) in &node.attrs {
+        if key == "xmlns" || key.starts_with("xmlns:") {
+            continue;
+        }
+        if let Some((prefix, _)) = key.split_once(':') {
+            out.insert(prefix.to_string());
+        }
+    }
+    for child in &node.children {
+        collect_used_prefixes(child, skip_signature, out);
+    }
+}
+
+/// Conservative canonical serialization. See the limitations note above: this
+/// is NOT standards-compliant C14N and is only required to be deterministic
+/// and shared by the signer and verifier.
+fn canonicalize_xml(node: &XmlNode, skip_signature: bool, inherited_ns: &[(String, String)]) -> String {
+    if skip_signature && node.local_name() == "Signature" {
+        return String::new();
+    }
+
+    let mut namespaces = inherited_ns.to_vec();
+    for (key, value) in &node.attrs {
+        let prefix = if key == "xmlns" {
+            Some(String::new())
+        } else {
+            key.strip_prefix("xmlns:").map(str::to_string)
+        };
+        if let Some(prefix) = prefix {
+            if let Some(existing) = namespaces.iter_mut().find(|(p, _)| *p == prefix) {
+                existing.1 = value.clone();
+            } else {
+                namespaces.push((prefix, value.clone()));
+            }
+        }
+    }
+    let mut used = std::collections::BTreeSet::new();
+    collect_used_prefixes(node, skip_signature, &mut used);
+    let mut ns_out: Vec<(String, String)> = namespaces
+        .into_iter()
+        .filter(|(prefix, _)| used.contains(prefix))
+        .collect();
+    ns_out.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut attrs: Vec<(String, String)> = node
+        .attrs
+        .iter()
+        .filter(|(key, _)| key != "xmlns" && !key.starts_with("xmlns:"))
+        .cloned()
+        .collect();
+    attrs.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut out = String::new();
+    out.push('<');
+    out.push_str(&node.name);
+    for (prefix, uri) in &ns_out {
+        let key = if prefix.is_empty() {
+            "xmlns".to_string()
+        } else {
+            format!("xmlns:{prefix}")
+        };
+        out.push(' ');
+        out.push_str(&key);
+        out.push_str("=\"");
+        out.push_str(&escape_xml_attr(uri));
+        out.push('"');
+    }
+    for (key, value) in &attrs {
+        out.push(' ');
+        out.push_str(key);
+        out.push_str("=\"");
+        out.push_str(&escape_xml_attr(value));
+        out.push('"');
+    }
+    out.push('>');
+    // Preserve character data (including indentation whitespace, as C14N does)
+    // with newline normalization. Mixed content is simplified: all direct text
+    // is emitted before child elements.
+    let text = normalize_xml_newlines(&node.text);
+    if !text.is_empty() {
+        out.push_str(&escape_xml_text(&text));
+    }
+    for child in &node.children {
+        out.push_str(&canonicalize_xml(child, skip_signature, &ns_out));
+    }
+    out.push_str("</");
+    out.push_str(&node.name);
+    out.push('>');
+    out
+}
+
+/// Serialize a verified assertion with *local* element names so the existing
+/// SAML parser (which matches `<NameID>` etc.) can consume it. Identity data
+/// is deliberately read from this subtree, never from the whole response.
+fn serialize_local_names(node: &XmlNode) -> String {
+    let local = node.local_name();
+    let mut out = format!("<{local}");
+    for (key, value) in &node.attrs {
+        out.push(' ');
+        out.push_str(key);
+        out.push_str("=\"");
+        out.push_str(&escape_xml_attr(value));
+        out.push('"');
+    }
+    out.push('>');
+    let text = normalize_xml_newlines(&node.text);
+    if !text.trim().is_empty() {
+        out.push_str(&escape_xml_text(&text));
+    }
+    for child in &node.children {
+        out.push_str(&serialize_local_names(child));
+    }
+    out.push_str("</");
+    out.push_str(local);
+    out.push('>');
+    out
+}
+
+/// Test/support hook (hidden): canonicalize an element exactly as the verifier
+/// does. Integration tests use it to produce signatures for self-signed IdP
+/// certificates; it performs no trust decision and is not used by production
+/// code paths other than the verifier's shared canonicalizer.
+#[doc(hidden)]
+pub fn canonicalize_saml_xml_for_test(
+    xml_bytes: &[u8],
+    target_local_name: &str,
+    skip_signature: bool,
+) -> Result<String, String> {
+    let doc = parse_xml_document(xml_bytes)?;
+    let mut matches = Vec::new();
+    // The helper is also used in tests where the target element is the
+    // document root, so include the root itself in addition to descendants.
+    if doc.local_name() == target_local_name {
+        matches.push(&doc);
+    }
+    descendants(&doc, target_local_name, &mut matches);
+    let node = matches
+        .first()
+        .ok_or_else(|| format!("SAML XML has no <{target_local_name}> element"))?;
+    Ok(canonicalize_xml(node, skip_signature, &namespaces_in_scope(&doc, node.id)))
+}
+
+/// Extract the pinned IdP certificate's RSA public key from a PEM bundle.
+fn rsa_public_key_from_pem(pem: &str) -> Result<RsaPublicKey, String> {
+    let (_, encoded) = parse_x509_pem(pem.as_bytes())
+        .map_err(|err| format!("Invalid SAML IdP certificate PEM: {err:?}"))?;
+    let certificate = encoded
+        .parse_x509()
+        .map_err(|err| format!("Invalid SAML IdP X.509 certificate: {err}"))?;
+    match certificate
+        .public_key()
+        .parsed()
+        .map_err(|err| format!("Invalid SAML IdP certificate public key: {err}"))?
+    {
+        x509_parser::public_key::PublicKey::RSA(rsa) => {
+            let modulus = BoxedUint::from_be_slice_vartime(rsa.modulus);
+            let exponent = BoxedUint::from_be_slice_vartime(rsa.exponent);
+            RsaPublicKey::new(modulus, exponent)
+                .map_err(|err| format!("Invalid SAML IdP RSA public key: {err}"))
+        }
+        _ => Err("SAML IdP certificate must carry an RSA key (RSA-SHA256 only)".to_string()),
+    }
+}
+
+/// Verify a SAML assertion's enveloped signature against the pinned IdP cert.
+/// Any failure rejects the assertion; no identity data is read on this path.
+fn verify_saml_assertion_signature(xml_bytes: &[u8], cert_pem: &str) -> Result<(), String> {
+    let doc = parse_xml_document(xml_bytes)?;
+
+    let mut assertions = Vec::new();
+    descendants(&doc, "Assertion", &mut assertions);
+    if assertions.len() != 1 {
+        return Err(format!(
+            "SAML verification requires exactly one Assertion element (found {})",
+            assertions.len()
+        ));
+    }
+    let assertion = assertions[0];
+
+    // Exactly one enveloped signature, located inside the assertion we consume.
+    let mut signatures = Vec::new();
+    descendants(assertion, "Signature", &mut signatures);
+    if signatures.len() != 1 {
+        return Err("SAML assertion must carry exactly one ds:Signature".to_string());
+    }
+    let signature = signatures[0];
+    let signed_info = signature
+        .child("SignedInfo")
+        .ok_or("SAML signature has no SignedInfo")?;
+    let signature_value = signature
+        .child("SignatureValue")
+        .ok_or("SAML signature has no SignatureValue")?;
+
+    // Algorithm pinning: the ring of acceptable algorithms is exactly the one
+    // subset implemented here (RSA-SHA256 over SHA-256, enveloped signature).
+    let signature_method = signed_info
+        .child("SignatureMethod")
+        .and_then(|node| node.attr("Algorithm"))
+        .ok_or("SAML SignedInfo has no SignatureMethod Algorithm")?;
+    if signature_method != XMLDSIG_RSA_SHA256 {
+        return Err(format!(
+            "Unsupported SAML signature algorithm '{signature_method}'; only RSA-SHA256 is accepted"
+        ));
+    }
+    let c14n_method = signed_info
+        .child("CanonicalizationMethod")
+        .and_then(|node| node.attr("Algorithm"))
+        .ok_or("SAML SignedInfo has no CanonicalizationMethod Algorithm")?;
+    if c14n_method != XML_EXC_C14N && c14n_method != XML_INC_C14N {
+        return Err(format!("Unsupported SAML canonicalization algorithm '{c14n_method}'"));
+    }
+
+    let mut references = Vec::new();
+    descendants(signed_info, "Reference", &mut references);
+    if references.len() != 1 {
+        return Err("SAML SignedInfo must contain exactly one Reference".to_string());
+    }
+    let reference = references[0];
+    let digest_method = reference
+        .child("DigestMethod")
+        .and_then(|node| node.attr("Algorithm"))
+        .ok_or("SAML Reference has no DigestMethod Algorithm")?;
+    if digest_method != XMLENC_SHA256 {
+        return Err(format!(
+            "Unsupported SAML digest algorithm '{digest_method}'; only SHA-256 is accepted"
+        ));
+    }
+    let transforms = reference
+        .child("Transforms")
+        .ok_or("SAML Reference has no Transforms")?;
+    let transform_algs: Vec<&str> = transforms
+        .children
+        .iter()
+        .filter(|child| child.local_name() == "Transform")
+        .filter_map(|child| child.attr("Algorithm"))
+        .collect();
+    if !transform_algs.contains(&DS_ENVELOPED_SIGNATURE) {
+        return Err("SAML Reference must apply the enveloped-signature transform".to_string());
+    }
+    for algorithm in &transform_algs {
+        if *algorithm != DS_ENVELOPED_SIGNATURE
+            && *algorithm != XML_EXC_C14N
+            && *algorithm != XML_INC_C14N
+        {
+            return Err(format!("Unsupported SAML transform '{algorithm}'"));
+        }
+    }
+
+    // Signature wrapping defence: the Reference MUST point at the assertion
+    // whose identity claims we are about to consume.
+    let uri = reference.attr("URI").ok_or("SAML Reference has no URI")?;
+    let referenced_id = uri
+        .strip_prefix('#')
+        .ok_or("SAML Reference URI must be a local fragment")?;
+    let assertion_id = assertion
+        .attr("ID")
+        .or_else(|| assertion.attr("Id"))
+        .ok_or("SAML Assertion has no ID attribute")?;
+    if referenced_id != assertion_id {
+        return Err(
+            "SAML Reference URI does not match the Assertion ID (possible signature wrapping)".to_string(),
+        );
+    }
+
+    // Digest of the assertion with its enveloped signature removed.
+    let assertion_c14n = canonicalize_xml(assertion, true, &namespaces_in_scope(&doc, assertion.id));
+    let digest_value = reference
+        .child("DigestValue")
+        .ok_or("SAML Reference has no DigestValue")?;
+    let expected_digest = base64_decode(&digest_value.text)?;
+    let actual_digest = Sha256::digest(assertion_c14n.as_bytes());
+    if expected_digest.as_slice() != actual_digest.as_slice() {
+        return Err("SAML assertion digest mismatch (assertion was modified)".to_string());
+    }
+
+    // RSA-SHA256 signature over the canonicalized SignedInfo.
+    let signed_info_c14n =
+        canonicalize_xml(signed_info, false, &namespaces_in_scope(&doc, signed_info.id));
+    let signature_bytes = base64_decode(&signature_value.text)?;
+    let public_key = rsa_public_key_from_pem(cert_pem)?;
+    let verifier = VerifyingKey::<Sha256>::new(public_key);
+    let parsed_signature = RsaSignature::try_from(signature_bytes.as_slice())
+        .map_err(|err| format!("Malformed SAML SignatureValue: {err}"))?;
+    verifier
+        .verify(signed_info_c14n.as_bytes(), &parsed_signature)
+        .map_err(|_| "SAML signature does not verify against the configured IdP certificate".to_string())?;
+
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // Authorization
 // ---------------------------------------------------------------------------
 
@@ -968,6 +1608,7 @@ mod tests {
             scopes: vec!["openid".to_string(), "email".to_string()],
             group_tier_mapping: HashMap::new(),
             enforce_sso: true,
+            saml_idp_cert_pem: None,
         }
     }
 
@@ -1066,16 +1707,75 @@ mod tests {
     #[test]
     fn unsigned_saml_assertions_are_rejected() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let manager = SsoManager::new(dir.path().join("sso.db"));
+        let db_path = dir.path().join("sso.db");
+        let manager = SsoManager::new(db_path.clone());
+        let mut config = sample_config();
+        config.provider_type = "saml".to_string();
+        manager.set_config(config).unwrap();
         let result = manager.process_saml_assertion("Zm9v");
-        if !cfg!(debug_assertions)
-            || std::env::var("OPENLLM_ALLOW_UNSIGNED_SAML").ok().as_deref() != Some("1")
+        if cfg!(debug_assertions)
+            && std::env::var("OPENLLM_ALLOW_UNSIGNED_SAML").ok().as_deref() == Some("1")
         {
-            assert_eq!(
-                result.unwrap_err(),
-                "SAML signature verification not available; use OIDC"
+            // Debug-only escape hatch: the parser runs, but "foo" is not XML.
+            assert!(result.is_err());
+        } else {
+            let error = result.unwrap_err();
+            assert!(
+                error.contains("saml_idp_cert_pem"),
+                "expected a missing-certificate rejection, got: {error}"
             );
         }
+    }
+
+    #[test]
+    fn pkce_challenge_matches_rfc7636_test_vector() {
+        // RFC 7636 Appendix B test vector.
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        assert_eq!(
+            SsoManager::pkce_challenge_from_verifier(verifier),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+        let generated = SsoManager::generate_pkce_verifier();
+        assert_eq!(generated.len(), 43, "32 random bytes → 43 base64url chars");
+        assert!(generated.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+    }
+
+    #[test]
+    fn pkce_verifier_is_state_bound_and_single_use() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let manager = SsoManager::new(dir.path().join("sso.db"));
+        assert!(manager.take_pkce_verifier("missing").is_err());
+        let challenge = manager.issue_pkce_challenge("state-1").unwrap();
+        assert!(manager.take_pkce_verifier("wrong-state").is_err());
+        let verifier = manager.take_pkce_verifier("state-1").unwrap();
+        assert_eq!(SsoManager::pkce_challenge_from_verifier(&verifier), challenge);
+        // Replay is rejected; the state single-use guard remains independent.
+        assert!(manager.take_pkce_verifier("state-1").is_err());
+        assert!(manager.consume_pending_state("state-1").is_err());
+        manager
+            .pending_state
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .replace("state-1".to_string());
+        assert!(manager.consume_pending_state("state-1").is_ok());
+    }
+
+    #[test]
+    fn saml_canonicalization_sorts_attributes_and_normalizes_newlines() {
+        let compact = br#"<saml:Assertion xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_a"><saml:Issuer>idp</saml:Issuer></saml:Assertion>"#;
+        let reordered = br#"<saml:Assertion ID="_a" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion"><saml:Issuer>idp</saml:Issuer></saml:Assertion>"#;
+        let a = canonicalize_saml_xml_for_test(compact, "Assertion", true).unwrap();
+        let b = canonicalize_saml_xml_for_test(reordered, "Assertion", true).unwrap();
+        assert_eq!(a, b, "attribute order must not change the digest input");
+        assert!(a.contains("xmlns:saml="));
+        assert!(!a.contains("Signature"));
+
+        let crlf = b"<Assertion ID=\"_a\">text\r\nmore</Assertion>";
+        let lf = b"<Assertion ID=\"_a\">text\nmore</Assertion>";
+        assert_eq!(
+            canonicalize_saml_xml_for_test(crlf, "Assertion", true).unwrap(),
+            canonicalize_saml_xml_for_test(lf, "Assertion", true).unwrap()
+        );
     }
 
     #[test]

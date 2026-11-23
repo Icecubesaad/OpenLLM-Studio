@@ -90,6 +90,7 @@ fn sso_config_is_validated_and_survives_restart() {
         scopes: vec!["openid".to_string()],
         group_tier_mapping: std::collections::HashMap::new(),
         enforce_sso: true,
+        saml_idp_cert_pem: None,
     };
 
     sso::validate_sso_config(&config).unwrap();

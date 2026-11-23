@@ -43,7 +43,7 @@ export function ModelLibraryTabs({ active = true }: { active?: boolean }) {
               role="tab"
               id={`library-tab-${tab.id}`}
               aria-selected={selected}
-              aria-controls={`library-panel-${tab.id}`}
+              aria-controls={selected ? `library-panel-${tab.id}` : undefined}
               tabIndex={selected ? 0 : -1}
               onClick={() => setActiveTab(tab.id)}
               className={`relative px-3 py-3 text-[13px] font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] ${

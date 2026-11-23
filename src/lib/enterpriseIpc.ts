@@ -60,6 +60,8 @@ export interface SsoConfigView {
   scopes: string[];
   groupTierMapping: Record<string, string>;
   enforceSso: boolean;
+  /** X.509 certificate PEM used to verify signed SAML assertions. */
+  samlIdpCertPem?: string | null;
 }
 
 export interface SsoSessionView {
@@ -126,6 +128,7 @@ export async function loadSsoConfig(): Promise<SsoConfigView | null> {
     scopes: Array.isArray(r.scopes) ? r.scopes : [],
     groupTierMapping: (r.groupTierMapping as Record<string, string>) ?? {},
     enforceSso: Boolean(r.enforceSso),
+    samlIdpCertPem: r.samlIdpCertPem ?? null,
   };
 }
 

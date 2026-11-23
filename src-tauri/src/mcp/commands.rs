@@ -449,11 +449,26 @@ pub(crate) async fn mcp_call_tool_inner(
     Ok(result)
 }
 
+/// Require policy:write before exposing MCP config (which contains encrypted
+/// credential ciphertext) or the decryption oracle to the renderer.
+fn require_secret_admin(db_path: &std::path::Path) -> Result<(), String> {
+    let conn = crate::team_host::rbac::open_governance_db(db_path)?;
+    let actor = crate::team_host::rbac::resolve_authoritative_claim(&conn);
+    crate::team_host::rbac::require_actor_permission(
+        &conn,
+        &actor,
+        crate::team_host::rbac::Permission::PolicyWrite,
+    )
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn mcp_get_config(
+    db_path: tauri::State<'_, std::path::PathBuf>,
     workspace_root: Option<String>,
     workspace_state: tauri::State<'_, WorkspaceState>,
 ) -> Result<crate::mcp::config::McpConfig, String> {
+    require_secret_admin(db_path.as_path())?;
     let _transition = workspace_state.lock_transition().await;
     // M1: return the merged view (user config + per-project overlay).
     let workspace_root = validate_optional_workspace(&workspace_state, workspace_root)?;
@@ -480,7 +495,11 @@ pub fn mcp_encrypt_secret(plain: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn mcp_decrypt_secret(token: String) -> Result<String, String> {
+pub fn mcp_decrypt_secret(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    token: String,
+) -> Result<String, String> {
+    require_secret_admin(db_path.as_path())?;
     crate::secret_vault::decrypt(&token)
 }
 
