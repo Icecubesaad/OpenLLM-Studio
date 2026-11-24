@@ -9,26 +9,27 @@
 @tailwind utilities;
 
 :root {
-  color-scheme: dark;
+  color-scheme: light;
 
-  --color-paper: oklch(0.19 0.012 45);
-  --color-paper-2: oklch(0.225 0.014 45);
-  --color-paper-3: oklch(0.265 0.016 45);
-  --color-ink: oklch(0.965 0.008 85);
-  --color-ink-soft: oklch(0.87 0.012 75);
-  --color-ink-muted: oklch(0.75 0.014 70);
-  --color-rule: oklch(0.37 0.012 48);
-  --color-rule-soft: oklch(0.30 0.010 48);
-  --color-accent: oklch(0.55 0.15 42);
-  --color-accent-ink: oklch(0.99 0.005 90);
-  --color-accent-quiet: oklch(0.31 0.05 42);
-  --color-ok: oklch(0.82 0.11 150);
-  --color-ok-quiet: oklch(0.27 0.05 150);
-  --color-focus: oklch(0.74 0.17 45);
-  --color-accent-hover: oklch(0.50 0.17 45);
+  /* The Notary's Ledger — same world as the app. */
+  --color-paper: #EDEBE5;
+  --color-paper-2: #E2DFD7;
+  --color-paper-3: #F2EFE7;
+  --color-ink: #1B1A17;
+  --color-ink-soft: #4A463E;
+  --color-ink-muted: #6E685D;
+  --color-rule: #AFA899;
+  --color-rule-soft: #C9C4B8;
+  --color-accent: #8E2B25;
+  --color-accent-ink: #FFFFFF;
+  --color-accent-quiet: #F1E2DF;
+  --color-ok: #2F6B4F;
+  --color-ok-quiet: #E6EFE9;
+  --color-focus: #8E2B25;
+  --color-accent-hover: #6F211D;
 
-  --font-display: "EB Garamond", Georgia, serif;
-  --font-body: Inter, system-ui, sans-serif;
+  --font-display: "Public Sans", system-ui, sans-serif;
+  --font-body: "Public Sans", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", Consolas, monospace;
 
   --space-3xs: 2px;
