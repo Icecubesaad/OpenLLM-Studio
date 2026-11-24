@@ -113,7 +113,7 @@ export function TeamPrompts() {
       {form && (
         <div className="mb-5">
           <Panel>
-            <h2 className="mb-4 text-[14px] font-semibold text-[#faf9f5]">{form.mode === 'create' ? 'New prompt' : 'Edit prompt'}</h2>
+            <h2 className="mb-4 text-[14px] font-semibold text-ink">{form.mode === 'create' ? 'New prompt' : 'Edit prompt'}</h2>
             <div className="grid gap-4 md:grid-cols-2">
               <Field label="Name" htmlFor="prompt-name">
                 <TextInput id="prompt-name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Code reviewer" autoFocus />
@@ -141,13 +141,13 @@ export function TeamPrompts() {
         <div className="mb-5">
           <Panel>
             <div className="mb-3 flex items-center justify-between gap-3">
-              <h2 className="text-[14px] font-semibold text-[#faf9f5]">Versions of “{history.prompt.name}”</h2>
+              <h2 className="text-[14px] font-semibold text-ink">Versions of “{history.prompt.name}”</h2>
               <Button variant="ghost" size="sm" onClick={() => setHistory(null)}>
                 Close
               </Button>
             </div>
             {history.versions.length === 0 ? (
-              <p className="text-[13px] text-[#a09d96]">No earlier versions. Edit the prompt to start a history.</p>
+              <p className="text-[13px] text-ink-muted">No earlier versions. Edit the prompt to start a history.</p>
             ) : (
               <SettingsGroup>
                 {history.versions.map((v) => (
@@ -181,16 +181,16 @@ export function TeamPrompts() {
           <Section id="prompts" title={`${prompts.length} ${prompts.length === 1 ? 'prompt' : 'prompts'}`}>
             <SettingsGroup>
               {prompts.map((p) => (
-                <div key={p.id} className="border-t border-[rgba(250,249,245,0.07)] py-4 first:border-t-0">
+                <div key={p.id} className="border-t border-canvas-hairline py-4 first:border-t-0">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0 flex-1 basis-[260px]">
                       <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="text-[13px] font-medium text-[#faf9f5]">{p.name}</h3>
+                        <h3 className="text-[13px] font-medium text-ink">{p.name}</h3>
                         <StatusPill dot={false}>{p.category}</StatusPill>
-                        <span className="font-mono text-[11px] tabular-nums text-[#6c6a64]">v{p.version}</span>
+                        <span className="font-mono text-[11px] tabular-nums text-ink-faint">v{p.version}</span>
                       </div>
-                      <p className="mt-2 line-clamp-3 whitespace-pre-wrap font-mono text-[12px] leading-relaxed text-[#a09d96]">{p.content}</p>
-                      <p className="mt-2 text-[12px] text-[#6c6a64]">Updated {shortDate(p.updatedAt)}</p>
+                      <p className="mt-2 line-clamp-3 whitespace-pre-wrap font-mono text-[12px] leading-relaxed text-ink-muted">{p.content}</p>
+                      <p className="mt-2 text-[12px] text-ink-faint">Updated {shortDate(p.updatedAt)}</p>
                     </div>
                     <div className="flex shrink-0 items-center gap-1">
                       <Button variant="ghost" size="sm" onClick={() => setForm({ mode: 'edit', id: p.id, name: p.name, category: p.category, content: p.content })} aria-label={`Edit ${p.name}`}>

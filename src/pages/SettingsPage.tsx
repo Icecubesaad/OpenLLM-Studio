@@ -215,13 +215,13 @@ export function SettingsPage() {
   const showSaveBar = activeTab === 'performance' || activeTab === 'connections';
 
   return (
-    <div className="relative flex h-full min-h-0 flex-col bg-[#141413] min-[1100px]:flex-row">
+    <div className="relative flex h-full min-h-0 flex-col bg-canvas min-[1100px]:flex-row">
       <CustomTitleBar overlay />
 
-      <aside className="shrink-0 border-b border-[rgba(250,249,245,0.06)] bg-[linear-gradient(180deg,#1c1b19_0%,#181816_100%)] pt-10 min-[1100px]:flex min-[1100px]:w-[256px] min-[1100px]:flex-col min-[1100px]:border-b-0 min-[1100px]:border-r">
+      <aside className="shrink-0 border-b border-canvas-hairline bg-canvas-surface pt-10 min-[1100px]:flex min-[1100px]:w-[256px] min-[1100px]:flex-col min-[1100px]:border-b-0 min-[1100px]:border-r">
         <div className="hidden px-6 pb-5 pt-6 min-[1100px]:block">
-          <h2 className="font-display text-[26px] leading-tight tracking-display text-[#faf9f5]">Settings</h2>
-          <p className="mt-1 text-[13px] leading-snug text-[#a09d96]">Preferences for this computer</p>
+          <h2 className="font-display text-[26px] leading-tight tracking-display text-ink">Settings</h2>
+          <p className="mt-1 text-[13px] leading-snug text-ink-muted">Preferences for this computer</p>
         </div>
         <div
           role="tablist"
@@ -248,13 +248,13 @@ export function SettingsPage() {
                 onKeyDown={(e) => handleTabKeyDown(e, i)}
                 className={cx(
                   'row-soft flex shrink-0 items-center gap-3 whitespace-nowrap px-2.5 py-2 text-[14px] transition-colors focus-visible:rounded-xl motion-reduce:transition-none min-[1100px]:w-full',
-                  active ? 'font-medium text-[#faf9f5] shadow-[inset_0_0_0_1px_rgba(193,95,60,0.22)]' : 'text-[#b3b0a8] hover:text-[#faf9f5]',
+                  active ? 'font-medium text-ink shadow-[inset_0_0_0_1px_coral-tint]' : 'text-ink-dim hover:text-ink',
                 )}
               >
                 <span
                   className={cx(
                     'flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] transition-colors',
-                    active ? 'bg-[rgba(193,95,60,0.2)] text-[#D47A5A]' : 'bg-[rgba(250,249,245,0.05)] text-[#a09d96]',
+                    active ? 'bg-coral-tint text-coral-soft' : 'bg-canvas-hairline text-ink-muted',
                   )}
                 >
                   <svg className="h-[18px] w-[18px]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8} aria-hidden="true">
@@ -370,10 +370,10 @@ export function SettingsPage() {
           {activeTab === 'team' && (
             <div>
               <TeamEnterpriseTab enforcement={enforcement} onEnforcementChange={setEnforcement} />
-              <div className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[rgba(250,249,245,0.07)] bg-[rgba(250,249,245,0.02)] px-4 py-3">
+              <div className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-canvas-hairline bg-canvas-hairline px-4 py-3">
                 <div>
-                  <h3 className="text-[13px] font-medium text-[#e8e4dc]">Private AI setup</h3>
-                  <p className="mt-0.5 max-w-[64ch] text-[12.5px] text-[#a09d96]">
+                  <h3 className="text-[13px] font-medium text-ink-soft">Private AI setup</h3>
+                  <p className="mt-0.5 max-w-[64ch] text-[12.5px] text-ink-muted">
                     Revisit the wizard that issues your sandbox and production keys. Reopening works whether setup was finished or skipped.
                   </p>
                 </div>
@@ -382,15 +382,15 @@ export function SettingsPage() {
                   size="sm"
                   onClick={handleReopenPrivateAiSetup}
                   data-testid="settings-reopen-private-ai-setup"
-                  className="min-h-11 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+                  className="min-h-11 focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                 >
                   Reopen private AI setup
                 </Button>
               </div>
-              <section className="mt-10 border-t border-[rgba(250,249,245,0.08)] pt-8" aria-label="ADOPT tools">
+              <section className="mt-10 border-t border-canvas-hairline pt-8" aria-label="ADOPT tools">
                 <div className="mb-4">
-                  <h2 className="font-display text-[24px] leading-tight tracking-display text-[#faf9f5]">ADOPT tools</h2>
-                  <p className="mt-1 max-w-[64ch] text-[13px] leading-relaxed text-[#a09d96]">
+                  <h2 className="font-display text-[24px] leading-tight tracking-display text-ink">ADOPT tools</h2>
+                  <p className="mt-1 max-w-[64ch] text-[13px] leading-relaxed text-ink-muted">
                     Local receipts, evidence, readiness and fleet workspaces. These tools inspect or export local data; they are available on every plan.
                   </p>
                 </div>
@@ -415,8 +415,8 @@ export function SettingsPage() {
                         className={cx(
                           'rounded-full border px-3.5 py-1.5 text-[12.5px] transition-colors focus-visible:rounded-full motion-reduce:transition-none',
                           active
-                            ? 'border-[rgba(193,95,60,0.55)] bg-[rgba(193,95,60,0.16)] text-[#f0c1b0]'
-                            : 'border-[rgba(250,249,245,0.08)] bg-[rgba(250,249,245,0.03)] text-[#a09d96] hover:text-[#faf9f5]',
+                            ? 'border-coral-tint bg-coral-tint text-coral-soft'
+                            : 'border-canvas-hairline bg-canvas-hairline text-ink-muted hover:text-ink',
                         )}
                       >
                         {section.label}

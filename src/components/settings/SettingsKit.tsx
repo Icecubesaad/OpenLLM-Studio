@@ -149,15 +149,15 @@ export function SaveStatus({
 }) {
   return (
     <span role="status" aria-live="polite" className="inline-flex min-h-[20px] items-center text-[13px]">
-      {state === 'saving' && <span className="text-[#a09d96]">{savingText}</span>}
+      {state === 'saving' && <span className="text-ink-muted">{savingText}</span>}
       {state === 'saved' && (
-        <span className="inline-flex items-center gap-1.5 text-[#7ac090]">
+        <span className="inline-flex items-center gap-1.5 text-signal">
           <CheckIcon className="h-3.5 w-3.5" />
           {savedText}
         </span>
       )}
       {state === 'error' && (
-        <span className="text-[#ec8a86]">
+        <span className="text-coral-soft">
           Couldn’t save{error ? `: ${error}` : ''}
           {fix ? ` ${fix}` : ''}
         </span>
@@ -254,11 +254,11 @@ export function Icon({ name, className = 'h-4 w-4', strokeWidth = 1.8 }: IconPro
 }
 
 const TILE_TONE = {
-  coral: 'bg-[rgba(193,95,60,0.14)] text-[#D47A5A] shadow-[inset_0_1px_0_rgba(250,249,245,0.08),0_0_0_1px_rgba(193,95,60,0.2)]',
-  neutral: 'bg-[rgba(250,249,245,0.06)] text-[#b3b0a8] shadow-[inset_0_1px_0_rgba(250,249,245,0.06),0_0_0_1px_rgba(250,249,245,0.06)]',
-  ok: 'bg-[rgba(122,192,144,0.13)] text-[#7ac090] shadow-[inset_0_1px_0_rgba(250,249,245,0.06),0_0_0_1px_rgba(122,192,144,0.2)]',
-  warn: 'bg-[rgba(212,168,67,0.13)] text-[#d4a843] shadow-[inset_0_1px_0_rgba(250,249,245,0.06),0_0_0_1px_rgba(212,168,67,0.22)]',
-  danger: 'bg-[rgba(224,112,112,0.14)] text-[#e07070] shadow-[inset_0_1px_0_rgba(250,249,245,0.06),0_0_0_1px_rgba(224,112,112,0.22)]',
+  coral: 'bg-coral-tint text-coral-soft shadow-[inset_0_1px_0_canvas-hairline,0_0_0_1px_coral-tint]',
+  neutral: 'bg-canvas-hairline text-ink-dim shadow-[inset_0_1px_0_canvas-hairline,0_0_0_1px_canvas-hairline]',
+  ok: 'bg-canvas-elevated text-signal shadow-glow-sm',
+  warn: 'bg-canvas-elevated text-warning shadow-glow-sm',
+  danger: 'bg-accent-crail-tint text-coral-soft shadow-glow-sm',
 } as const;
 
 const TILE_SIZE = {
@@ -305,8 +305,8 @@ export function PageHeader({
       <div className="flex min-w-0 items-center gap-4">
         {icon && <IconTile name={icon} size="lg" />}
         <div className="min-w-0">
-          <h1 className="font-display text-[34px] leading-[1.08] tracking-display text-[#faf9f5]">{title}</h1>
-          {description && <p className="mt-2 max-w-[62ch] text-[14px] leading-relaxed text-[#a09d96]">{description}</p>}
+          <h1 className="font-display text-[34px] leading-[1.08] tracking-display text-ink">{title}</h1>
+          {description && <p className="mt-2 max-w-[62ch] text-[14px] leading-relaxed text-ink-muted">{description}</p>}
         </div>
       </div>
       {action && <div className="flex shrink-0 items-center gap-2">{action}</div>}
@@ -339,10 +339,10 @@ export function Section({
         <div className="flex min-w-0 flex-1 basis-[260px] items-start gap-3.5">
           {icon && <IconTile name={icon} />}
           <div className="min-w-0">
-            <h2 id={headingId} className="text-[16px] font-semibold leading-snug text-[#faf9f5]">
+            <h2 id={headingId} className="text-[16px] font-semibold leading-snug text-ink">
               {title}
             </h2>
-            {description && <p className="mt-1 max-w-[64ch] text-[13px] leading-relaxed text-[#a09d96]">{description}</p>}
+            {description && <p className="mt-1 max-w-[64ch] text-[13px] leading-relaxed text-ink-muted">{description}</p>}
           </div>
         </div>
         {action && <div className="flex shrink-0 flex-wrap items-center gap-2">{action}</div>}
@@ -369,8 +369,8 @@ export function GroupHeader({
       <div className="flex min-w-0 items-start gap-3">
         {icon && <IconTile name={icon} size="sm" />}
         <div className="min-w-0">
-          <h2 className="text-[15px] font-semibold text-[#faf9f5]">{title}</h2>
-          {hint && <p className="mt-0.5 max-w-[64ch] text-[13px] leading-relaxed text-[#a09d96]">{hint}</p>}
+          <h2 className="text-[15px] font-semibold text-ink">{title}</h2>
+          {hint && <p className="mt-0.5 max-w-[64ch] text-[13px] leading-relaxed text-ink-muted">{hint}</p>}
         </div>
       </div>
       {action && <div className="flex shrink-0 flex-wrap items-center gap-2">{action}</div>}
@@ -383,7 +383,7 @@ export function SettingsGroup({ children, className }: { children: ReactNode; cl
   return (
     <div
       className={cx(
-        'rounded-2xl border border-[rgba(250,249,245,0.05)] bg-[rgba(14,14,13,0.4)] px-4 shadow-[inset_0_1px_2px_rgba(0,0,0,0.25)] sm:px-5',
+        'rounded-2xl border border-canvas-hairline bg-canvas-inset px-4 shadow-glow-sm sm:px-5',
         className,
       )}
     >
@@ -415,27 +415,27 @@ export function SettingsRow({
     <div className="min-w-0 flex-1 basis-[240px]">
       <div className="flex flex-wrap items-center gap-2">
         {labelFor ? (
-          <label htmlFor={labelFor} className="text-[14px] font-medium text-[#f1ede5]">
+          <label htmlFor={labelFor} className="text-[14px] font-medium text-ink">
             {title}
           </label>
         ) : (
-          <div className="text-[14px] font-medium text-[#f1ede5]">{title}</div>
+          <div className="text-[14px] font-medium text-ink">{title}</div>
         )}
         {badge}
       </div>
-      {description && <p className="mt-1 max-w-[60ch] text-[13px] leading-relaxed text-[#a09d96]">{description}</p>}
+      {description && <p className="mt-1 max-w-[60ch] text-[13px] leading-relaxed text-ink-muted">{description}</p>}
     </div>
   );
   if (stack) {
     return (
-      <div className="border-t border-[rgba(250,249,245,0.06)] py-4 first:border-t-0">
+      <div className="border-t border-canvas-hairline py-4 first:border-t-0">
         {text}
         {children && <div className="mt-3">{children}</div>}
       </div>
     );
   }
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-t border-[rgba(250,249,245,0.06)] py-4 first:border-t-0">
+    <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-t border-canvas-hairline py-4 first:border-t-0">
       {text}
       {children && <div className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center justify-end gap-2">{children}</div>}
     </div>
@@ -444,7 +444,7 @@ export function SettingsRow({
 
 /** Muted footnote under a group. */
 export function GroupFootnote({ children }: { children: ReactNode }) {
-  return <p className="mt-3 max-w-[64ch] text-[12.5px] leading-relaxed text-[#8a877f]">{children}</p>;
+  return <p className="mt-3 max-w-[64ch] text-[12.5px] leading-relaxed text-ink-faint">{children}</p>;
 }
 
 /** Soft nested card for a focal object (plan, form, danger zone). */
@@ -459,10 +459,10 @@ export function Panel({
 }) {
   const toneClass =
     tone === 'danger'
-      ? 'rounded-2xl border border-[rgba(224,112,112,0.26)] bg-[linear-gradient(180deg,rgba(224,112,112,0.1)_0%,rgba(224,112,112,0.04)_100%)]'
+      ? 'rounded-2xl border border-hairline-coral bg-coral'
       : tone === 'accent'
         ? 'panel-warm !rounded-2xl'
-        : 'rounded-2xl border border-[rgba(250,249,245,0.08)] bg-[linear-gradient(180deg,rgba(250,249,245,0.055)_0%,rgba(250,249,245,0.025)_100%)] shadow-[inset_0_1px_0_rgba(250,249,245,0.04)]';
+        : 'rounded-2xl border border-canvas-hairline bg-canvas-surface shadow-[inset_0_1px_0_canvas-hairline]';
   return <div className={cx('p-4 sm:p-5', toneClass, className)}>{children}</div>;
 }
 
@@ -482,8 +482,8 @@ export function DangerZone({
         <div className="flex min-w-0 flex-1 basis-[260px] items-start gap-3.5">
           <IconTile name="warning" tone="danger" />
           <div className="min-w-0">
-            <h3 className="text-[14px] font-semibold text-[#faf9f5]">{title}</h3>
-            <p className="mt-1 max-w-[60ch] text-[13px] leading-relaxed text-[#a09d96]">{description}</p>
+            <h3 className="text-[14px] font-semibold text-ink">{title}</h3>
+            <p className="mt-1 max-w-[60ch] text-[13px] leading-relaxed text-ink-muted">{description}</p>
           </div>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2">{children}</div>
@@ -497,25 +497,25 @@ export function DangerZone({
 export type KitTone = 'neutral' | 'ok' | 'accent' | 'warn' | 'danger';
 
 const TONE_TEXT: Record<KitTone, string> = {
-  neutral: 'text-[#a09d96]',
-  ok: 'text-[#7ac090]',
-  accent: 'text-[#D47A5A]',
-  warn: 'text-[#d4a843]',
-  danger: 'text-[#e07070]',
+  neutral: 'text-ink-muted',
+  ok: 'text-signal',
+  accent: 'text-coral-soft',
+  warn: 'text-warning',
+  danger: 'text-coral-soft',
 };
 const TONE_DOT: Record<KitTone, string> = {
-  neutral: 'bg-[#6c6a64]',
-  ok: 'bg-[#7ac090]',
-  accent: 'bg-[#C15F3C]',
-  warn: 'bg-[#d4a843]',
-  danger: 'bg-[#e07070]',
+  neutral: 'bg-ink-faint',
+  ok: 'bg-signal',
+  accent: 'bg-coral',
+  warn: 'bg-warning',
+  danger: 'bg-coral-soft',
 };
 const TONE_PILL: Record<KitTone, string> = {
-  neutral: 'border-[rgba(250,249,245,0.08)] bg-[rgba(250,249,245,0.06)] text-[#b3b0a8]',
-  ok: 'border-[rgba(122,192,144,0.25)] bg-[rgba(122,192,144,0.12)] text-[#7ac090]',
-  accent: 'border-[rgba(193,95,60,0.3)] bg-[rgba(193,95,60,0.16)] text-[#f0c1b0]',
-  warn: 'border-[rgba(212,168,67,0.28)] bg-[rgba(212,168,67,0.12)] text-[#d4a843]',
-  danger: 'border-[rgba(224,112,112,0.28)] bg-[rgba(224,112,112,0.12)] text-[#ec8a86]',
+  neutral: 'border-canvas-hairline bg-canvas-hairline text-ink-dim',
+  ok: 'border-hairline-strong bg-canvas-elevated text-signal',
+  accent: 'border-coral-tint bg-coral-tint text-coral-soft',
+  warn: 'border-hairline-strong bg-canvas-elevated text-warning',
+  danger: 'border-hairline-coral bg-accent-crail-tint text-coral-soft',
 };
 
 /** Rounded status chip. */
@@ -563,12 +563,12 @@ export function Meter({
   const pct = max > 0 ? Math.max(0, Math.min(100, (value / max) * 100)) : 0;
   const fill =
     tone === 'ok'
-      ? 'bg-[linear-gradient(90deg,#5fa377,#7ac090)]'
+      ? 'bg-signal'
       : tone === 'warn'
-        ? 'bg-[linear-gradient(90deg,#b88f2f,#d4a843)]'
+        ? 'bg-warning'
         : tone === 'danger'
-          ? 'bg-[linear-gradient(90deg,#c25a5a,#e07070)]'
-          : 'bg-[linear-gradient(90deg,#c15f3c,#d47a5a)]';
+          ? 'bg-coral'
+          : 'bg-coral';
   return (
     <div
       role="progressbar"
@@ -576,7 +576,7 @@ export function Meter({
       aria-valuemin={0}
       aria-valuemax={max}
       aria-valuenow={Math.min(value, max)}
-      className={cx('h-2 w-full overflow-hidden rounded-full bg-[rgba(250,249,245,0.08)] shadow-[inset_0_1px_2px_rgba(0,0,0,0.4)]', className)}
+      className={cx('h-2 w-full overflow-hidden rounded-full bg-canvas-hairline shadow-glow-sm', className)}
     >
       <div className={cx('h-full rounded-full', fill)} style={{ width: `${pct}%` }} />
     </div>
@@ -585,16 +585,16 @@ export function Meter({
 
 type NoticeTone = 'info' | 'ok' | 'warn' | 'danger';
 const NOTICE_TONE: Record<NoticeTone, string> = {
-  info: 'border-[rgba(250,249,245,0.09)] bg-[rgba(250,249,245,0.04)]',
-  ok: 'border-[rgba(122,192,144,0.26)] bg-[rgba(122,192,144,0.07)]',
-  warn: 'border-[rgba(212,168,67,0.28)] bg-[rgba(212,168,67,0.08)]',
-  danger: 'border-[rgba(224,112,112,0.28)] bg-[rgba(224,112,112,0.08)]',
+  info: 'border-canvas-hairline bg-canvas-hairline',
+  ok: 'border-hairline-strong bg-canvas-elevated',
+  warn: 'border-hairline-strong bg-canvas-elevated',
+  danger: 'border-hairline-coral bg-accent-crail-tint',
 };
 const NOTICE_ICON: Record<NoticeTone, string> = {
-  info: 'bg-[rgba(250,249,245,0.07)] text-[#b3b0a8]',
-  ok: 'bg-[rgba(122,192,144,0.14)] text-[#7ac090]',
-  warn: 'bg-[rgba(212,168,67,0.15)] text-[#d4a843]',
-  danger: 'bg-[rgba(224,112,112,0.15)] text-[#e07070]',
+  info: 'bg-canvas-hairline text-ink-dim',
+  ok: 'bg-canvas-elevated text-signal',
+  warn: 'bg-canvas-elevated text-warning',
+  danger: 'bg-accent-crail-tint text-coral-soft',
 };
 const NOTICE_ICON_NAME: Record<NoticeTone, IconName> = {
   info: 'info',
@@ -623,9 +623,9 @@ export function Notice({
       <span className={cx('flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px]', NOTICE_ICON[tone])}>
         <Icon name={NOTICE_ICON_NAME[tone]} className="h-[18px] w-[18px]" />
       </span>
-      <div className="min-w-0 flex-1 basis-[220px] pt-0.5 text-[13px] leading-relaxed text-[#e8e4dc]">
-        {title && <p className="text-[14px] font-medium text-[#faf9f5]">{title}</p>}
-        {children && <div className={cx(Boolean(title) && 'mt-0.5 text-[#a09d96]')}>{children}</div>}
+      <div className="min-w-0 flex-1 basis-[220px] pt-0.5 text-[13px] leading-relaxed text-ink-soft">
+        {title && <p className="text-[14px] font-medium text-ink">{title}</p>}
+        {children && <div className={cx(Boolean(title) && 'mt-0.5 text-ink-muted')}>{children}</div>}
       </div>
       {action && <div className="shrink-0 self-center">{action}</div>}
     </div>
@@ -648,8 +648,8 @@ export function EmptyState({
   return (
     <div className={cx('flex flex-col items-center px-6 text-center', compact ? 'py-8' : 'py-12')}>
       <IconTile name={icon} size="lg" />
-      <p className="mt-4 font-display text-[22px] leading-tight tracking-display text-[#f1ede5]">{title}</p>
-      {description && <p className="mx-auto mt-2 max-w-[46ch] text-[14px] leading-relaxed text-[#a09d96]">{description}</p>}
+      <p className="mt-4 font-display text-[22px] leading-tight tracking-display text-ink">{title}</p>
+      {description && <p className="mx-auto mt-2 max-w-[46ch] text-[14px] leading-relaxed text-ink-muted">{description}</p>}
       {action && <div className="mt-5 flex justify-center">{action}</div>}
     </div>
   );
@@ -658,11 +658,11 @@ export function EmptyState({
 /** Skeleton lines while a local command resolves. */
 export function LoadingRows({ rows = 3, label = 'Loading' }: { rows?: number; label?: string }) {
   return (
-    <div role="status" aria-label={label} className="space-y-3 rounded-2xl bg-[rgba(250,249,245,0.03)] px-5 py-5">
+    <div role="status" aria-label={label} className="space-y-3 rounded-2xl bg-canvas-hairline px-5 py-5">
       {Array.from({ length: rows }, (_, i) => (
         <div
           key={i}
-          className="h-3.5 animate-pulse rounded-full bg-[rgba(250,249,245,0.07)] motion-reduce:animate-none"
+          className="h-3.5 animate-pulse rounded-full bg-canvas-hairline motion-reduce:animate-none"
           style={{ width: `${88 - i * 14}%` }}
         />
       ))}
@@ -675,8 +675,8 @@ export function LoadingRows({ rows = 3, label = 'Loading' }: { rows?: number; la
 
 /** Compact control styles so inputs and selects sit cleanly inside a row. */
 export const rowInputClass =
-  'h-10 rounded-xl border bg-[rgba(14,14,13,0.7)] px-3.5 text-[14px] text-[#faf9f5] placeholder:text-[#6c6a64] shadow-[inset_0_1px_2px_rgba(0,0,0,0.35)] ' +
-  'border-[rgba(250,249,245,0.09)] hover:border-[rgba(250,249,245,0.16)] focus:border-[rgba(193,95,60,0.6)] ' +
+  'h-10 rounded-xl border bg-canvas-inset px-3.5 text-[14px] text-ink placeholder:text-ink-faint shadow-glow-sm ' +
+  'border-canvas-hairline hover:border-canvas-hairline-strong focus:border-coral-tint ' +
   'focus-visible:rounded-xl transition-colors motion-reduce:transition-none disabled:cursor-not-allowed disabled:opacity-50';
 export const rowSelectClass = `${rowInputClass} appearance-none cursor-pointer pr-9`;
 
@@ -687,7 +687,7 @@ const BUTTON_VARIANT: Record<ButtonVariant, string> = {
   secondary: 'btn-secondary',
   ghost: 'btn-ghost !px-3.5 font-medium',
   danger:
-    'border border-[rgba(224,112,112,0.34)] bg-[rgba(224,112,112,0.07)] font-medium text-[#ec8a86] hover:border-[rgba(224,112,112,0.55)] hover:bg-[rgba(224,112,112,0.14)]',
+    'border border-hairline-coral bg-accent-crail-tint font-medium text-coral-soft hover:border-hairline-coral hover:bg-accent-crail-tint',
 };
 
 const TouchTargetContext = createContext(false);
@@ -749,8 +749,8 @@ export const TextArea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<H
     <textarea
       ref={ref}
       className={cx(
-        'min-h-[84px] w-full rounded-xl border bg-[rgba(14,14,13,0.7)] px-3.5 py-3 text-[14px] leading-relaxed text-[#faf9f5] placeholder:text-[#6c6a64] shadow-[inset_0_1px_2px_rgba(0,0,0,0.35)]',
-        'border-[rgba(250,249,245,0.09)] hover:border-[rgba(250,249,245,0.16)] focus:border-[rgba(193,95,60,0.6)] focus-visible:rounded-xl',
+        'min-h-[84px] w-full rounded-xl border bg-canvas-inset px-3.5 py-3 text-[14px] leading-relaxed text-ink placeholder:text-ink-faint shadow-glow-sm',
+        'border-canvas-hairline hover:border-canvas-hairline-strong focus:border-coral-tint focus-visible:rounded-xl',
         'resize-y transition-colors motion-reduce:transition-none disabled:cursor-not-allowed disabled:opacity-50',
         className,
       )}
@@ -765,7 +765,7 @@ export function Select({ className, children, ...rest }: SelectHTMLAttributes<HT
       <select className={cx(rowSelectClass, 'w-full')} {...rest}>
         {children}
       </select>
-      <ChevronIcon className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#a09d96]" />
+      <ChevronIcon className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
     </span>
   );
 }
@@ -793,7 +793,7 @@ export const SecretInput = forwardRef<
         disabled={disabled}
         aria-pressed={shown}
         aria-label={shown ? revealLabel.replace('Show', 'Hide') : revealLabel}
-        className="absolute right-1.5 flex h-7 w-7 items-center justify-center rounded-lg text-[#a09d96] transition-colors hover:bg-[rgba(250,249,245,0.07)] hover:text-[#faf9f5] focus-visible:rounded-lg disabled:opacity-50"
+        className="absolute right-1.5 flex h-7 w-7 items-center justify-center rounded-lg text-ink-muted transition-colors hover:bg-canvas-hairline hover:text-ink focus-visible:rounded-lg disabled:opacity-50"
       >
         <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8} aria-hidden="true">
           {shown ? (
@@ -836,15 +836,15 @@ export function Toggle({
         'relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors focus-visible:rounded-full motion-reduce:transition-none',
         'disabled:cursor-not-allowed disabled:opacity-50',
         checked
-          ? 'border-[rgba(193,95,60,0.9)] bg-[linear-gradient(180deg,#cc6c49,#c15f3c)] shadow-[0_0_14px_-2px_rgba(193,95,60,0.55)]'
-          : 'border-[rgba(250,249,245,0.12)] bg-[rgba(250,249,245,0.08)]',
+          ? 'border-coral-tint bg-coral shadow-[0_0_14px_-2px_coral-tint]'
+          : 'border-canvas-hairline-strong bg-canvas-hairline',
       )}
     >
       <span
         aria-hidden="true"
         className={cx(
-          'inline-block h-[18px] w-[18px] rounded-full shadow-[0_1px_3px_rgba(0,0,0,0.45)] transition-transform motion-reduce:transition-none',
-          checked ? 'translate-x-[22px] bg-[#ffffff]' : 'translate-x-[3px] bg-[#c0bdb6]',
+          'inline-block h-[18px] w-[18px] rounded-full shadow-glow-sm transition-transform motion-reduce:transition-none',
+          checked ? 'translate-x-[22px] bg-canvas-elevated' : 'translate-x-[3px] bg-ink-dim',
         )}
       />
     </button>
@@ -886,7 +886,7 @@ export function Segmented<T extends string>({
     <div
       role="radiogroup"
       aria-label={label}
-      className="inline-flex max-w-full rounded-xl border border-[rgba(250,249,245,0.09)] bg-[rgba(14,14,13,0.7)] p-1 shadow-[inset_0_1px_2px_rgba(0,0,0,0.35)]"
+      className="inline-flex max-w-full rounded-xl border border-canvas-hairline bg-canvas-inset p-1 shadow-glow-sm"
     >
       {options.map((opt, i) => {
         const active = opt.value === value;
@@ -915,8 +915,8 @@ export function Segmented<T extends string>({
               'h-8 whitespace-nowrap rounded-lg px-3.5 text-[13px] font-medium transition-colors focus-visible:rounded-lg motion-reduce:transition-none',
               'disabled:cursor-not-allowed disabled:opacity-40',
               active
-                ? 'bg-[rgba(193,95,60,0.2)] text-[#faf9f5] shadow-[inset_0_0_0_1px_rgba(193,95,60,0.5),0_2px_8px_-2px_rgba(193,95,60,0.35)]'
-                : 'text-[#a09d96] hover:bg-[rgba(250,249,245,0.05)] hover:text-[#faf9f5]',
+                ? 'bg-coral-tint text-ink shadow-[inset_0_0_0_1px_coral-tint,0_2px_8px_-2px_coral-tint]'
+                : 'text-ink-muted hover:bg-canvas-hairline hover:text-ink',
             )}
           >
             {opt.label}
@@ -966,8 +966,8 @@ export function Slider({
         const next = Number(e.target.value);
         if (Number.isFinite(next)) onChange(next);
       }}
-      style={{ background: `linear-gradient(90deg, #c15f3c 0%, #d47a5a ${pct}%, rgba(250,249,245,0.12) ${pct}%)` }}
-      className="h-2 w-full cursor-pointer appearance-none rounded-full accent-[#C15F3C] disabled:cursor-not-allowed disabled:opacity-50 [&::-webkit-slider-thumb]:h-[18px] [&::-webkit-slider-thumb]:w-[18px] [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-[#C15F3C] [&::-webkit-slider-thumb]:bg-[#faf9f5] [&::-webkit-slider-thumb]:shadow-[0_2px_8px_rgba(0,0,0,0.5)] [&::-moz-range-thumb]:h-[18px] [&::-moz-range-thumb]:w-[18px] [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-solid [&::-moz-range-thumb]:border-[#C15F3C] [&::-moz-range-thumb]:bg-[#faf9f5]"
+      style={{ background: `linear-gradient(90deg, #c15f3c 0%, #d47a5a ${pct}%, canvas-hairline-strong ${pct}%)` }}
+      className="h-2 w-full cursor-pointer appearance-none rounded-full accent-coral disabled:cursor-not-allowed disabled:opacity-50 [&::-webkit-slider-thumb]:h-[18px] [&::-webkit-slider-thumb]:w-[18px] [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-coral [&::-webkit-slider-thumb]:bg-canvas-surface [&::-webkit-slider-thumb]:shadow-glow-sm [&::-moz-range-thumb]:h-[18px] [&::-moz-range-thumb]:w-[18px] [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-solid [&::-moz-range-thumb]:border-coral [&::-moz-range-thumb]:bg-canvas-surface"
     />
   );
 }
@@ -1022,16 +1022,16 @@ export function Field({
 
   return (
     <div className={className}>
-      <label htmlFor={htmlFor} className="mb-1.5 block text-[13px] font-medium text-[#e8e4dc]">
+      <label htmlFor={htmlFor} className="mb-1.5 block text-[13px] font-medium text-ink-soft">
         {label}
       </label>
       {body}
       {error ? (
-        <p id={messageId} role="alert" className="mt-1.5 text-[12.5px] text-[#ec8a86]">
+        <p id={messageId} role="alert" className="mt-1.5 text-[12.5px] text-coral-soft">
           {error}
         </p>
       ) : hint ? (
-        <p id={messageId} className="mt-1.5 text-[12.5px] leading-relaxed text-[#a09d96]">
+        <p id={messageId} className="mt-1.5 text-[12.5px] leading-relaxed text-ink-muted">
           {hint}
         </p>
       ) : null}
@@ -1041,13 +1041,13 @@ export function Field({
 
 // ─── Tables ─────────────────────────────────────────────────────────────────
 
-export const thClass = 'whitespace-nowrap px-4 py-3 text-left text-[12.5px] font-medium text-[#a09d96]';
-export const tdClass = 'px-4 py-3.5 text-[13.5px] text-[#e8e4dc] align-middle';
+export const thClass = 'whitespace-nowrap px-4 py-3 text-left text-[12.5px] font-medium text-ink-muted';
+export const tdClass = 'px-4 py-3.5 text-[13.5px] text-ink-soft align-middle';
 
 /** Scrolls horizontally instead of overflowing at narrow widths. */
 export function TableShell({ children, caption }: { children: ReactNode; caption?: string }) {
   return (
-    <div className="overflow-x-auto rounded-2xl border border-[rgba(250,249,245,0.07)] bg-[rgba(14,14,13,0.4)] shadow-[inset_0_1px_2px_rgba(0,0,0,0.25)]">
+    <div className="overflow-x-auto rounded-2xl border border-canvas-hairline bg-canvas-inset shadow-glow-sm">
       <table className="w-full min-w-[560px] border-collapse">
         {caption && <caption className="sr-only">{caption}</caption>}
         {children}
@@ -1063,11 +1063,11 @@ export function StatStrip({ items }: { items: Array<{ label: string; value: Reac
       {items.map((it) => (
         <div
           key={it.label}
-          className="flex min-w-0 flex-col rounded-2xl border border-[rgba(250,249,245,0.07)] bg-[linear-gradient(180deg,rgba(250,249,245,0.055)_0%,rgba(250,249,245,0.025)_100%)] px-4 py-4 shadow-[inset_0_1px_0_rgba(250,249,245,0.04)]"
+          className="flex min-w-0 flex-col rounded-2xl border border-canvas-hairline bg-canvas-surface px-4 py-4 shadow-[inset_0_1px_0_canvas-hairline]"
         >
-          <dt className="order-2 mt-2 text-[13px] text-[#a09d96]">{it.label}</dt>
-          <dd className="order-1 truncate font-display text-[32px] leading-none tabular-nums text-[#faf9f5]">{it.value}</dd>
-          {it.hint && <p className="order-3 mt-0.5 text-[12px] text-[#8a877f]">{it.hint}</p>}
+          <dt className="order-2 mt-2 text-[13px] text-ink-muted">{it.label}</dt>
+          <dd className="order-1 truncate font-display text-[32px] leading-none tabular-nums text-ink">{it.value}</dd>
+          {it.hint && <p className="order-3 mt-0.5 text-[12px] text-ink-faint">{it.hint}</p>}
         </div>
       ))}
     </dl>
@@ -1115,7 +1115,7 @@ export function ConfirmDialog({
   if (!open) return null;
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/65 p-4 "
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onCancel();
       }}
@@ -1130,18 +1130,18 @@ export function ConfirmDialog({
         <div className="flex items-start gap-3.5">
           <IconTile name={tone === 'danger' ? 'warning' : 'info'} tone={tone === 'danger' ? 'danger' : 'coral'} />
           <div className="min-w-0 flex-1">
-            <h2 id="confirm-title" className="text-[17px] font-semibold leading-snug text-[#faf9f5]">
+            <h2 id="confirm-title" className="text-[17px] font-semibold leading-snug text-ink">
               {title}
             </h2>
-            <div id="confirm-desc" className="mt-1.5 text-[13.5px] leading-relaxed text-[#a09d96]">
+            <div id="confirm-desc" className="mt-1.5 text-[13.5px] leading-relaxed text-ink-muted">
               {description}
             </div>
           </div>
         </div>
         {requireText && (
           <div className="mt-4">
-            <label htmlFor="confirm-typed" className="mb-1.5 block text-[13px] text-[#e8e4dc]">
-              Type <span className="font-mono text-[#faf9f5]">{requireText}</span> to confirm
+            <label htmlFor="confirm-typed" className="mb-1.5 block text-[13px] text-ink-soft">
+              Type <span className="font-mono text-ink">{requireText}</span> to confirm
             </label>
             <TextInput id="confirm-typed" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" spellCheck={false} />
           </div>
@@ -1186,7 +1186,7 @@ export function UnsavedBar({
   if (!dirty && state === 'saved') {
     return (
       <div
-        className="sticky bottom-4 z-10 mt-8 flex items-center gap-2.5 rounded-2xl border border-[rgba(122,192,144,0.28)] bg-[rgba(31,30,27,0.94)] px-4 py-3 text-[13.5px] text-[#7ac090] shadow-[0_18px_40px_-14px_rgba(0,0,0,0.8)] backdrop-blur-md"
+        className="sticky bottom-4 z-10 mt-8 flex items-center gap-2.5 rounded-2xl border border-hairline-strong bg-canvas-surface px-4 py-3 text-[13.5px] text-signal shadow-glow-sm "
         role="status"
         aria-live="polite"
       >
@@ -1196,14 +1196,14 @@ export function UnsavedBar({
     );
   }
   return (
-    <div className="sticky bottom-4 z-10 mt-8 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[rgba(193,95,60,0.3)] bg-[rgba(31,30,27,0.94)] px-4 py-3 shadow-[0_18px_40px_-14px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(250,249,245,0.05)] backdrop-blur-md">
-      <div role="status" aria-live="polite" className="flex min-w-0 items-center gap-2.5 text-[13.5px] text-[#e8e4dc]">
+    <div className="sticky bottom-4 z-10 mt-8 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-coral-tint bg-canvas-surface px-4 py-3 shadow-[0_18px_40px_-14px_rgba(0,0,0,0.85),inset_0_1px_0_canvas-hairline] ">
+      <div role="status" aria-live="polite" className="flex min-w-0 items-center gap-2.5 text-[13.5px] text-ink-soft">
         <span
           aria-hidden="true"
-          className={cx('h-2 w-2 shrink-0 rounded-full', state === 'error' ? 'bg-[#e07070]' : 'bg-[#C15F3C] shadow-[0_0_8px_rgba(193,95,60,0.7)]')}
+          className={cx('h-2 w-2 shrink-0 rounded-full', state === 'error' ? 'bg-coral-soft' : 'bg-coral shadow-[0_0_8px_coral-tint]')}
         />
         {state === 'error' ? (
-          <span className="text-[#ec8a86]">Couldn’t save: {error || 'unknown error'}. Check the values and try again.</span>
+          <span className="text-coral-soft">Couldn’t save: {error || 'unknown error'}. Check the values and try again.</span>
         ) : (
           message
         )}

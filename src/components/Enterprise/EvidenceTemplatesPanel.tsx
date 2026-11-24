@@ -277,9 +277,9 @@ export function EvidenceTemplatesPanel() {
       ) : (
         <div className="mt-5 grid gap-5 lg:grid-cols-[minmax(220px,280px)_1fr]">
           <div>
-            <h3 className="mb-3 text-[14px] font-semibold text-[#faf9f5]">Saved templates</h3>
+            <h3 className="mb-3 text-[14px] font-semibold text-ink">Saved templates</h3>
             {!loadError && templates && templates.length === 0 ? (
-              <p data-testid="evidence-template-empty" className="text-[13px] leading-relaxed text-[#a09d96]">
+              <p data-testid="evidence-template-empty" className="text-[13px] leading-relaxed text-ink-muted">
                 No custom evidence templates yet. Save one using the form on the right.
               </p>
             ) : (
@@ -292,8 +292,8 @@ export function EvidenceTemplatesPanel() {
                       key={template.id}
                       className={`rounded-xl border px-3.5 py-3 ${
                         viewing
-                          ? 'border-[rgba(193,95,60,0.55)] bg-[rgba(193,95,60,0.14)]'
-                          : 'border-[rgba(250,249,245,0.08)] bg-[rgba(250,249,245,0.03)]'
+                          ? 'border-coral-tint bg-coral-tint'
+                          : 'border-canvas-hairline bg-canvas-hairline'
                       }`}
                     >
                       <button
@@ -308,16 +308,16 @@ export function EvidenceTemplatesPanel() {
                         className="w-full text-left"
                       >
                         <span className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-[13.5px] font-medium text-[#faf9f5]">{template.name}</span>
+                          <span className="text-[13.5px] font-medium text-ink">{template.name}</span>
                           {active && <StatusPill tone="ok">Active</StatusPill>}
                         </span>
-                        <span className="mt-1 block text-[12px] text-[#a09d96]">
+                        <span className="mt-1 block text-[12px] text-ink-muted">
                           {template.createdBy || 'local'} · {template.createdAt || 'unknown date'}
                         </span>
                       </button>
                       <button
                         type="button"
-                        className="mt-2 text-[12px] text-[#f0c1b0] underline underline-offset-2"
+                        className="mt-2 text-[12px] text-coral-soft underline underline-offset-2"
                         data-testid="evidence-template-edit"
                         onClick={() => startEdit(template)}
                       >
@@ -361,7 +361,7 @@ export function EvidenceTemplatesPanel() {
           </div>
 
           <div>
-            <h3 className="mb-3 text-[14px] font-semibold text-[#faf9f5]">
+            <h3 className="mb-3 text-[14px] font-semibold text-ink">
               {editingId ? 'Edit template' : 'New template'}
             </h3>
             <div className="space-y-3">
@@ -430,25 +430,25 @@ export function EvidenceTemplatesPanel() {
               </div>
             )}
             {rendered && (
-              <div data-testid="evidence-template-rendered" className="mt-5 rounded-2xl border border-[rgba(250,249,245,0.06)] bg-[rgba(14,14,13,0.35)] px-4 py-3.5">
+              <div data-testid="evidence-template-rendered" className="mt-5 rounded-2xl border border-canvas-hairline bg-canvas-inset px-4 py-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h4 className="text-[14px] font-semibold text-[#faf9f5]">{rendered.templateName}</h4>
-                  <span className="text-[12px] text-[#8a877f]">Generated {rendered.generatedAt}</span>
+                  <h4 className="text-[14px] font-semibold text-ink">{rendered.templateName}</h4>
+                  <span className="text-[12px] text-ink-faint">Generated {rendered.generatedAt}</span>
                 </div>
                 {rendered.sections.length === 0 ? (
-                  <p className="mt-3 text-[13px] text-[#a09d96]">This template has no sections.</p>
+                  <p className="mt-3 text-[13px] text-ink-muted">This template has no sections.</p>
                 ) : (
                   <div className="mt-3 space-y-4">
                     {rendered.sections.map((section) => (
-                      <div key={section.key} className="border-t border-[rgba(250,249,245,0.06)] pt-3 first:border-0 first:pt-0">
+                      <div key={section.key} className="border-t border-canvas-hairline pt-3 first:border-0 first:pt-0">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-[13px] font-medium text-[#e8e4dc]">{section.title}</span>
+                          <span className="text-[13px] font-medium text-ink-soft">{section.title}</span>
                           <StatusPill tone="accent">{section.source}</StatusPill>
-                          {section.control && <span className="font-mono text-[12px] text-[#a09d96]">{section.control}</span>}
+                          {section.control && <span className="font-mono text-[12px] text-ink-muted">{section.control}</span>}
                         </div>
                         <pre
                           data-testid="evidence-template-section-data"
-                          className="mt-2 max-h-64 overflow-auto rounded-xl bg-[rgba(0,0,0,0.3)] p-3 font-mono text-[12px] leading-relaxed text-[#e8e4dc]"
+                          className="mt-2 max-h-64 overflow-auto rounded-xl bg-[rgba(0,0,0,0.3)] p-3 font-mono text-[12px] leading-relaxed text-ink-soft"
                         >
                           {JSON.stringify(section.data, null, 2)}
                         </pre>

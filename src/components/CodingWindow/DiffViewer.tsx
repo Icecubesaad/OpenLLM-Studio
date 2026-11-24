@@ -21,7 +21,7 @@ export interface DiffViewerProps {
  */
 function highlightCodeLine(line: string, tone: 'added' | 'removed' | 'unchanged'): ReactNode {
   const base =
-    tone === 'added' ? 'text-[#7ac090]' : tone === 'removed' ? 'text-[#e07070]' : 'text-[#a09d96]';
+    tone === 'added' ? 'text-signal' : tone === 'removed' ? 'text-coral-soft' : 'text-ink-muted';
   // Tokenize roughly: strings, comments, keywords, numbers, rest
   const parts: Array<{ text: string; className: string }> = [];
   const re =
@@ -35,14 +35,14 @@ function highlightCodeLine(line: string, tone: 'added' | 'removed' | 'unchanged'
     const tok = m[0];
     let cls = base;
     if (tok.startsWith('//') || tok.startsWith('#') || tok.startsWith('/*')) {
-      cls = tone === 'unchanged' ? 'text-[#6c6a64]' : 'text-[#6c6a64]';
+      cls = tone === 'unchanged' ? 'text-ink-faint' : 'text-ink-faint';
     } else if (tok.startsWith('"') || tok.startsWith("'") || tok.startsWith('`')) {
-      cls = tone === 'added' ? 'text-[#A8D8B8]' : tone === 'removed' ? 'text-[#F0AFAF]' : 'text-[#D4A07A]';
+      cls = tone === 'added' ? 'text-signal' : tone === 'removed' ? 'text-[#F0AFAF]' : 'text-[#D4A07A]';
     } else if (/^\d/.test(tok)) {
-      cls = tone === 'added' ? 'text-[#C2E5CE]' : tone === 'removed' ? 'text-[#F5C8C8]' : 'text-[#D8B98A]';
+      cls = tone === 'added' ? 'text-signal' : tone === 'removed' ? 'text-[#F5C8C8]' : 'text-[#D8B98A]';
     } else if (/^[a-z]/.test(tok)) {
       // keyword
-      cls = tone === 'added' ? 'text-[#8FCFA4]' : tone === 'removed' ? 'text-[#E88A8A]' : 'text-[#D47A5A]';
+      cls = tone === 'added' ? 'text-signal' : tone === 'removed' ? 'text-[#E88A8A]' : 'text-coral-soft';
     }
     parts.push({ text: tok, className: cls });
     last = m.index + tok.length;
@@ -330,18 +330,18 @@ export function DiffViewer({ oldText, newText, contextLines = 3 }: DiffViewerPro
   const items = useMemo(() => collapseUnchanged(rows, contextLines), [rows, contextLines]);
 
   return (
-    <div className="flex flex-col h-full min-w-0 text-[12.5px] font-mono bg-[#0e0e0d] rounded-2xl overflow-hidden border border-[rgba(250,249,245,0.08)] shadow-[0_12px_30px_-18px_rgba(0,0,0,0.8)]" data-testid="diff-viewer">
+    <div className="flex flex-col h-full min-w-0 text-[12.5px] font-mono bg-canvas-inset rounded-2xl overflow-hidden border border-canvas-hairline shadow-glow-sm" data-testid="diff-viewer">
       <div className="flex-1 overflow-auto min-w-0">
         <div className="w-max min-w-full">
         {rows.length === 0 ? (
-          <div className="px-4 py-3 text-[#a09d96]">No changes</div>
+          <div className="px-4 py-3 text-ink-muted">No changes</div>
         ) : (
           items.map((item) => {
             if (item.kind === 'skip') {
               return (
                 <div
                   key={item.key}
-                  className="px-3 py-1.5 text-[12px] text-[#a09d96] bg-[rgba(250,249,245,0.03)] text-center"
+                  className="px-3 py-1.5 text-[12px] text-ink-muted bg-canvas-hairline text-center"
                 >
                   {item.count} unmodified line{item.count === 1 ? '' : 's'}
                 </div>
@@ -355,22 +355,22 @@ export function DiffViewer({ oldText, newText, contextLines = 3 }: DiffViewerPro
                 key={idx}
                 className={`flex ${
                   isAdded
-                    ? 'bg-[rgba(122,192,144,0.1)] border-l-2 border-l-[#7ac090]'
+                    ? 'bg-canvas-elevated border-l-2 border-l-signal'
                     : isRemoved
-                    ? 'bg-[rgba(224,112,112,0.1)] border-l-2 border-l-[#e07070]'
+                    ? 'bg-accent-crail-tint border-l-2 border-l-coral-soft'
                     : 'border-l-2 border-l-transparent'
                 }`}
                 data-diff-row={row.type}
               >
-                <span className="flex-shrink-0 w-10 text-right px-1.5 py-[3px] text-[11px] text-[#6c6a64] select-none">
+                <span className="flex-shrink-0 w-10 text-right px-1.5 py-[3px] text-[11px] text-ink-faint select-none">
                   {row.oldLine ?? ''}
                 </span>
-                <span className="flex-shrink-0 w-10 text-right px-1.5 py-[3px] text-[11px] text-[#6c6a64] select-none">
+                <span className="flex-shrink-0 w-10 text-right px-1.5 py-[3px] text-[11px] text-ink-faint select-none">
                   {row.newLine ?? ''}
                 </span>
                 <span
                   className={`flex-shrink-0 w-4 text-center py-0.5 select-none ${
-                    isAdded ? 'text-[#7ac090]' : isRemoved ? 'text-[#e07070]' : 'text-transparent'
+                    isAdded ? 'text-signal' : isRemoved ? 'text-coral-soft' : 'text-transparent'
                   }`}
                 >
                   {isAdded ? '+' : isRemoved ? '−' : ' '}

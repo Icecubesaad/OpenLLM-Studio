@@ -262,7 +262,7 @@ export function ConnectPanel() {
       )}
 
       <div>
-        <h3 className="mb-3 text-[14px] font-semibold text-[#faf9f5]">Registered providers</h3>
+        <h3 className="mb-3 text-[14px] font-semibold text-ink">Registered providers</h3>
         {loading && providers === null ? (
           <LoadingRows rows={3} label="Loading providers" />
         ) : providers && providers.length > 0 ? (
@@ -273,11 +273,11 @@ export function ConnectPanel() {
                 <li
                   key={provider.id}
                   data-testid={`provider-${provider.id}`}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[rgba(250,249,245,0.08)] bg-[rgba(14,14,13,0.4)] px-3.5 py-3"
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-canvas-hairline bg-canvas-inset px-3.5 py-3"
                 >
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-[13px] text-[#faf9f5]">{provider.id}</span>
+                      <span className="font-mono text-[13px] text-ink">{provider.id}</span>
                       <StatusPill tone={provider.kind === 'cloud' ? 'accent' : 'ok'} dot={false}>
                         {provider.kind_label}
                       </StatusPill>
@@ -285,7 +285,7 @@ export function ConnectPanel() {
                         {provider.data_class}
                       </StatusPill>
                     </div>
-                    <p className="mt-1 text-[12px] text-[#a09d96]">Model: <span className="font-mono">{provider.model}</span></p>
+                    <p className="mt-1 text-[12px] text-ink-muted">Model: <span className="font-mono">{provider.model}</span></p>
                   </div>
                   <div className="flex items-center gap-2">
                     {status === undefined && <StatusPill dot={false}>Health not checked</StatusPill>}
@@ -310,8 +310,8 @@ export function ConnectPanel() {
       </div>
 
       <div className="mt-6 grid gap-6 lg:grid-cols-2">
-        <form onSubmit={(event) => void registerOpenAi(event)} className="space-y-3 rounded-xl border border-[rgba(250,249,245,0.08)] p-4">
-          <h3 className="text-[14px] font-semibold text-[#faf9f5]">Register OpenAI-compatible endpoint</h3>
+        <form onSubmit={(event) => void registerOpenAi(event)} className="space-y-3 rounded-xl border border-canvas-hairline p-4">
+          <h3 className="text-[14px] font-semibold text-ink">Register OpenAI-compatible endpoint</h3>
           <Field label="Name (provider id)" htmlFor="connect-oai-name">
             <TextInput id="connect-oai-name" value={oaiName} onChange={(e) => setOaiName(e.target.value)} placeholder="my-vllm" spellCheck={false} required />
           </Field>
@@ -348,8 +348,8 @@ export function ConnectPanel() {
           <Button variant="primary" type="submit" loading={registeringOai}>Register endpoint</Button>
         </form>
 
-        <form onSubmit={(event) => void registerAws(event)} className="space-y-3 rounded-xl border border-[rgba(250,249,245,0.08)] p-4">
-          <h3 className="text-[14px] font-semibold text-[#faf9f5]">Register AWS provider</h3>
+        <form onSubmit={(event) => void registerAws(event)} className="space-y-3 rounded-xl border border-canvas-hairline p-4">
+          <h3 className="text-[14px] font-semibold text-ink">Register AWS provider</h3>
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="Name (provider id)" htmlFor="connect-aws-name">
               <TextInput id="connect-aws-name" value={awsName} onChange={(e) => setAwsName(e.target.value)} placeholder="bedrock-prod" spellCheck={false} required />
@@ -388,8 +388,8 @@ export function ConnectPanel() {
         </form>
       </div>
 
-      <div className="mt-6 rounded-xl border border-[rgba(250,249,245,0.08)] p-4">
-        <h3 className="mb-3 text-[14px] font-semibold text-[#faf9f5]">Chat probe &amp; routing decision</h3>
+      <div className="mt-6 rounded-xl border border-canvas-hairline p-4">
+        <h3 className="mb-3 text-[14px] font-semibold text-ink">Chat probe &amp; routing decision</h3>
         <div>
           <Field label="Provider" htmlFor="connect-probe-provider">
             <Select id="connect-probe-provider" value={probeId} onChange={(e) => setProbeId(e.target.value)}>
@@ -430,7 +430,7 @@ export function ConnectPanel() {
         )}
         {probeResult && (
           <div className="mt-4 space-y-2" role="status" aria-label="Probe result">
-            <p className="text-[12.5px] text-[#a09d96]">
+            <p className="text-[12.5px] text-ink-muted">
               Classification:{' '}
               <StatusPill
                 tone={probeResult.sensitivity === 'confidential' ? 'warn' : 'neutral'}
@@ -439,8 +439,8 @@ export function ConnectPanel() {
                 <span data-testid="probe-result-sensitivity">{probeResult.sensitivity}</span>
               </StatusPill>
             </p>
-            <p className="text-[12.5px] text-[#e8e4dc]">{probeResult.route}</p>
-            <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-[rgba(14,14,13,0.6)] p-3 font-mono text-[12px] text-[#a09d96]">
+            <p className="text-[12.5px] text-ink-soft">{probeResult.route}</p>
+            <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-canvas-inset p-3 font-mono text-[12px] text-ink-muted">
               {probeResult.content}
             </pre>
           </div>

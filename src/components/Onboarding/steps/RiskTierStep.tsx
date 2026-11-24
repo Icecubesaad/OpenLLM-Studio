@@ -27,7 +27,7 @@ export function RiskTierStep({ intake, artifact, status, error, onRun }: Props) 
   if (status === 'loading') {
     return (
       <div>
-        <p className="mb-4 text-[13px] text-[#a09d96]">
+        <p className="mb-4 text-[13px] text-ink-muted">
           Creating the intake record and applying the standing policy…
         </p>
         <LoadingRows rows={3} label="Triaging intake" />
@@ -58,8 +58,8 @@ export function RiskTierStep({ intake, artifact, status, error, onRun }: Props) 
         <StatusPill tone={needsReview ? 'warn' : 'ok'} dot={false}>
           {policy.label}
         </StatusPill>
-        <span className="text-[13px] text-[#e8e4dc]">{slaForTier(record.tier)} review target</span>
-        <span className="text-[12.5px] text-[#a09d96]">{policy.lane}</span>
+        <span className="text-[13px] text-ink-soft">{slaForTier(record.tier)} review target</span>
+        <span className="text-[12.5px] text-ink-muted">{policy.lane}</span>
       </div>
 
       <dl className="grid gap-2 sm:grid-cols-3">
@@ -68,21 +68,21 @@ export function RiskTierStep({ intake, artifact, status, error, onRun }: Props) 
         <Fact label="SLA due" value={record.sla_due_at ? record.sla_due_at.slice(0, 10) : '—'} />
       </dl>
 
-      <div className="rounded-2xl border border-[rgba(250,249,245,0.07)] bg-[rgba(14,14,13,0.4)] p-4">
-        <h2 className="text-[14px] font-semibold text-[#faf9f5]">Policy decision artifact</h2>
-        <p className="mt-1 text-[13px] leading-relaxed text-[#a09d96]">
+      <div className="rounded-2xl border border-canvas-hairline bg-canvas-inset p-4">
+        <h2 className="text-[14px] font-semibold text-ink">Policy decision artifact</h2>
+        <p className="mt-1 text-[13px] leading-relaxed text-ink-muted">
           {record.decision_reason ??
             'Triaged and queued for a named reviewer. The tier and SLA are recorded on this intake.'}
         </p>
-        <p className="mt-2 text-[12.5px] leading-relaxed text-[#8a877f]">
+        <p className="mt-2 text-[12.5px] leading-relaxed text-ink-faint">
           Stored with intake {record.id}. Tier preview from your answers was {TIER_POLICY[previewTier(intake)].label}.
         </p>
         {record.review_json && (
           <details className="mt-3">
-            <summary className="cursor-pointer text-[12.5px] text-[#d47a5a] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]">
+            <summary className="cursor-pointer text-[12.5px] text-coral-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral">
               View recorded decision
             </summary>
-            <pre className="mt-2 max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-[rgba(0,0,0,0.3)] p-3 font-mono text-[12px] text-[#a09d96]">
+            <pre className="mt-2 max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-[rgba(0,0,0,0.3)] p-3 font-mono text-[12px] text-ink-muted">
               {record.review_json}
             </pre>
           </details>
@@ -104,9 +104,9 @@ export function RiskTierStep({ intake, artifact, status, error, onRun }: Props) 
 
 function Fact({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
   return (
-    <div className="rounded-xl border border-[rgba(250,249,245,0.06)] bg-[rgba(250,249,245,0.03)] px-3.5 py-2.5">
-      <dt className="text-[12px] text-[#a09d96]">{label}</dt>
-      <dd className={`mt-1 truncate text-[13px] text-[#faf9f5] ${mono ? 'font-mono text-[12px]' : ''}`}>
+    <div className="rounded-xl border border-canvas-hairline bg-canvas-hairline px-3.5 py-2.5">
+      <dt className="text-[12px] text-ink-muted">{label}</dt>
+      <dd className={`mt-1 truncate text-[13px] text-ink ${mono ? 'font-mono text-[12px]' : ''}`}>
         {value || '—'}
       </dd>
     </div>

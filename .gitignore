@@ -71,3 +71,8 @@ __pycache__/
 site/.taste-skill/
 .hallmark/
 .taste-skill/
+
+# Design/review generated artifacts
+.impeccable/review/
+.impeccable/review*/
+.playwright-mcp/

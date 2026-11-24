@@ -19,7 +19,7 @@ function UpdatePill() {
     <button
       type="button"
       onClick={() => window.open(releaseUpdate.downloadUrl, '_blank', 'noopener,noreferrer')}
-      className="chip chip-coral px-3 py-1 text-[12px] transition-colors hover:border-[#C15F3C] hover:bg-[#C15F3C]/25 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+      className="chip chip-coral px-3 py-1 text-[12px] transition-colors hover:border-coral hover:bg-coral/25 focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
     >
       Update {releaseUpdate.latestVersion} available
     </button>
@@ -41,9 +41,9 @@ function WindowButton({
       onClick={onClick}
       aria-label={label}
       title={label}
-      className="group/win flex h-7 w-7 items-center justify-center rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+      className="group/win flex h-7 w-7 items-center justify-center rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
     >
-      <span className={`h-3 w-3 rounded-full bg-[#6c6a64] shadow-[inset_0_1px_0_rgba(250,249,245,0.18)] transition-colors ${hoverClass}`} />
+      <span className={`h-3 w-3 rounded-full bg-ink-faint shadow-[inset_0_1px_0_canvas-hairline-strong] transition-colors ${hoverClass}`} />
     </button>
   );
 }
@@ -62,7 +62,7 @@ export function CustomTitleBar({ center, overlay = false, sidebarToggle = true }
       className={
         overlay
           ? 'absolute top-0 left-0 right-0 z-30 h-10 flex items-center justify-between px-3 select-none'
-          : 'h-10 shrink-0 bg-[linear-gradient(180deg,#1e1d1b_0%,#181816_100%)] shadow-[0_1px_0_rgba(250,249,245,0.06)] flex items-center justify-between px-3 select-none'
+          : 'h-10 shrink-0 bg-canvas-surface shadow-[0_1px_0_canvas-hairline] flex items-center justify-between px-3 select-none'
       }
     >
       {/* Non-interactive children get pointer-events-none so clicks pass
@@ -75,13 +75,13 @@ export function CustomTitleBar({ center, overlay = false, sidebarToggle = true }
             title={appSidebarOpen ? 'Close sidebar' : 'Open sidebar'}
             aria-label={appSidebarOpen ? 'Close sidebar' : 'Open sidebar'}
             aria-pressed={appSidebarOpen}
-            className="group/logo flex h-8 w-8 items-center justify-center rounded-xl transition-colors hover:bg-[rgba(250,249,245,0.08)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] pointer-events-auto"
+            className="group/logo flex h-8 w-8 items-center justify-center rounded-xl transition-colors hover:bg-canvas-hairline focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral pointer-events-auto"
           >
             <span className="pointer-events-none group-hover/logo:hidden group-focus-visible/logo:hidden">
               <BrandMark size={20} />
             </span>
             <svg
-              className="pointer-events-none hidden h-5 w-5 text-[#e8e4dc] group-hover/logo:block group-focus-visible/logo:block"
+              className="pointer-events-none hidden h-5 w-5 text-ink-soft group-hover/logo:block group-focus-visible/logo:block"
               fill="none"
               stroke="currentColor"
               viewBox="0 0 24 24"
@@ -97,7 +97,7 @@ export function CustomTitleBar({ center, overlay = false, sidebarToggle = true }
             <BrandMark size={20} />
           </span>
         )}
-        {!overlay && <span className="text-[12.5px] font-medium text-[#a09d96]">OpenLLM Studio</span>}
+        {!overlay && <span className="text-[12.5px] font-medium text-ink-muted">OpenLLM Studio</span>}
       </div>
 
       {center !== undefined ? (
@@ -110,9 +110,9 @@ export function CustomTitleBar({ center, overlay = false, sidebarToggle = true }
       )}
 
       <div className="flex items-center pl-1">
-        <WindowButton label="Minimize" hoverClass="group-hover/win:bg-[#d4a843]" onClick={handleMinimize} />
-        <WindowButton label="Maximize" hoverClass="group-hover/win:bg-[#7ac090]" onClick={handleMaximize} />
-        <WindowButton label="Close" hoverClass="group-hover/win:bg-[#E07070]" onClick={handleClose} />
+        <WindowButton label="Minimize" hoverClass="group-hover/win:bg-warning" onClick={handleMinimize} />
+        <WindowButton label="Maximize" hoverClass="group-hover/win:bg-signal" onClick={handleMaximize} />
+        <WindowButton label="Close" hoverClass="group-hover/win:bg-coral-soft" onClick={handleClose} />
       </div>
     </div>
   );

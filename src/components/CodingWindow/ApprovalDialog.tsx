@@ -62,8 +62,8 @@ const TIER_INFO: Record<ApprovalTier, TierInfo> = {
   'read-only': {
     label: 'Read-only',
     consequence: 'Reads files or output. Nothing in your project changes.',
-    chip: 'bg-[rgba(122,192,144,0.14)] text-[#7ac090]',
-    frame: 'border-[rgba(193,95,60,0.3)]',
+    chip: 'bg-canvas-elevated text-signal',
+    frame: 'border-coral-tint',
     icon: (
       <svg {...ICON_PROPS}>
         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
@@ -74,8 +74,8 @@ const TIER_INFO: Record<ApprovalTier, TierInfo> = {
   'workspace-write': {
     label: 'Workspace write',
     consequence: 'Creates, edits or deletes files inside this project.',
-    chip: 'bg-[rgba(212,168,67,0.14)] text-[#d4a843]',
-    frame: 'border-[rgba(193,95,60,0.3)]',
+    chip: 'bg-canvas-elevated text-warning',
+    frame: 'border-coral-tint',
     icon: (
       <svg {...ICON_PROPS}>
         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
@@ -85,8 +85,8 @@ const TIER_INFO: Record<ApprovalTier, TierInfo> = {
   network: {
     label: 'Network',
     consequence: 'Sends or fetches data over the internet. Data leaves this machine.',
-    chip: 'bg-[rgba(193,95,60,0.14)] text-[#D47A5A]',
-    frame: 'border-[rgba(193,95,60,0.3)]',
+    chip: 'bg-coral-tint text-coral-soft',
+    frame: 'border-coral-tint',
     icon: (
       <svg {...ICON_PROPS}>
         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3.055 11H5a2 2 0 012 2v1a2 2 0 002 2 2 2 0 012 2v2.945M8 3.935V5.5A2.5 2.5 0 0010.5 8h.5a2 2 0 012 2 2 2 0 104 0 2 2 0 012-2h1.064M15 20.488V18a2 2 0 012-2h3.064" />
@@ -96,8 +96,8 @@ const TIER_INFO: Record<ApprovalTier, TierInfo> = {
   dangerous: {
     label: 'Dangerous',
     consequence: 'Could delete data or change your system. Read the command before you allow it.',
-    chip: 'bg-[rgba(224,112,112,0.14)] text-[#e07070]',
-    frame: 'border-[rgba(224,112,112,0.6)]',
+    chip: 'bg-accent-crail-tint text-coral-soft',
+    frame: 'border-hairline-coral',
     icon: (
       <svg {...ICON_PROPS}>
         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
@@ -177,7 +177,7 @@ export function ApprovalDialog({ request, onResolve }: ApprovalDialogProps): Rea
   }, [dangerous]);
 
   const secondaryBtn =
-    'click-scale flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12.5px] font-medium text-[#a09d96] transition-colors hover:bg-[rgba(250,249,245,0.08)] hover:text-[#faf9f5] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]';
+    'click-scale flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12.5px] font-medium text-ink-muted transition-colors hover:bg-canvas-hairline hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral';
 
   return (
     <div
@@ -186,7 +186,7 @@ export function ApprovalDialog({ request, onResolve }: ApprovalDialogProps): Rea
       aria-label={`Approval needed: ${request.title}`}
       className={`overflow-hidden ${
         dangerous
-          ? 'rounded-[20px] border bg-[radial-gradient(120%_140%_at_0%_0%,rgba(224,112,112,0.16)_0%,transparent_60%),linear-gradient(180deg,rgba(37,35,32,0.7)_0%,rgba(31,30,27,0.95)_100%)] shadow-[0_18px_40px_-20px_rgba(224,112,112,0.5)]'
+          ? 'rounded-[20px] border bg-canvas-surface shadow-glow-sm'
           : 'panel-warm !rounded-[20px]'
       } ${info.frame}`}
       data-testid="approval-dialog"
@@ -197,53 +197,53 @@ export function ApprovalDialog({ request, onResolve }: ApprovalDialogProps): Rea
         </span>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <span className={`text-[12.5px] font-medium ${dangerous ? 'text-[#e07070]' : 'text-[#D47A5A]'}`}>Approval needed</span>
+            <span className={`text-[12.5px] font-medium ${dangerous ? 'text-coral-soft' : 'text-coral-soft'}`}>Approval needed</span>
             <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12px] font-medium ${info.chip}`}>
               {info.label}
             </span>
           </div>
-          <p className="mt-1 text-[16px] font-semibold leading-snug text-[#faf9f5]">{request.title}</p>
+          <p className="mt-1 text-[16px] font-semibold leading-snug text-ink">{request.title}</p>
         </div>
       </div>
       <div className="space-y-2.5 px-5 pb-4 pt-2.5">
-        <p className="text-[14px] leading-relaxed text-[#a09d96]">{request.description}</p>
+        <p className="text-[14px] leading-relaxed text-ink-muted">{request.description}</p>
         {(request.displayCommand || request.command) && (
-          <code className="mt-1 block max-h-32 overflow-auto rounded-xl border border-[rgba(250,249,245,0.06)] bg-[#0e0e0d] px-3.5 py-3 font-mono text-[12.5px] leading-relaxed text-[#faf9f5] break-all">
+          <code className="mt-1 block max-h-32 overflow-auto rounded-xl border border-canvas-hairline bg-canvas-inset px-3.5 py-3 font-mono text-[12.5px] leading-relaxed text-ink break-all">
             {request.displayCommand || request.command}
           </code>
         )}
         {preview && (
-          <div className="mt-2 overflow-hidden rounded-xl border border-[rgba(250,249,245,0.08)] bg-[#0e0e0d]">
-            <div className="bg-[rgba(250,249,245,0.04)] px-3.5 py-2 text-[12.5px] font-medium text-[#a09d96]">
+          <div className="mt-2 overflow-hidden rounded-xl border border-canvas-hairline bg-canvas-inset">
+            <div className="bg-canvas-hairline px-3.5 py-2 text-[12.5px] font-medium text-ink-muted">
               Proposed {preview.path ? `change · ${preview.path}` : 'change'}
             </div>
             {preview.kind === 'replacement' ? (
               <div className="max-h-52 overflow-auto font-mono text-[12.5px] leading-relaxed">
-                <pre className="m-0 whitespace-pre-wrap break-words bg-[rgba(224,112,112,0.08)] px-3.5 py-2 text-[#e7aaaa]">
+                <pre className="m-0 whitespace-pre-wrap break-words bg-accent-crail-tint px-3.5 py-2 text-coral-soft">
                   {preview.before ? `- ${preview.before}` : '- (empty)'}
                 </pre>
-                <pre className="m-0 whitespace-pre-wrap break-words bg-[rgba(122,192,144,0.09)] px-3.5 py-2 text-[#b4ffcd]">
+                <pre className="m-0 whitespace-pre-wrap break-words bg-canvas-elevated px-3.5 py-2 text-signal">
                   {preview.after ? `+ ${preview.after}` : '+ (empty)'}
                 </pre>
               </div>
             ) : (
-              <pre className="m-0 max-h-52 overflow-auto whitespace-pre-wrap break-words px-3.5 py-2.5 font-mono text-[12.5px] leading-relaxed text-[#e8e4dc]">
+              <pre className="m-0 max-h-52 overflow-auto whitespace-pre-wrap break-words px-3.5 py-2.5 font-mono text-[12.5px] leading-relaxed text-ink-soft">
                 {preview.kind === 'content' ? preview.content : preview.patch}
               </pre>
             )}
           </div>
         )}
-        <p className={`pt-0.5 text-[13px] ${dangerous ? 'text-[#f0a0a0]' : 'text-[#a09d96]'}`}>{info.consequence}</p>
+        <p className={`pt-0.5 text-[13px] ${dangerous ? 'text-coral-soft' : 'text-ink-muted'}`}>{info.consequence}</p>
       </div>
-      <div className="flex flex-wrap items-center gap-2.5 border-t border-[rgba(250,249,245,0.07)] bg-[rgba(14,14,13,0.25)] px-5 py-3.5">
+      <div className="flex flex-wrap items-center gap-2.5 border-t border-canvas-hairline bg-canvas-inset px-5 py-3.5">
         <button
           type="button"
           onClick={() => onResolve('allow')}
           aria-label="Allow once"
           title={dangerous ? 'Run this once' : `Run this once (${IS_MAC ? '⌘' : 'Ctrl'}+Enter)`}
-          className={`click-scale flex items-center gap-2.5 rounded-xl px-5 py-2.5 text-[14px] font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C15F3C] ${
+          className={`click-scale flex items-center gap-2.5 rounded-xl px-5 py-2.5 text-[14px] font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral ${
             dangerous
-              ? 'border border-[rgba(224,112,112,0.5)] bg-[rgba(224,112,112,0.08)] text-[#e07070] hover:bg-[rgba(224,112,112,0.16)]'
+              ? 'border border-hairline-coral bg-accent-crail-tint text-coral-soft hover:bg-accent-crail-tint'
               : 'btn-primary !px-5 !py-2.5 !text-[14px]'
           }`}
         >
@@ -255,7 +255,7 @@ export function ApprovalDialog({ request, onResolve }: ApprovalDialogProps): Rea
           onClick={() => onResolve('deny')}
           aria-label="Deny"
           title="Reject. The agent will try a different approach (Esc)"
-          className={`click-scale btn-secondary !px-5 !py-2.5 !text-[14px] !font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C15F3C] ${
+          className={`click-scale btn-secondary !px-5 !py-2.5 !text-[14px] !font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral ${
             dangerous ? '!bg-[rgba(250,249,245,0.1)]' : ''
           }`}
         >

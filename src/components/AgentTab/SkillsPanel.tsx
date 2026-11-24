@@ -89,7 +89,7 @@ export function SkillsPanel({
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-full text-[12px] text-[#6c6a64]">
+      <div className="flex items-center justify-center h-full text-[12px] text-ink-faint">
         <div className="flex items-center gap-2">
           <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
             <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
@@ -104,15 +104,15 @@ export function SkillsPanel({
   if (error) {
     return (
       <div className="flex flex-col items-center justify-center h-full px-6 text-center">
-        <div className="w-12 h-12 rounded-xl bg-[rgba(224,112,112,0.06)] flex items-center justify-center mb-3">
-          <SkillsIcon className="w-5 h-5 text-[#e07070]" />
+        <div className="w-12 h-12 rounded-xl bg-accent-crail-tint flex items-center justify-center mb-3">
+          <SkillsIcon className="w-5 h-5 text-coral-soft" />
         </div>
-        <p className="text-[13px] text-[#a09d96] mb-1.5">Failed to load skills</p>
-        <p className="text-[11px] text-[#6c6a64] max-w-[220px] break-words">{error}</p>
+        <p className="text-[13px] text-ink-muted mb-1.5">Failed to load skills</p>
+        <p className="text-[11px] text-ink-faint max-w-[220px] break-words">{error}</p>
         <button
           type="button"
           onClick={() => setReloadKey((key) => key + 1)}
-          className="mt-3 px-3 py-1.5 rounded-lg bg-[rgba(250,249,245,0.06)] text-[11px] font-medium text-[#a09d96] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.1)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+          className="mt-3 px-3 py-1.5 rounded-lg bg-canvas-hairline text-[11px] font-medium text-ink-muted hover:text-ink hover:bg-[rgba(250,249,245,0.1)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
         >
           Retry
         </button>
@@ -123,20 +123,20 @@ export function SkillsPanel({
   if (skills.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center h-full px-6 text-center">
-        <div className="w-12 h-12 rounded-xl bg-[rgba(250,249,245,0.03)] flex items-center justify-center mb-3">
-          <SkillsIcon className="w-5 h-5 text-[#6c6a64]" />
+        <div className="w-12 h-12 rounded-xl bg-canvas-hairline flex items-center justify-center mb-3">
+          <SkillsIcon className="w-5 h-5 text-ink-faint" />
         </div>
-        <p className="text-[13px] text-[#6c6a64] mb-1.5">No skills in this project.</p>
-        <p className="text-[11px] text-[#6c6a64] max-w-[220px] mb-3">
+        <p className="text-[13px] text-ink-faint mb-1.5">No skills in this project.</p>
+        <p className="text-[11px] text-ink-faint max-w-[220px] mb-3">
           Create or import global skills, then add them to the project. Prompt with{' '}
-          <span className="font-mono text-[#6c6a64]">use the skill-id skill to…</span>
+          <span className="font-mono text-ink-faint">use the skill-id skill to…</span>
         </p>
         <div className="flex flex-col gap-1.5 w-full max-w-[200px]">
           {onBrowseGlobalSkills && (
             <button
               type="button"
               onClick={onBrowseGlobalSkills}
-              className="px-3 py-1.5 rounded-[10px] text-[12px] font-medium bg-[#C15F3C] text-[#ffffff] hover:bg-[#A84E2F] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+              className="px-3 py-1.5 rounded-[10px] text-[12px] font-medium bg-coral text-ink hover:bg-coral-strong transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
             >
               Browse skills
             </button>
@@ -145,7 +145,7 @@ export function SkillsPanel({
             <button
               type="button"
               onClick={onNewSkill}
-              className="px-3 py-1.5 rounded-[10px] text-[12px] font-medium text-[#e8e4dc] border border-[rgba(250,249,245,0.12)] hover:bg-[rgba(250,249,245,0.06)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+              className="px-3 py-1.5 rounded-[10px] text-[12px] font-medium text-ink-soft border border-canvas-hairline-strong hover:bg-canvas-hairline transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
             >
               New skill
             </button>
@@ -165,7 +165,7 @@ export function SkillsPanel({
             <button
               type="button"
               onClick={onBrowseGlobalSkills}
-              className="flex-1 px-2 py-1 rounded-md text-[10px] font-medium bg-[rgba(250,249,245,0.05)] text-[#a09d96] border border-[rgba(250,249,245,0.08)] hover:text-[#e8e4dc]"
+              className="flex-1 px-2 py-1 rounded-md text-[10px] font-medium bg-canvas-hairline text-ink-muted border border-canvas-hairline hover:text-ink-soft"
             >
               Import / browse
             </button>
@@ -174,7 +174,7 @@ export function SkillsPanel({
             <button
               type="button"
               onClick={onNewSkill}
-              className="flex-1 px-2 py-1 rounded-md text-[10px] font-medium bg-[#C15F3C]/12 text-[#C15F3C] border border-[#C15F3C]/20"
+              className="flex-1 px-2 py-1 rounded-md text-[10px] font-medium bg-coral/12 text-coral border border-coral/20"
             >
               + New
             </button>
@@ -182,7 +182,7 @@ export function SkillsPanel({
         </div>
       )}
       {hasLegacySkills && (
-        <div className="px-2 py-1.5 mb-1 text-[11px] text-[#E0A85F] bg-[rgba(224,168,95,0.08)] rounded-lg leading-[1.4]">
+        <div className="px-2 py-1.5 mb-1 text-[11px] text-warning bg-[rgba(224,168,95,0.08)] rounded-lg leading-[1.4]">
           Found skills in the old <span className="font-mono">.kimchi/skills</span>. Move them to{' '}
           <span className="font-mono">.openllm/skills</span> to use them.
         </div>
@@ -199,8 +199,8 @@ export function SkillsPanel({
                 aria-label={`${isSelected ? 'Enable' : 'Disable'} skill ${skill.name}`}
                 className={`w-full flex items-start gap-2 px-2 py-2 rounded-lg text-left border transition-colors ${
                   isSelected
-                    ? 'bg-[rgba(224,112,112,0.06)] border-[rgba(224,112,112,0.18)] hover:bg-[rgba(224,112,112,0.10)]'
-                    : 'bg-[rgba(122,192,144,0.06)] border-[rgba(122,192,144,0.18)] hover:bg-[rgba(122,192,144,0.10)]'
+                    ? 'bg-accent-crail-tint border-hairline-coral hover:bg-accent-crail-tint'
+                    : 'bg-canvas-elevated border-hairline-strong hover:bg-canvas-elevated'
                 }`}
                 title={skill.description}
               >
@@ -208,16 +208,16 @@ export function SkillsPanel({
                   <div
                     className={`w-4 h-4 rounded flex items-center justify-center border ${
                       isSelected
-                        ? 'bg-[#e07070] border-[#e07070]'
-                        : 'bg-[#7ac090] border-[#7ac090]'
+                        ? 'bg-coral-soft border-coral-soft'
+                        : 'bg-signal border-signal'
                     }`}
                   >
                     {isSelected ? (
-                      <svg className="w-3 h-3 text-[#1a1a18]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={3}>
+                      <svg className="w-3 h-3 text-ink" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={3}>
                         <path strokeLinecap="round" strokeLinejoin="round" d="M6 6l12 12M18 6L6 18" />
                       </svg>
                     ) : (
-                      <svg className="w-3 h-3 text-[#1a1a18]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={3}>
+                      <svg className="w-3 h-3 text-ink" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={3}>
                         <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
                       </svg>
                     )}
@@ -226,26 +226,26 @@ export function SkillsPanel({
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
                     <span className={`text-[12px] font-medium truncate ${
-                      isSelected ? 'text-[#e8e4dc] line-through decoration-[#e07070]' : 'text-[#e8e4dc]'
+                      isSelected ? 'text-ink-soft line-through decoration-coral-soft' : 'text-ink-soft'
                     }`}>
                       {skill.name}
                     </span>
                     <span
                       className={`text-[11px] px-1.5 py-0.5 rounded-full font-medium ${
                         skill.source === 'vendor'
-                          ? 'bg-[rgba(122,192,144,0.10)] text-[#7ac090]'
-                          : 'bg-[rgba(224,168,95,0.10)] text-[#E0A85F]'
+                          ? 'bg-canvas-elevated text-signal'
+                          : 'bg-[rgba(224,168,95,0.10)] text-warning'
                       }`}
                     >
                       {skill.source}
                     </span>
                     <span className={`text-[11px] px-1.5 py-0.5 rounded-full font-medium ${
-                      isSelected ? 'bg-[rgba(224,112,112,0.12)] text-[#e07070]' : 'bg-[rgba(122,192,144,0.10)] text-[#7ac090]'
+                      isSelected ? 'bg-accent-crail-tint text-coral-soft' : 'bg-canvas-elevated text-signal'
                     }`}>
                       {isSelected ? 'Off' : 'On'}
                     </span>
                   </div>
-                  <p className="text-[11px] text-[#6c6a64] leading-[1.4] mt-0.5 line-clamp-2">
+                  <p className="text-[11px] text-ink-faint leading-[1.4] mt-0.5 line-clamp-2">
                     {skill.description}
                   </p>
                 </div>

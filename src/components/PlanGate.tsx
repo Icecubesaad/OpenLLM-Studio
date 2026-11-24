@@ -27,8 +27,8 @@ export function PlanGate({ feature, children }: { feature: keyof typeof FEATURE_
         <div className="flex min-w-0 flex-1 basis-[260px] items-center gap-3.5">
           <IconTile name="lock" />
           <div className="min-w-0">
-            <p className="text-[14px] font-semibold text-[#faf9f5]">Included with the {PLAN_LABEL[needed]} plan</p>
-            <p className="mt-0.5 max-w-[60ch] text-[13px] leading-relaxed text-[#a09d96]">You’re on the {PLAN_LABEL[current]} plan.</p>
+            <p className="text-[14px] font-semibold text-ink">Included with the {PLAN_LABEL[needed]} plan</p>
+            <p className="mt-0.5 max-w-[60ch] text-[13px] leading-relaxed text-ink-muted">You’re on the {PLAN_LABEL[current]} plan.</p>
           </div>
         </div>
         <Button onClick={() => setUpgradeBanner(feature)}>See what {PLAN_LABEL[needed]} includes</Button>

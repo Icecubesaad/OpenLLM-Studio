@@ -13,14 +13,14 @@ export function IntegrateStep({ intakeId, health, test, onCheckHealth, onTestCal
   return (
     <div className="space-y-4">
       <div className="grid gap-2 sm:grid-cols-2">
-        <div className="rounded-2xl border border-[rgba(250,249,245,0.07)] bg-[rgba(14,14,13,0.4)] p-4">
+        <div className="rounded-2xl border border-canvas-hairline bg-canvas-inset p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-[14px] font-semibold text-[#faf9f5]">Runtime health</h2>
+            <h2 className="text-[14px] font-semibold text-ink">Runtime health</h2>
             <Button size="sm" onClick={onCheckHealth} loading={health.status === 'loading'} data-testid="pas-check-health">
               Check health
             </Button>
           </div>
-          <p className="mt-2 text-[13px] text-[#a09d96]" role="status">
+          <p className="mt-2 text-[13px] text-ink-muted" role="status">
             {health.detail ??
               (health.status === 'loading'
                 ? 'Asking the runtime for its version…'
@@ -28,10 +28,10 @@ export function IntegrateStep({ intakeId, health, test, onCheckHealth, onTestCal
           </p>
         </div>
 
-        <div className="rounded-2xl border border-[rgba(250,249,245,0.07)] bg-[rgba(14,14,13,0.4)] p-4">
-          <h2 className="text-[14px] font-semibold text-[#faf9f5]">Tagged request</h2>
-          <p className="mt-2 text-[12.5px] leading-relaxed text-[#a09d96]">
-            Send <code className="font-mono text-[#f0c1b0]">X-OpenLLM-Intake: {intakeId || 'pending'}</code> with each request so receipts link back to this intake.
+        <div className="rounded-2xl border border-canvas-hairline bg-canvas-inset p-4">
+          <h2 className="text-[14px] font-semibold text-ink">Tagged request</h2>
+          <p className="mt-2 text-[12.5px] leading-relaxed text-ink-muted">
+            Send <code className="font-mono text-coral-soft">X-OpenLLM-Intake: {intakeId || 'pending'}</code> with each request so receipts link back to this intake.
           </p>
           <Button
             className="mt-3"
@@ -57,9 +57,9 @@ export function IntegrateStep({ intakeId, health, test, onCheckHealth, onTestCal
       )}
 
       {test.status === 'ready' && (
-        <div className="rounded-2xl border border-[rgba(122,192,144,0.24)] bg-[rgba(122,192,144,0.06)] p-4" role="status">
-          <p className="text-[14px] font-medium text-[#faf9f5]">Test call succeeded</p>
-          <p className="mt-1 text-[13px] leading-relaxed text-[#a09d96]">
+        <div className="rounded-2xl border border-hairline-strong bg-canvas-elevated p-4" role="status">
+          <p className="text-[14px] font-medium text-ink">Test call succeeded</p>
+          <p className="mt-1 text-[13px] leading-relaxed text-ink-muted">
             {test.detail ?? 'The runtime returned a response for the tagged request.'}
           </p>
         </div>
@@ -71,10 +71,10 @@ export function IntegrateStep({ intakeId, health, test, onCheckHealth, onTestCal
         </Notice>
       )}
 
-      <p className="text-[12.5px] leading-relaxed text-[#8a877f]">
+      <p className="text-[12.5px] leading-relaxed text-ink-faint">
         Want the pass criteria before you go live?{' '}
         <a
-          className="text-[#d47a5a] underline decoration-[rgba(212,122,90,0.4)] underline-offset-2 hover:text-[#f0c1b0] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+          className="text-coral-soft underline decoration-[rgba(212,122,90,0.4)] underline-offset-2 hover:text-coral-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
           href="https://github.com/openllm-studio/openllm-studio/tree/main/evals"
           target="_blank"
           rel="noreferrer"

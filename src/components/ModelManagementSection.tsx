@@ -83,7 +83,7 @@ export function ModelManagementSection() {
               }
             >
               {model.source === 'external' ? (
-                <span className="text-[12.5px] text-[#8a877f]">Remove its folder under Other model folders</span>
+                <span className="text-[12.5px] text-ink-faint">Remove its folder under Other model folders</span>
               ) : (
                 <Button variant="danger" size="sm" onClick={() => setPendingDelete(model.name)} aria-label={`Delete ${model.name}`}>
                   Delete

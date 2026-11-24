@@ -206,8 +206,8 @@ export function TeamAuditLog() {
   if (!isTeamOrAbove) {
     return (
       <div className="max-w-[480px] text-left">
-        <h1 className="font-display text-[28px] leading-[1.1] tracking-display text-[#faf9f5]">Audit log</h1>
-        <p className="mt-3 text-[13px] leading-relaxed text-[#a09d96]">
+        <h1 className="font-display text-[28px] leading-[1.1] tracking-display text-ink">Audit log</h1>
+        <p className="mt-3 text-[13px] leading-relaxed text-ink-muted">
           A tamper-evident record of every agent action across your team, included with the Team and Enterprise plans.
         </p>
         <div className="mt-5">
@@ -300,17 +300,17 @@ export function TeamAuditLog() {
       )}
 
       {loading && events.length === 0 ? (
-        <p className="border-y border-[rgba(250,249,245,0.07)] py-6 text-[13px] text-[#a09d96]" role="status">
+        <p className="border-y border-canvas-hairline py-6 text-[13px] text-ink-muted" role="status">
           Loading audit events…
         </p>
       ) : events.length === 0 ? (
-        <p className="border-y border-[rgba(250,249,245,0.07)] py-6 text-[13px] text-[#a09d96]">
+        <p className="border-y border-canvas-hairline py-6 text-[13px] text-ink-muted">
           {error ? 'No events could be loaded.' : filtered ? 'No events match these filters.' : 'No audit events yet. They appear as people use the agent.'}
         </p>
       ) : (
         <TableShell caption="Audit events">
           <thead>
-            <tr className="border-b border-[rgba(250,249,245,0.07)]">
+            <tr className="border-b border-canvas-hairline">
               <th className={thClass}>Time</th>
               <th className={thClass}>Severity</th>
               <th className={thClass}>Event</th>
@@ -320,26 +320,26 @@ export function TeamAuditLog() {
               <th className={thClass}>Integrity</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-[rgba(250,249,245,0.06)]">
+          <tbody className="divide-y divide-canvas-hairline">
             {events.map((event) => {
               const label = LABELS[event.event_type] ?? event.event_type.replace(/_/g, ' ');
               const details = formatDetails(event.details);
               const verifyState = verification[event.id];
               return (
                 <tr key={event.id} className="align-top">
-                  <td className={`${tdClass} whitespace-nowrap tabular-nums text-[12px] text-[#a09d96]`}>{formatTimestamp(event.timestamp)}</td>
+                  <td className={`${tdClass} whitespace-nowrap tabular-nums text-[12px] text-ink-muted`}>{formatTimestamp(event.timestamp)}</td>
                   <td className={tdClass}>
                     <StatusPill tone={SEVERITY_TONE[event.severity] ?? 'neutral'}>{event.severity}</StatusPill>
                   </td>
                   <td className={tdClass}>{label}</td>
                   <td className={`${tdClass} text-[12px]`}>{event.user_id ?? '—'}</td>
-                  <td className={`${tdClass} max-w-[140px] truncate font-mono text-[11px] text-[#a09d96]`} title={event.session_id ?? undefined}>
+                  <td className={`${tdClass} max-w-[140px] truncate font-mono text-[11px] text-ink-muted`} title={event.session_id ?? undefined}>
                     {event.session_id ?? '—'}
                   </td>
                   <td className={`${tdClass} max-w-[280px]`}>
                     <details>
-                      <summary className="cursor-pointer text-[12px] text-[#a09d96] hover:text-[#e8e4dc]">View details</summary>
-                      <pre className="mt-1.5 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-md bg-[#0e0e0d] p-2 font-mono text-[11px] text-[#a09d96]">{details}</pre>
+                      <summary className="cursor-pointer text-[12px] text-ink-muted hover:text-ink-soft">View details</summary>
+                      <pre className="mt-1.5 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-md bg-canvas-inset p-2 font-mono text-[11px] text-ink-muted">{details}</pre>
                     </details>
                   </td>
                   <td className={tdClass}>
@@ -350,16 +350,16 @@ export function TeamAuditLog() {
                         title={event.integrity_hash}
                         className={
                           verifyState === true
-                            ? 'inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12px] font-medium text-[#7ac090] focus-visible:rounded-md'
+                            ? 'inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12px] font-medium text-signal focus-visible:rounded-md'
                             : verifyState === false
-                              ? 'inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12px] font-medium text-[#e07070] focus-visible:rounded-md'
-                              : 'inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12px] font-medium text-[#a09d96] hover:text-[#faf9f5] focus-visible:rounded-md'
+                              ? 'inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12px] font-medium text-coral-soft focus-visible:rounded-md'
+                              : 'inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12px] font-medium text-ink-muted hover:text-ink focus-visible:rounded-md'
                         }
                       >
                         {verifyState === true ? 'Verified' : verifyState === false ? 'Mismatch' : 'Verify'}
                       </button>
                     ) : (
-                      <span className="text-[#6c6a64]">—</span>
+                      <span className="text-ink-faint">—</span>
                     )}
                   </td>
                 </tr>
@@ -370,12 +370,12 @@ export function TeamAuditLog() {
       )}
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-        <p className="text-[12px] text-[#a09d96]">Exports include a hash for each event and one for the whole file, so auditors can check them.</p>
+        <p className="text-[12px] text-ink-muted">Exports include a hash for each event and one for the whole file, so auditors can check them.</p>
         <div className="flex items-center gap-2">
           <Button size="sm" onClick={() => setPagination((p) => ({ ...p, offset: Math.max(0, p.offset - p.limit) }))} disabled={pagination.offset === 0 || loading}>
             Previous
           </Button>
-          <span className="text-[12px] tabular-nums text-[#a09d96]">Page {pagination.offset / pagination.limit + 1}</span>
+          <span className="text-[12px] tabular-nums text-ink-muted">Page {pagination.offset / pagination.limit + 1}</span>
           <Button size="sm" onClick={() => setPagination((p) => ({ ...p, offset: p.offset + p.limit }))} disabled={events.length < pagination.limit || loading}>
             Next
           </Button>

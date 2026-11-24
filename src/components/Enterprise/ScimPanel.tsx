@@ -66,7 +66,7 @@ export function ScimPanel() {
         </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-3 rounded-xl border border-[rgba(250,249,245,0.08)] bg-[rgba(14,14,13,0.4)] p-4">
+      <div className="flex flex-wrap items-center gap-3 rounded-xl border border-canvas-hairline bg-canvas-inset p-4">
         <Button
           variant={status?.enabled ? 'danger' : 'primary'}
           data-testid="scim-toggle"
@@ -76,7 +76,7 @@ export function ScimPanel() {
         >
           {status?.enabled ? 'Disable SCIM' : 'Enable SCIM'}
         </Button>
-        <span className="text-[12.5px] text-[#a09d96]" data-testid="scim-status-detail">
+        <span className="text-[12.5px] text-ink-muted" data-testid="scim-status-detail">
           {loading ? 'Loading SCIM status…' : status?.enabled
             ? 'Inbound SCIM provisioning is active.'
             : 'Inbound SCIM provisioning is inactive.'}
@@ -84,17 +84,17 @@ export function ScimPanel() {
       </div>
 
       {status?.endpoint && (
-        <p className="mt-3 text-[12px] text-[#8a877f]">
-          Endpoint: <span className="font-mono text-[#a09d96]">{status.endpoint}</span>
+        <p className="mt-3 text-[12px] text-ink-faint">
+          Endpoint: <span className="font-mono text-ink-muted">{status.endpoint}</span>
         </p>
       )}
       {status?.lastSyncAt && (
-        <p className="mt-1 text-[12px] text-[#8a877f]" data-testid="scim-last-sync">
+        <p className="mt-1 text-[12px] text-ink-faint" data-testid="scim-last-sync">
           Last sync: {formatTimestamp(status.lastSyncAt)}
         </p>
       )}
       {status?.lastError && (
-        <p className="mt-1 text-[12px] text-[#ec8a86]" data-testid="scim-last-error">{status.lastError}</p>
+        <p className="mt-1 text-[12px] text-coral-soft" data-testid="scim-last-error">{status.lastError}</p>
       )}
     </Section>
   );

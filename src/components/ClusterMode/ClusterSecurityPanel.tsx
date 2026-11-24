@@ -73,8 +73,8 @@ export function ClusterSecurityPanel() {
   return (
     <div>
       <div className="mb-6">
-        <h3 className="text-[16px] font-semibold text-[#faf9f5]">Cluster Security</h3>
-        <p className="mt-1 text-[12px] leading-relaxed text-[#a09d96]">Encryption between nodes, and a record of who joined or left.</p>
+        <h3 className="text-[16px] font-semibold text-ink">Cluster Security</h3>
+        <p className="mt-1 text-[12px] leading-relaxed text-ink-muted">Encryption between nodes, and a record of who joined or left.</p>
       </div>
 
       {tlsError && (
@@ -98,7 +98,7 @@ export function ClusterSecurityPanel() {
           description={tlsState?.enabled ? 'Traffic between this host and its workers is encrypted.' : 'Traffic between nodes is not encrypted. Turn TLS on if your network isn’t fully trusted.'}
         >
           {tlsLoading && !tlsState ? (
-            <span className="text-[12px] text-[#a09d96]">Loading…</span>
+            <span className="text-[12px] text-ink-muted">Loading…</span>
           ) : (
             <StatusPill tone={tlsState?.enabled ? 'ok' : 'warn'}>{tlsState?.enabled ? 'Enabled' : 'Disabled'}</StatusPill>
           )}
@@ -112,12 +112,12 @@ export function ClusterSecurityPanel() {
           </Button>
         </SettingsRow>
         <SettingsRow title="Certificate fingerprint" description="Compare this with what a worker reports to confirm you’re talking to the right host.">
-          <span className="font-mono text-[12px] text-[#e8e4dc]" title={tlsState?.certFingerprint ?? ''}>
+          <span className="font-mono text-[12px] text-ink-soft" title={tlsState?.certFingerprint ?? ''}>
             {tlsLoading && !tlsState ? 'Loading…' : fingerprintPreview(tlsState?.certFingerprint ?? '')}
           </span>
         </SettingsRow>
         <SettingsRow title="Certificate expires">
-          <span className="text-[13px] tabular-nums text-[#e8e4dc]">{tlsState?.certExpiresAt ? formatTimestamp(tlsState.certExpiresAt) : 'No expiry available'}</span>
+          <span className="text-[13px] tabular-nums text-ink-soft">{tlsState?.certExpiresAt ? formatTimestamp(tlsState.certExpiresAt) : 'No expiry available'}</span>
         </SettingsRow>
       </SettingsGroup>
 
@@ -137,30 +137,30 @@ export function ClusterSecurityPanel() {
           </div>
         )}
         {auditLoading && auditEvents.length === 0 ? (
-          <p className="border-y border-[rgba(250,249,245,0.07)] py-6 text-[13px] text-[#a09d96]" role="status">
+          <p className="border-y border-canvas-hairline py-6 text-[13px] text-ink-muted" role="status">
             Loading audit log…
           </p>
         ) : auditEvents.length === 0 ? (
-          <p className="border-y border-[rgba(250,249,245,0.07)] py-6 text-[13px] text-[#a09d96]">No cluster events yet. They appear when workers join or leave.</p>
+          <p className="border-y border-canvas-hairline py-6 text-[13px] text-ink-muted">No cluster events yet. They appear when workers join or leave.</p>
         ) : (
           <TableShell caption="Cluster audit events">
             <thead>
-              <tr className="border-b border-[rgba(250,249,245,0.07)]">
+              <tr className="border-b border-canvas-hairline">
                 <th className={thClass}>Time</th>
                 <th className={thClass}>Level</th>
                 <th className={thClass}>Message</th>
                 <th className={thClass}>Actor</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[rgba(250,249,245,0.06)]">
+            <tbody className="divide-y divide-canvas-hairline">
               {auditEvents.map((event) => (
                 <tr key={event.id}>
-                  <td className={`${tdClass} whitespace-nowrap tabular-nums text-[12px] text-[#a09d96]`}>{formatTimestamp(event.timestamp)}</td>
+                  <td className={`${tdClass} whitespace-nowrap tabular-nums text-[12px] text-ink-muted`}>{formatTimestamp(event.timestamp)}</td>
                   <td className={tdClass}>
                     <StatusPill tone={LEVEL_TONE[event.level] ?? 'neutral'}>{event.level}</StatusPill>
                   </td>
                   <td className={tdClass}>{event.message}</td>
-                  <td className={`${tdClass} text-[12px] text-[#a09d96]`}>{event.actor ?? '—'}</td>
+                  <td className={`${tdClass} text-[12px] text-ink-muted`}>{event.actor ?? '—'}</td>
                 </tr>
               ))}
             </tbody>

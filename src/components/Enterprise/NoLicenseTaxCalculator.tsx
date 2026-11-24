@@ -184,35 +184,35 @@ export function NoLicenseTaxCalculator() {
       <div className="mt-5">
         <TableShell caption={`${years}-year total cost of ownership comparison`}>
           <thead>
-            <tr className="border-b border-[rgba(250,249,245,0.07)]">
+            <tr className="border-b border-canvas-hairline">
               <th className={thClass}>Line item</th>
               <th className={thClass}>With NIM</th>
               <th className={thClass}>Bare vLLM</th>
             </tr>
           </thead>
           <tbody>
-            <tr className="border-t border-[rgba(250,249,245,0.05)]">
+            <tr className="border-t border-canvas-hairline">
               <td className={tdClass}>Inference licence ({years} yr)</td>
               <td className={`${tdClass} tabular-nums`}>{usd(estimate.nimLicenseTotal)}</td>
               <td className={`${tdClass} tabular-nums`}>{usd(estimate.vllmLicenseTotal)}</td>
             </tr>
-            <tr className="border-t border-[rgba(250,249,245,0.05)]">
+            <tr className="border-t border-canvas-hairline">
               <td className={tdClass}>
                 Rented compute ({estimate.hourlyUsd.toFixed(2)}/GPU/hr at {Math.round(clamp(finite(utilizationPct, 0), 0, 100))}%)
               </td>
               <td className={`${tdClass} tabular-nums`}>{usd(estimate.rentedComputeTotal)}</td>
               <td className={`${tdClass} tabular-nums`}>{usd(estimate.rentedComputeTotal)}</td>
             </tr>
-            <tr className="border-t border-[rgba(250,249,245,0.05)]">
-              <td className={`${tdClass} font-medium text-[#faf9f5]`}>Total {years}-yr TCO</td>
-              <td className={`${tdClass} font-medium tabular-nums text-[#faf9f5]`}>{usd(estimate.nimTotalTco)}</td>
-              <td className={`${tdClass} font-medium tabular-nums text-[#faf9f5]`}>{usd(estimate.vllmTotalTco)}</td>
+            <tr className="border-t border-canvas-hairline">
+              <td className={`${tdClass} font-medium text-ink`}>Total {years}-yr TCO</td>
+              <td className={`${tdClass} font-medium tabular-nums text-ink`}>{usd(estimate.nimTotalTco)}</td>
+              <td className={`${tdClass} font-medium tabular-nums text-ink`}>{usd(estimate.vllmTotalTco)}</td>
             </tr>
           </tbody>
         </TableShell>
       </div>
 
-      <p className="mt-3 text-[12.5px] leading-relaxed text-[#a09d96]">
+      <p className="mt-3 text-[12.5px] leading-relaxed text-ink-muted">
         At {Math.round(clamp(finite(utilizationPct, 0), 0, 100))}% utilization the licence adds{' '}
         {estimate.effectiveLicensePerUsedHour === null
           ? 'no per-hour figure (no hours used)'

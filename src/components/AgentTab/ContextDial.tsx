@@ -42,7 +42,7 @@ export function ContextDial({ used, budget, size = 34 }: ContextDialProps) {
           cy={size / 2}
           r={r}
           fill="none"
-          stroke="rgba(250,249,245,0.08)"
+          stroke="canvas-hairline"
           strokeWidth={stroke}
         />
         <circle

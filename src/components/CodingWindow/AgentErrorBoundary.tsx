@@ -47,19 +47,19 @@ export class AgentErrorBoundary extends React.Component<AgentErrorBoundaryProps,
   render() {
     if (this.state.hasError) {
       return (
-        <div role="alert" className="flex flex-col items-center justify-center h-full bg-[#141413] p-8">
+        <div role="alert" className="flex flex-col items-center justify-center h-full bg-canvas p-8">
           <div className="panel max-w-md text-center space-y-4 p-8">
-            <div className="w-12 h-12 mx-auto rounded-full bg-[#C15F3C]/20 flex items-center justify-center">
-              <svg className="w-6 h-6 text-[#C15F3C]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <div className="w-12 h-12 mx-auto rounded-full bg-coral/20 flex items-center justify-center">
+              <svg className="w-6 h-6 text-coral" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L4.082 16.5c-.77.833.192 2.5 1.732 2.5z" />
               </svg>
             </div>
-            <h2 className="font-display text-[26px] font-semibold text-[#faf9f5]">Something went wrong</h2>
-            <p className="text-[14px] text-[#a09d96] leading-relaxed">
+            <h2 className="font-display text-[26px] font-semibold text-ink">Something went wrong</h2>
+            <p className="text-[14px] text-ink-muted leading-relaxed">
               The coding agent encountered an unexpected error. Your session data is preserved.
             </p>
             {this.state.error && (
-              <pre className="text-[12px] text-[#a09d96] bg-[#0e0e0d] rounded-xl p-3 text-left overflow-auto max-h-[120px] border border-[rgba(250,249,245,0.07)]">
+              <pre className="text-[12px] text-ink-muted bg-canvas-inset rounded-xl p-3 text-left overflow-auto max-h-[120px] border border-canvas-hairline">
                 {this.state.error.message}
               </pre>
             )}

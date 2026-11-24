@@ -182,21 +182,21 @@ export function SkillsBrowseDialog({
 
   return createPortal(
     <div className="fixed inset-0 z-[180] flex items-center justify-center bg-black/50 p-4">
-      <div role="dialog" aria-modal="true" aria-label="Browse skills" className="w-[560px] max-w-[92vw] max-h-[80vh] flex flex-col rounded-xl border border-[rgba(250,249,245,0.08)] bg-[#1a1a18] shadow-2xl overflow-hidden">
+      <div role="dialog" aria-modal="true" aria-label="Browse skills" className="w-[560px] max-w-[92vw] max-h-[80vh] flex flex-col rounded-xl border border-canvas-hairline bg-canvas-raised shadow-2xl overflow-hidden">
         {/* Header */}
-        <div className="flex flex-col gap-2 px-4 py-3 border-b border-[rgba(250,249,245,0.06)] flex-shrink-0">
+        <div className="flex flex-col gap-2 px-4 py-3 border-b border-canvas-hairline flex-shrink-0">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
-              <FilesIcon className="w-4 h-4 text-[#C15F3C] flex-shrink-0" />
-              <h2 className="text-[13px] font-medium text-[#faf9f5]">Skills</h2>
-              <span className="text-[10px] text-[#6c6a64] truncate">
+              <FilesIcon className="w-4 h-4 text-coral flex-shrink-0" />
+              <h2 className="text-[13px] font-medium text-ink">Skills</h2>
+              <span className="text-[10px] text-ink-faint truncate">
                 {skills.length} global · project uses <span className="font-mono">.openllm/skills</span>
               </span>
             </div>
             <button
               type="button"
               onClick={onClose}
-              className="click-scale p-1.5 rounded text-[#a09d96] hover:text-white hover:bg-[#252320] transition-colors flex-shrink-0"
+              className="click-scale p-1.5 rounded text-ink-muted hover:text-white hover:bg-canvas-elevated transition-colors flex-shrink-0"
               title="Close"
               aria-label="Close"
             >
@@ -214,7 +214,7 @@ export function SkillsBrowseDialog({
                   e.stopPropagation();
                   onNewSkill();
                 }}
-                className="click-scale px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-[#C15F3C]/15 text-[#C15F3C] hover:bg-[#C15F3C]/25 border border-[#C15F3C]/20 transition-colors"
+                className="click-scale px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-coral/15 text-coral hover:bg-coral/25 border border-coral/20 transition-colors"
                 title="Create a new project skill (.openllm/skills)"
               >
                 New skill
@@ -223,7 +223,7 @@ export function SkillsBrowseDialog({
             <button
               type="button"
               onClick={() => void handleImport()}
-              className="click-scale px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-[rgba(250,249,245,0.06)] text-[#a09d96] hover:bg-[rgba(250,249,245,0.12)] border border-[rgba(250,249,245,0.08)] transition-colors"
+              className="click-scale px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-canvas-hairline text-ink-muted hover:bg-canvas-hairline-strong border border-canvas-hairline transition-colors"
               title="Import a skill folder (Claude, Hermes, or generic)"
             >
               Import folder
@@ -231,7 +231,7 @@ export function SkillsBrowseDialog({
             <button
               type="button"
               onClick={() => void handleMigrate()}
-              className="click-scale px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-[rgba(250,249,245,0.06)] text-[#a09d96] hover:bg-[rgba(250,249,245,0.12)] border border-[rgba(250,249,245,0.08)] transition-colors"
+              className="click-scale px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-canvas-hairline text-ink-muted hover:bg-canvas-hairline-strong border border-canvas-hairline transition-colors"
               title="Migrate legacy ~/.kimchi/skills into OpenLLM skills"
             >
               Migrate legacy
@@ -241,8 +241,8 @@ export function SkillsBrowseDialog({
               onClick={() => setGhOpen((o) => !o)}
               className={`click-scale px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition-colors ${
                 ghOpen
-                  ? 'bg-[#C15F3C]/20 text-[#a09d96] border border-[#C15F3C]/30'
-                  : 'bg-[rgba(250,249,245,0.06)] text-[#a09d96] hover:bg-[rgba(250,249,245,0.12)] border border-[rgba(250,249,245,0.08)]'
+                  ? 'bg-coral/20 text-ink-muted border border-coral/30'
+                  : 'bg-canvas-hairline text-ink-muted hover:bg-canvas-hairline-strong border border-canvas-hairline'
               }`}
               title="Add a skill from a GitHub repo into .agents/skills"
             >
@@ -253,7 +253,7 @@ export function SkillsBrowseDialog({
 
         {/* GitHub marketplace — install skills from a repo into .agents/skills */}
         {ghOpen && (
-          <div className="px-4 py-3 border-b border-[rgba(250,249,245,0.06)] bg-[rgba(250,249,245,0.02)]">
+          <div className="px-4 py-3 border-b border-canvas-hairline bg-canvas-hairline">
             <div className="flex items-center gap-2">
               <input
                 value={ghRepo}
@@ -262,34 +262,34 @@ export function SkillsBrowseDialog({
                   if (e.key === 'Enter') void handleGhList();
                 }}
                 placeholder="owner/repo (e.g. juliusbrussee/caveman)"
-                className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[#141413] border border-[rgba(250,249,245,0.10)] text-[12px] text-[#e8e4dc] placeholder-[#6c6a64] outline-none focus:border-[#C15F3C]/50"
+                className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-canvas border border-canvas-hairline-strong text-[12px] text-ink-soft placeholder-ink-faint outline-none focus:border-coral/50"
                 aria-label="GitHub repo"
               />
               <button
                 type="button"
                 onClick={() => void handleGhList()}
                 disabled={ghLoading}
-                className="click-scale px-3 py-1.5 rounded-lg text-[11px] font-medium bg-[#C15F3C]/15 text-[#C15F3C] hover:bg-[#C15F3C]/25 border border-[#C15F3C]/20 transition-colors disabled:opacity-50"
+                className="click-scale px-3 py-1.5 rounded-lg text-[11px] font-medium bg-coral/15 text-coral hover:bg-coral/25 border border-coral/20 transition-colors disabled:opacity-50"
               >
                 {ghLoading ? 'Listing…' : 'List skills'}
               </button>
             </div>
             {ghError && (
-              <div className="mt-2 px-3 py-2 rounded-md bg-[#3a1f1f] border border-[#7a3030] text-[11px] text-[#ffb4b4] font-mono break-words">
+              <div className="mt-2 px-3 py-2 rounded-md bg-coral-tint border border-coral-strong text-[11px] text-coral-soft font-mono break-words">
                 {ghError}
               </div>
             )}
             {ghSkills && ghSkills.length > 0 && (
               <ul className="mt-2 space-y-1 max-h-40 overflow-y-auto">
                 {ghSkills.map((skill) => (
-                  <li key={skill.skillPath} className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-md bg-[rgba(250,249,245,0.03)] border border-[rgba(250,249,245,0.05)]">
-                    <span className="text-[12px] text-[#e8e4dc] font-mono truncate">{skill.name}</span>
-                    <span className="text-[10px] text-[#6c6a64] font-mono truncate max-w-[45%]">{skill.skillPath}</span>
+                  <li key={skill.skillPath} className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-md bg-canvas-hairline border border-canvas-hairline">
+                    <span className="text-[12px] text-ink-soft font-mono truncate">{skill.name}</span>
+                    <span className="text-[10px] text-ink-faint font-mono truncate max-w-[45%]">{skill.skillPath}</span>
                     <button
                       type="button"
                       onClick={() => void handleGhInstall(skill)}
                       disabled={ghInstalling === skill.name}
-                      className="click-scale px-2 py-1 rounded-md text-[10px] font-medium bg-[rgba(122,192,144,0.15)] text-[#7ac090] hover:bg-[rgba(122,192,144,0.25)] border border-[rgba(122,192,144,0.20)] transition-colors disabled:opacity-50 flex-shrink-0"
+                      className="click-scale px-2 py-1 rounded-md text-[10px] font-medium bg-canvas-elevated text-signal hover:bg-canvas-elevated border border-hairline-strong transition-colors disabled:opacity-50 flex-shrink-0"
                     >
                       {ghInstalling === skill.name ? 'Installing…' : 'Install'}
                     </button>
@@ -297,7 +297,7 @@ export function SkillsBrowseDialog({
                 ))}
               </ul>
             )}
-            <p className="mt-2 text-[10px] text-[#6c6a64]">
+            <p className="mt-2 text-[10px] text-ink-faint">
               Installs into <span className="font-mono">.agents/skills/&lt;name&gt;/</span> and records the source in{' '}
               <span className="font-mono">skills-lock.json</span>.
             </p>
@@ -307,7 +307,7 @@ export function SkillsBrowseDialog({
         {/* Body */}
         <div className="flex-1 min-h-0 overflow-y-auto p-2">
           {loading && (
-            <div className="flex items-center justify-center h-32 text-[12px] text-[#6c6a64]">
+            <div className="flex items-center justify-center h-32 text-[12px] text-ink-faint">
               <svg className="w-4 h-4 animate-spin mr-2" fill="none" viewBox="0 0 24 24">
                 <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
                 <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
@@ -317,17 +317,17 @@ export function SkillsBrowseDialog({
           )}
 
           {!loading && error && (
-            <div className="mx-2 mb-2 px-3 py-2 rounded-md bg-[#3a1f1f] border border-[#7a3030] text-[11px] text-[#ffb4b4] font-mono">
+            <div className="mx-2 mb-2 px-3 py-2 rounded-md bg-coral-tint border border-coral-strong text-[11px] text-coral-soft font-mono">
               {error}
             </div>
           )}
 
           {!loading && !error && skills.length === 0 && (
             <div className="flex flex-col items-center justify-center h-40 px-6 text-center">
-              <FilesIcon className="w-8 h-8 text-[#6c6a64] mb-3" />
-              <p className="text-[13px] text-[#6c6a64] mb-1">No global skills found</p>
-              <p className="text-[11px] text-[#6c6a64] max-w-[300px] leading-relaxed">
-                Use <span className="text-[#C15F3C] font-medium">New skill</span> to author a global skill the agent
+              <FilesIcon className="w-8 h-8 text-ink-faint mb-3" />
+              <p className="text-[13px] text-ink-faint mb-1">No global skills found</p>
+              <p className="text-[11px] text-ink-faint max-w-[300px] leading-relaxed">
+                Use <span className="text-coral font-medium">New skill</span> to author a global skill the agent
                 can use in every project, or Import folder / Migrate legacy.
               </p>
             </div>
@@ -345,35 +345,35 @@ export function SkillsBrowseDialog({
                     data-skill-id={skill.id}
                     className={`flex items-start gap-2 px-2 py-2 rounded-lg border transition-colors ${
                       highlighted
-                        ? 'border-[#C15F3C]/40 bg-[rgba(193,95,60,0.10)]'
-                        : 'border-[rgba(250,249,245,0.05)] bg-[rgba(250,249,245,0.02)]'
+                        ? 'border-coral/40 bg-coral-tint'
+                        : 'border-canvas-hairline bg-canvas-hairline'
                     }`}
                   >
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2">
-                        <span className="text-[12px] font-medium text-[#e8e4dc] truncate">
+                        <span className="text-[12px] font-medium text-ink-soft truncate">
                           {skill.name}
                         </span>
                         {highlighted && (
-                          <span className="text-[11px] px-1.5 py-0.5 rounded-full bg-[rgba(122,192,144,0.15)] text-[#7ac090] font-medium">
+                          <span className="text-[11px] px-1.5 py-0.5 rounded-full bg-canvas-elevated text-signal font-medium">
                             just created
                           </span>
                         )}
                         {skill.category ? (
-                          <span className="text-[11px] px-1.5 py-0.5 rounded-full bg-[rgba(122,192,144,0.10)] text-[#7ac090] font-medium">
+                          <span className="text-[11px] px-1.5 py-0.5 rounded-full bg-canvas-elevated text-signal font-medium">
                             {skill.category}
                           </span>
                         ) : (
-                          <span className="text-[11px] px-1.5 py-0.5 rounded-full bg-[rgba(193,95,60,0.10)] text-[#C15F3C] font-medium">
+                          <span className="text-[11px] px-1.5 py-0.5 rounded-full bg-coral-tint text-coral font-medium">
                             global
                           </span>
                         )}
                       </div>
-                      <p className="text-[11px] text-[#6c6a64] leading-[1.4] mt-0.5 line-clamp-2">
+                      <p className="text-[11px] text-ink-faint leading-[1.4] mt-0.5 line-clamp-2">
                         {skill.description || skill.id}
                       </p>
                       {highlighted && (
-                        <p className="text-[10px] text-[#7ac090] mt-1 font-mono">
+                        <p className="text-[10px] text-signal mt-1 font-mono">
                           Prompt: use the {skill.id} skill to …
                         </p>
                       )}
@@ -384,10 +384,10 @@ export function SkillsBrowseDialog({
                       onClick={() => handleAdd(skill)}
                       className={`click-scale flex-shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition-all ${
                         alreadyAdded
-                          ? 'bg-[#7ac090]/15 text-[#7ac090] cursor-default'
+                          ? 'bg-signal/15 text-signal cursor-default'
                           : busy
-                          ? 'bg-[rgba(250,249,245,0.06)] text-[#6c6a64] cursor-wait'
-                          : 'bg-[#C15F3C]/15 text-[#C15F3C] hover:bg-[#C15F3C]/25 border border-[#C15F3C]/20'
+                          ? 'bg-canvas-hairline text-ink-faint cursor-wait'
+                          : 'bg-coral/15 text-coral hover:bg-coral/25 border border-coral/20'
                       }`}
                       title={alreadyAdded ? 'Already added' : 'Add to project'}
                     >
@@ -409,14 +409,14 @@ export function SkillsBrowseDialog({
         </div>
 
         {/* Footer */}
-        <div className="px-4 py-2 border-t border-[rgba(250,249,245,0.06)] flex items-center justify-between flex-shrink-0">
-          <span className="text-[10px] text-[#6c6a64]">
+        <div className="px-4 py-2 border-t border-canvas-hairline flex items-center justify-between flex-shrink-0">
+          <span className="text-[10px] text-ink-faint">
             Copies <span className="font-mono">SKILL.md</span> + docs into your project
           </span>
           <button
             type="button"
             onClick={onClose}
-            className="click-scale px-3 py-1.5 rounded-lg text-[12px] font-medium bg-[rgba(250,249,245,0.06)] text-[#a09d96] hover:bg-[rgba(250,249,245,0.10)] transition-colors"
+            className="click-scale px-3 py-1.5 rounded-lg text-[12px] font-medium bg-canvas-hairline text-ink-muted hover:bg-canvas-hairline-strong transition-colors"
           >
             Done
           </button>
@@ -426,8 +426,8 @@ export function SkillsBrowseDialog({
           <div
             className={`absolute bottom-4 left-1/2 -translate-x-1/2 px-4 py-2 rounded-md shadow-2xl border text-[12px] font-mono z-50 ${
               toast.kind === 'error'
-                ? 'bg-[#3a1f1f] border-[#7a3030] text-[#ffb4b4]'
-                : 'bg-[rgba(95,211,179,0.10)] border-[rgba(95,211,179,0.3)] text-[#b4ffcd]'
+                ? 'bg-coral-tint border-coral-strong text-coral-soft'
+                : 'bg-[rgba(95,211,179,0.10)] border-[rgba(95,211,179,0.3)] text-signal'
             }`}
             role="status"
           >

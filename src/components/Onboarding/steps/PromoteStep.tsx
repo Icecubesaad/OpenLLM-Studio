@@ -44,11 +44,11 @@ export function PromoteStep({
         </Notice>
       )}
 
-      <div className="rounded-2xl border border-[rgba(250,249,245,0.07)] bg-[rgba(14,14,13,0.4)] p-4">
+      <div className="rounded-2xl border border-canvas-hairline bg-canvas-inset p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-[14px] font-semibold text-[#faf9f5]">Deploy bundle</h2>
-            <p className="mt-0.5 text-[12.5px] text-[#a09d96]">A portable copy of the decision and its policy.</p>
+            <h2 className="text-[14px] font-semibold text-ink">Deploy bundle</h2>
+            <p className="mt-0.5 text-[12.5px] text-ink-muted">A portable copy of the decision and its policy.</p>
           </div>
           <Button
             size="sm"
@@ -61,7 +61,7 @@ export function PromoteStep({
           </Button>
         </div>
         {bundle && (
-          <p className="mt-3 break-all font-mono text-[12px] text-[#a09d96]" data-testid="pas-bundle-path">
+          <p className="mt-3 break-all font-mono text-[12px] text-ink-muted" data-testid="pas-bundle-path">
             {bundle.manifest_path}, sha256 {shortHash(bundle.files[0]?.sha256, 12, 6)}
           </p>
         )}
@@ -74,14 +74,14 @@ export function PromoteStep({
         )}
       </div>
 
-      <div className="rounded-2xl border border-[rgba(250,249,245,0.07)] bg-[rgba(14,14,13,0.4)] p-4">
+      <div className="rounded-2xl border border-canvas-hairline bg-canvas-inset p-4">
         <div className="grid gap-2 sm:grid-cols-2">
           <Limit label="Namespace" value={`private-prod/${artifact?.intake.owner || 'owner'}`} />
           <Limit label="Quota" value="2M tokens, 300 req/min" />
         </div>
         {!prodKey ? (
           <div className="mt-3">
-            <p className="mb-3 text-[12.5px] leading-relaxed text-[#a09d96]">
+            <p className="mb-3 text-[12.5px] leading-relaxed text-ink-muted">
               Production uses its own key and namespace. The sandbox key cannot be reused here.
             </p>
             <Button variant="primary" onClick={onCreateProdKey} loading={prodStatus === 'loading'} data-testid="pas-create-prod-key">
@@ -102,13 +102,13 @@ export function PromoteStep({
             )}
           </div>
         ) : (
-          <div className="mt-3 rounded-xl border border-[rgba(122,192,144,0.24)] bg-[rgba(122,192,144,0.06)] p-3.5">
+          <div className="mt-3 rounded-xl border border-hairline-strong bg-canvas-elevated p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-[13.5px] font-medium text-[#faf9f5]">Production key created</p>
+              <p className="text-[13.5px] font-medium text-ink">Production key created</p>
               <Button size="sm" onClick={() => onCopy(prodKey.key)} data-testid="pas-copy-prod-key">Copy key</Button>
             </div>
-            <p className="mt-1 text-[12px] text-[#a09d96]">Shown once only. Copy it before you leave this step.</p>
-            <code className="mt-3 block break-all rounded-lg bg-[rgba(0,0,0,0.3)] px-3 py-2 font-mono text-[12.5px] text-[#f0c1b0]" data-testid="pas-prod-key">
+            <p className="mt-1 text-[12px] text-ink-muted">Shown once only. Copy it before you leave this step.</p>
+            <code className="mt-3 block break-all rounded-lg bg-[rgba(0,0,0,0.3)] px-3 py-2 font-mono text-[12.5px] text-coral-soft" data-testid="pas-prod-key">
               {prodKey.key}
             </code>
             <dl className="mt-3 grid gap-2 sm:grid-cols-2" data-testid="pas-prod-receipt">
@@ -118,7 +118,7 @@ export function PromoteStep({
               <Row label="Approval intake" value={artifact?.intake.id ?? ''} mono />
               <Row label="Retention" value="90 days" />
             </dl>
-            <p className="mt-2 text-[12px] leading-relaxed text-[#8a877f]">
+            <p className="mt-2 text-[12px] leading-relaxed text-ink-faint">
               Receipt above ties this key to the approval record. Keep the correlation ID for audit.
             </p>
           </div>
@@ -130,9 +130,9 @@ export function PromoteStep({
 
 function Row({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
   return (
-    <div className="rounded-xl border border-[rgba(250,249,245,0.06)] bg-[rgba(250,249,245,0.03)] px-3.5 py-2.5">
-      <dt className="text-[12px] text-[#a09d96]">{label}</dt>
-      <dd className={`mt-1 truncate text-[13px] text-[#faf9f5] ${mono ? 'font-mono text-[12px]' : ''}`}>
+    <div className="rounded-xl border border-canvas-hairline bg-canvas-hairline px-3.5 py-2.5">
+      <dt className="text-[12px] text-ink-muted">{label}</dt>
+      <dd className={`mt-1 truncate text-[13px] text-ink ${mono ? 'font-mono text-[12px]' : ''}`}>
         {value || '—'}
       </dd>
     </div>
@@ -141,9 +141,9 @@ function Row({ label, value, mono }: { label: string; value: string; mono?: bool
 
 function Limit({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-xl border border-[rgba(250,249,245,0.06)] bg-[rgba(250,249,245,0.03)] px-3.5 py-2.5">
-      <p className="text-[12px] text-[#a09d96]">{label}</p>
-      <p className="mt-1 truncate font-mono text-[12.5px] text-[#faf9f5]">{value}</p>
+    <div className="rounded-xl border border-canvas-hairline bg-canvas-hairline px-3.5 py-2.5">
+      <p className="text-[12px] text-ink-muted">{label}</p>
+      <p className="mt-1 truncate font-mono text-[12.5px] text-ink">{value}</p>
     </div>
   );
 }

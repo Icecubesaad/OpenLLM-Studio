@@ -1,16 +1,12 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-import "@fontsource/inter/300.css";
-import "@fontsource/inter/400.css";
-import "@fontsource/inter/500.css";
-import "@fontsource/inter/600.css";
-import "@fontsource/inter/700.css";
+// The Notary's Ledger: one workhorse humanist sans, mono reserved for hashes/code.
+import "@fontsource/public-sans/400.css";
+import "@fontsource/public-sans/500.css";
+import "@fontsource/public-sans/600.css";
+import "@fontsource/public-sans/700.css";
 import "@fontsource/jetbrains-mono/400.css";
 import "@fontsource/jetbrains-mono/500.css";
-import "@fontsource/jetbrains-mono/600.css";
-import "@fontsource/eb-garamond/400.css";
-import "@fontsource/eb-garamond/500.css";
-import "@fontsource/eb-garamond/400-italic.css";
 import "./lib/monaco-setup";
 import App from "./App";
 import { ErrorBoundary } from "./components/ErrorBoundary";

@@ -1,0 +1,80 @@
+import { useCallback, useEffect, useState } from 'react';
+import { verifyAuditChain } from '../lib/tauri';
+
+type RailState = { checked: number; valid: boolean; signatureValid: boolean; rootHash: string | null; error: string | null };
+
+const SEAL_COUNT = 8;
+
+function shortHash(value: string | null): string {
+  if (!value) return '———';
+  return `${value.slice(0, 4)}…${value.slice(-4)}`;
+}
+
+/** The Notary's Ledger signature move: the signed chain stamped down the work area. */
+export function ProofRail() {
+  const [state, setState] = useState<RailState>({ checked: 0, valid: false, signatureValid: false, rootHash: null, error: null });
+  const [refreshing, setRefreshing] = useState(false);
+
+  const refresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      const result = await verifyAuditChain();
+      setState({
+        checked: Number(result.checked ?? 0),
+        valid: Boolean(result.valid),
+        signatureValid: Boolean(result.signature_valid),
+        rootHash: result.root_hash ?? null,
+        error: null,
+      });
+    } catch (error) {
+      setState((prev) => ({ ...prev, error: error instanceof Error ? error.message : String(error) }));
+    } finally {
+      setRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => { void refresh(); }, [refresh]);
+
+  const status = state.error ? 'unavailable' : state.valid && state.signatureValid && state.checked > 0 ? 'verified' : state.checked > 0 ? 'pending' : 'empty';
+
+  return (
+    <aside
+      className="proof-rail hidden w-[60px] shrink-0 flex-col items-center gap-3 py-4 lg:flex"
+      aria-label="Signed evidence chain"
+      data-testid="proof-rail"
+    >
+      <span className="text-[10px] leading-none text-ink-muted" style={{ writingMode: 'vertical-rl' }}>proof</span>
+      <div className="flex flex-col items-center gap-2" role="list" aria-label={`Chain state: ${status}`}>
+        {Array.from({ length: SEAL_COUNT }, (_, index) => {
+          const filled = state.checked > index;
+          const sealState = filled ? (status === 'verified' ? 'verified' : 'pending') : index === Math.min(state.checked, SEAL_COUNT - 1) && state.checked > 0 ? 'current' : 'empty';
+          return (
+            <span
+              role="listitem"
+              key={index}
+              className="proof-rail-seal"
+              data-state={sealState}
+              aria-label={`Receipt ${index + 1}: ${sealState}`}
+              title={`Receipt ${index + 1}`}
+            />
+          );
+        })}
+      </div>
+      <button
+        type="button"
+        onClick={() => void refresh()}
+        disabled={refreshing}
+        className="mt-auto min-h-11 rounded-cta border border-hairline-strong px-2 text-[11px] text-ink-soft transition-colors duration-150 hover:bg-canvas-surface disabled:opacity-50"
+        aria-label="Verify signed receipt chain"
+      >
+        {refreshing ? '…' : 'Verify'}
+      </button>
+      <span className="font-mono text-[9px] tracking-tight text-ink-faint" title={state.rootHash ?? undefined}>
+        {shortHash(state.rootHash)}
+      </span>
+      {state.error && <span className="sr-only" role="alert">{state.error}</span>}
+    </aside>
+  );
+}
+
+export default ProofRail;

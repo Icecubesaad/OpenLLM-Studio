@@ -1534,7 +1534,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
      ──────────────────────────────────────────────────────── */
   if (!workspaceRoot) {
     return (
-      <div className="flex-1 flex bg-[#141413]">
+      <div className="flex-1 flex bg-canvas">
         <SessionSidebar
           workspaceRoot={null}
           sessions={[]}
@@ -1654,7 +1654,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
   );
 
   return (
-    <div className="relative flex-1 flex flex-col min-h-0 h-full overflow-hidden bg-[#141413]">
+    <div className="relative flex-1 flex flex-col min-h-0 h-full overflow-hidden bg-canvas">
       <div className="relative flex-1 flex min-h-0 overflow-hidden">
         {appSidebarOpen && (
           <SessionSidebar
@@ -1719,9 +1719,9 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
                       panel's session-load signal) so the user stays oriented
                       during async message hydration. */}
                   {chatLoading && hasActiveConversation && (
-                    <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#141413]" data-testid="chat-loading-overlay">
-                      <div className="flex flex-col items-center gap-3 text-[#6c6a64]">
-                        <div className="w-5 h-5 border-2 border-[#C15F3C] border-t-transparent rounded-full animate-spin" />
+                    <div className="absolute inset-0 z-30 flex items-center justify-center bg-canvas" data-testid="chat-loading-overlay">
+                      <div className="flex flex-col items-center gap-3 text-ink-faint">
+                        <div className="w-5 h-5 border-2 border-coral border-t-transparent rounded-full animate-spin" />
                         <p className="text-[13px]">Loading conversation…</p>
                       </div>
                     </div>
@@ -1732,13 +1732,13 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
                       <div
                         role="alert"
                         data-testid="chat-load-error"
-                        className="flex items-start gap-3 rounded-[10px] border border-[rgba(224,112,112,0.3)] bg-[#1f1e1b] px-3.5 py-3 text-[12px] text-[#e8e4dc] shadow-[0_8px_24px_-8px_rgba(0,0,0,0.6)]"
+                        className="flex items-start gap-3 rounded-[10px] border border-hairline-coral bg-canvas-surface px-3.5 py-3 text-[12px] text-ink-soft shadow-glow-sm"
                       >
                         <p className="flex-1 min-w-0 leading-relaxed">{chatLoadError}</p>
                         <button
                           type="button"
                           onClick={() => setChatLoadError(null)}
-                          className="shrink-0 rounded text-[12px] font-medium text-[#a09d96] hover:text-[#faf9f5] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+                          className="shrink-0 rounded text-[12px] font-medium text-ink-muted hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                           aria-label="Dismiss load error"
                         >
                           Dismiss
@@ -1807,9 +1807,9 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
             </div>
           )}
           {showTerminal && (
-            <div style={{ height: terminalHeight }} className="flex-shrink-0 border-t border-[rgba(250,249,245,0.07)] relative">
+            <div style={{ height: terminalHeight }} className="flex-shrink-0 border-t border-canvas-hairline relative">
               <div
-                className="absolute top-0 left-0 right-0 h-1.5 cursor-ns-resize hover:bg-[rgba(193,95,60,0.5)] focus-visible:bg-[rgba(193,95,60,0.5)] z-20 transition-colors group"
+                className="absolute top-0 left-0 right-0 h-1.5 cursor-ns-resize hover:bg-coral-tint focus-visible:bg-coral-tint z-20 transition-colors group"
                 onPointerDown={handleTerminalResize}
                 role="separator"
                 aria-orientation="horizontal"
@@ -1828,7 +1828,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
                   }
                 }}
               >
-                <div className="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-0.5 mt-0.5 bg-[rgba(250,249,245,0.08)] group-hover:bg-[rgba(250,249,245,0.2)] transition-colors rounded-full" />
+                <div className="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-0.5 mt-0.5 bg-canvas-hairline group-hover:bg-[rgba(250,249,245,0.2)] transition-colors rounded-full" />
               </div>
               <TerminalPanel workspaceRoot={workspaceRoot ?? ''} visible={showTerminal} />
             </div>
@@ -1836,11 +1836,11 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
         </div>
         {!mcpPageOpen && rightPanelOpen && (
           <div 
-            className="flex-shrink-0 h-full min-h-0 min-w-0 max-w-[85%] overflow-hidden overflow-x-hidden bg-[#1a1a18] border-l border-[rgba(250,249,245,0.07)] relative flex max-[1099px]:absolute max-[1099px]:inset-y-0 max-[1099px]:right-0 max-[1099px]:z-30 max-[1099px]:shadow-[-12px_0_32px_-12px_rgba(0,0,0,0.7)]"
+            className="flex-shrink-0 h-full min-h-0 min-w-0 max-w-[85%] overflow-hidden overflow-x-hidden bg-canvas-raised border-l border-canvas-hairline relative flex max-[1099px]:absolute max-[1099px]:inset-y-0 max-[1099px]:right-0 max-[1099px]:z-30 max-[1099px]:shadow-glow-sm"
             style={{ width: inspectorWidth }}
           >
             <div
-              className="absolute left-0 top-0 bottom-0 w-1 cursor-ew-resize hover:bg-[rgba(193,95,60,0.5)] focus-visible:bg-[rgba(193,95,60,0.5)] z-10 transition-colors"
+              className="absolute left-0 top-0 bottom-0 w-1 cursor-ew-resize hover:bg-coral-tint focus-visible:bg-coral-tint z-10 transition-colors"
               onPointerDown={handleInspectorResize}
               role="separator"
               aria-orientation="vertical"

@@ -74,14 +74,14 @@ function ControlRow({
   footer?: ReactNode;
 }) {
   return (
-    <div className="border-t border-[rgba(250,249,245,0.06)] py-4 first:border-t-0">
+    <div className="border-t border-canvas-hairline py-4 first:border-t-0">
       <div className="flex items-baseline justify-between gap-4">
-        <label htmlFor={id} className="text-[14px] font-medium text-[#f1ede5]">
+        <label htmlFor={id} className="text-[14px] font-medium text-ink">
           {title}
         </label>
-        {readout && <span className="chip font-mono tabular-nums !text-[#faf9f5]">{readout}</span>}
+        {readout && <span className="chip font-mono tabular-nums !text-ink">{readout}</span>}
       </div>
-      {description && <p className="mt-1 max-w-[64ch] text-[13px] leading-relaxed text-[#a09d96]">{description}</p>}
+      {description && <p className="mt-1 max-w-[64ch] text-[13px] leading-relaxed text-ink-muted">{description}</p>}
       <div className="mt-3.5">{children}</div>
       {footer}
     </div>
@@ -93,16 +93,16 @@ function FitMeter({ used, budget, label }: { used: number; budget: number; label
   const tone = ratio > 1 ? 'danger' : ratio > 0.75 ? 'warn' : 'ok';
   const bar =
     tone === 'danger'
-      ? 'bg-[linear-gradient(90deg,#c25a5a,#e07070)]'
+      ? 'bg-coral'
       : tone === 'warn'
-        ? 'bg-[linear-gradient(90deg,#b88f2f,#d4a843)]'
-        : 'bg-[linear-gradient(90deg,#c15f3c,#d47a5a)]';
+        ? 'bg-warning'
+        : 'bg-coral';
   return (
     <div className="mt-4">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-3 text-[13px]">
-        <span className="text-[#a09d96]">
-          Estimated cache: <span className="font-mono tabular-nums text-[#e8e4dc]">{used.toFixed(1)} GB</span> of{' '}
-          <span className="font-mono tabular-nums text-[#e8e4dc]">{budget.toFixed(1)} GB</span> {label}
+        <span className="text-ink-muted">
+          Estimated cache: <span className="font-mono tabular-nums text-ink-soft">{used.toFixed(1)} GB</span> of{' '}
+          <span className="font-mono tabular-nums text-ink-soft">{budget.toFixed(1)} GB</span> {label}
         </span>
         <StatusPill tone={tone === 'ok' ? 'ok' : tone}>{tone === 'danger' ? 'Too large' : tone === 'warn' ? 'Tight' : 'Fits'}</StatusPill>
       </div>
@@ -112,11 +112,11 @@ function FitMeter({ used, budget, label }: { used: number; budget: number; label
         aria-valuemin={0}
         aria-valuemax={Math.round(budget * 10) / 10}
         aria-valuenow={Math.round(Math.min(used, budget) * 10) / 10}
-        className="h-2 overflow-hidden rounded-full bg-[rgba(250,249,245,0.08)] shadow-[inset_0_1px_2px_rgba(0,0,0,0.4)]"
+        className="h-2 overflow-hidden rounded-full bg-canvas-hairline shadow-glow-sm"
       >
         <div className={cx('h-full rounded-full', bar)} style={{ width: `${Math.min(100, ratio * 100)}%` }} />
       </div>
-      <p className="mt-2 text-[12.5px] text-[#8a877f]">Rough estimate for the context cache only. The model’s own weights need memory on top.</p>
+      <p className="mt-2 text-[12.5px] text-ink-faint">Rough estimate for the context cache only. The model’s own weights need memory on top.</p>
     </div>
   );
 }
@@ -249,8 +249,8 @@ export function OptimizationSettingsSection({ settings: rawSettings, hardwareInf
                   className={cx(
                     'h-8 rounded-full px-3.5 font-mono text-[12px] tabular-nums transition-colors focus-visible:rounded-full motion-reduce:transition-none disabled:opacity-50',
                     settings.num_ctx === n
-                      ? 'bg-[rgba(193,95,60,0.2)] text-[#faf9f5] shadow-[inset_0_0_0_1px_rgba(193,95,60,0.5)]'
-                      : 'bg-[rgba(250,249,245,0.06)] text-[#b3b0a8] hover:bg-[rgba(250,249,245,0.1)] hover:text-[#faf9f5]',
+                      ? 'bg-coral-tint text-ink shadow-[inset_0_0_0_1px_coral-tint]'
+                      : 'bg-canvas-hairline text-ink-dim hover:bg-[rgba(250,249,245,0.1)] hover:text-ink',
                   )}
                 >
                   {formatTokens(n)}
@@ -271,7 +271,7 @@ export function OptimizationSettingsSection({ settings: rawSettings, hardwareInf
             title="Cache precision"
             description="Stores the context cache in fewer bits to free memory for a longer context, at a small cost in quality. 8-bit is a safe first step."
           >
-            <label className="flex items-center gap-2 text-[12px] text-[#a09d96]">
+            <label className="flex items-center gap-2 text-[12px] text-ink-muted">
               Keys
               <Select value={settings.cache_type_k} disabled={disabled} onChange={(e) => set('cache_type_k', e.target.value)} className="w-[150px]">
                 {CACHE_OPTIONS.map((o) => (
@@ -281,7 +281,7 @@ export function OptimizationSettingsSection({ settings: rawSettings, hardwareInf
                 ))}
               </Select>
             </label>
-            <label className="flex items-center gap-2 text-[12px] text-[#a09d96]">
+            <label className="flex items-center gap-2 text-[12px] text-ink-muted">
               Values
               <Select value={settings.cache_type_v} disabled={disabled} onChange={(e) => set('cache_type_v', e.target.value)} className="w-[150px]">
                 {CACHE_OPTIONS.map((o) => (
@@ -433,7 +433,7 @@ export function OptimizationSettingsSection({ settings: rawSettings, hardwareInf
                 }}
                 className="w-28 text-right font-mono tabular-nums"
               />
-              <span className="text-[12px] text-[#a09d96]">layers</span>
+              <span className="text-[12px] text-ink-muted">layers</span>
             </SettingsRow>
             <SettingsRow
               title="Micro-batch size"
@@ -454,7 +454,7 @@ export function OptimizationSettingsSection({ settings: rawSettings, hardwareInf
                 }}
                 className="w-28 text-right font-mono tabular-nums"
               />
-              <span className="text-[12px] text-[#a09d96]">tokens</span>
+              <span className="text-[12px] text-ink-muted">tokens</span>
             </SettingsRow>
           </SettingsGroup>
         )}
@@ -467,10 +467,10 @@ export function OptimizationSettingsSection({ settings: rawSettings, hardwareInf
         description={`Measure real speed before and after you change something. Runs llama-bench${runtimeVer ? ` (${runtimeVer})` : ''} on a model file you choose.`}
       >
         <BorderBeam size="line" colorVariant="sunset" theme="dark" active={benchBusy && !reduceMotion}>
-          <div className="rounded-2xl border border-[rgba(250,249,245,0.07)] bg-[rgba(14,14,13,0.4)] p-4 shadow-[inset_0_1px_2px_rgba(0,0,0,0.25)] sm:p-5">
+          <div className="rounded-2xl border border-canvas-hairline bg-canvas-inset p-4 shadow-glow-sm sm:p-5">
             <div className="flex flex-wrap items-end gap-3">
               <div className="min-w-[220px] flex-1">
-                <label htmlFor="bench-model" className="mb-1.5 block text-[13px] font-medium text-[#e8e4dc]">
+                <label htmlFor="bench-model" className="mb-1.5 block text-[13px] font-medium text-ink-soft">
                   Model file
                 </label>
                 <TextInput
@@ -485,7 +485,7 @@ export function OptimizationSettingsSection({ settings: rawSettings, hardwareInf
                 />
               </div>
               <div>
-                <label htmlFor="bench-pp" className="mb-1.5 block text-[13px] font-medium text-[#e8e4dc]">
+                <label htmlFor="bench-pp" className="mb-1.5 block text-[13px] font-medium text-ink-soft">
                   Prompt tokens
                 </label>
                 <TextInput
@@ -499,7 +499,7 @@ export function OptimizationSettingsSection({ settings: rawSettings, hardwareInf
                 />
               </div>
               <div>
-                <label htmlFor="bench-tg" className="mb-1.5 block text-[13px] font-medium text-[#e8e4dc]">
+                <label htmlFor="bench-tg" className="mb-1.5 block text-[13px] font-medium text-ink-soft">
                   Generated tokens
                 </label>
                 <TextInput
@@ -518,7 +518,7 @@ export function OptimizationSettingsSection({ settings: rawSettings, hardwareInf
             </div>
 
             {benchBusy && (
-              <div className="mt-4 flex items-center gap-2 text-[13px] text-[#a09d96]" role="status">
+              <div className="mt-4 flex items-center gap-2 text-[13px] text-ink-muted" role="status">
                 <ThinkingOrb state="working" size={20} />
                 Loading the model and measuring. This takes a little while.
               </div>
@@ -536,24 +536,24 @@ export function OptimizationSettingsSection({ settings: rawSettings, hardwareInf
             {benchResult && (
               <div className="mt-4">
                 <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div className="rounded-2xl border border-[rgba(250,249,245,0.07)] bg-[rgba(250,249,245,0.04)] px-4 py-4">
-                    <dd className="font-display text-[30px] leading-none tabular-nums text-[#faf9f5]">
+                  <div className="rounded-2xl border border-canvas-hairline bg-canvas-hairline px-4 py-4">
+                    <dd className="font-display text-[30px] leading-none tabular-nums text-ink">
                       {benchResult.prompt_tok_s != null ? benchResult.prompt_tok_s.toFixed(1) : '—'}
-                      <span className="ml-1.5 font-sans text-[12px] font-normal text-[#a09d96]">tokens/s</span>
+                      <span className="ml-1.5 font-sans text-[12px] font-normal text-ink-muted">tokens/s</span>
                     </dd>
-                    <dt className="mt-2 text-[13px] text-[#a09d96]">Reading the prompt</dt>
+                    <dt className="mt-2 text-[13px] text-ink-muted">Reading the prompt</dt>
                   </div>
-                  <div className="rounded-2xl border border-[rgba(250,249,245,0.07)] bg-[rgba(250,249,245,0.04)] px-4 py-4">
-                    <dd className="font-display text-[30px] leading-none tabular-nums text-[#faf9f5]">
+                  <div className="rounded-2xl border border-canvas-hairline bg-canvas-hairline px-4 py-4">
+                    <dd className="font-display text-[30px] leading-none tabular-nums text-ink">
                       {benchResult.model_tok_s != null ? benchResult.model_tok_s.toFixed(1) : '—'}
-                      <span className="ml-1.5 font-sans text-[12px] font-normal text-[#a09d96]">tokens/s</span>
+                      <span className="ml-1.5 font-sans text-[12px] font-normal text-ink-muted">tokens/s</span>
                     </dd>
-                    <dt className="mt-2 text-[13px] text-[#a09d96]">Writing the reply</dt>
+                    <dt className="mt-2 text-[13px] text-ink-muted">Writing the reply</dt>
                   </div>
                 </dl>
                 <details className="mt-3">
-                  <summary className="cursor-pointer text-[13px] text-[#a09d96] hover:text-[#e8e4dc]">Raw output</summary>
-                  <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap rounded-xl bg-[#0e0e0d] p-3.5 font-mono text-[12px] text-[#a09d96]">{benchResult.raw}</pre>
+                  <summary className="cursor-pointer text-[13px] text-ink-muted hover:text-ink-soft">Raw output</summary>
+                  <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap rounded-xl bg-canvas-inset p-3.5 font-mono text-[12px] text-ink-muted">{benchResult.raw}</pre>
                 </details>
               </div>
             )}

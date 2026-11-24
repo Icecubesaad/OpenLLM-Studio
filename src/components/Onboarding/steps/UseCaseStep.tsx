@@ -60,7 +60,7 @@ export function UseCaseStep({ value, errors, onChange }: Props) {
       </div>
 
       <fieldset>
-        <legend className="mb-1.5 text-[13px] font-medium text-[#e8e4dc]">Data classification</legend>
+        <legend className="mb-1.5 text-[13px] font-medium text-ink-soft">Data classification</legend>
         <div className="grid gap-2 sm:grid-cols-3">
           {DATA_CLASSES.map((item) => (
             <ChoiceButton
@@ -76,7 +76,7 @@ export function UseCaseStep({ value, errors, onChange }: Props) {
       </fieldset>
 
       <fieldset>
-        <legend className="mb-1.5 text-[13px] font-medium text-[#e8e4dc]">Expected traffic</legend>
+        <legend className="mb-1.5 text-[13px] font-medium text-ink-soft">Expected traffic</legend>
         <div className="grid gap-2 sm:grid-cols-3">
           {TRAFFIC_LEVELS.map((item) => (
             <ChoiceButton
@@ -107,9 +107,9 @@ export function UseCaseStep({ value, errors, onChange }: Props) {
             </Select>
           )}
         </Field>
-        <div className="rounded-2xl border border-[rgba(250,249,245,0.07)] bg-[rgba(14,14,13,0.4)] px-4 py-3">
-          <p className="text-[13px] font-medium text-[#faf9f5]">Current baseline</p>
-          <p className="mt-0.5 text-[12px] leading-relaxed text-[#a09d96]">
+        <div className="rounded-2xl border border-canvas-hairline bg-canvas-inset px-4 py-3">
+          <p className="text-[13px] font-medium text-ink">Current baseline</p>
+          <p className="mt-0.5 text-[12px] leading-relaxed text-ink-muted">
             Three numbers give the review lane something to compare against. Use 0 if unknown.
           </p>
         </div>
@@ -166,14 +166,14 @@ function ChoiceButton({
       data-testid={testId}
       className={cx(
         'min-h-[64px] rounded-xl border px-3.5 py-2.5 text-left transition-colors',
-        'focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]',
+        'focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral',
         selected
-          ? 'border-[rgba(193,95,60,0.5)] bg-[rgba(193,95,60,0.12)]'
-          : 'border-[rgba(250,249,245,0.08)] bg-[rgba(250,249,245,0.03)] hover:border-[rgba(250,249,245,0.16)]',
+          ? 'border-coral-tint bg-coral-tint'
+          : 'border-canvas-hairline bg-canvas-hairline hover:border-canvas-hairline-strong',
       )}
     >
-      <span className="block text-[13.5px] font-medium text-[#faf9f5]">{label}</span>
-      <span className="mt-0.5 block text-[12px] leading-relaxed text-[#a09d96]">{detail}</span>
+      <span className="block text-[13.5px] font-medium text-ink">{label}</span>
+      <span className="mt-0.5 block text-[12px] leading-relaxed text-ink-muted">{detail}</span>
     </button>
   );
 }

@@ -27,10 +27,10 @@ export function McpMarketplaceTab({ installedNames, onInstall }: McpMarketplaceT
     <div className="flex flex-col h-full bg-transparent overflow-hidden">
       {/* Header */}
       <div className="px-4 py-3 flex items-center justify-between flex-shrink-0">
-        <h2 className="text-[13px] font-semibold text-[#e8e4dc] tracking-wide">
+        <h2 className="text-[13px] font-semibold text-ink-soft tracking-wide">
           Discover MCP servers
         </h2>
-        <div className="text-[10px] text-[#777] font-mono">
+        <div className="text-[10px] text-ink-muted font-mono">
           {filtered.length} of {all.length}
         </div>
       </div>
@@ -40,7 +40,7 @@ export function McpMarketplaceTab({ installedNames, onInstall }: McpMarketplaceT
         <label htmlFor="mcp-marketplace-search" className="sr-only">Search marketplace</label>
         <div className="relative">
           <svg
-            className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[#555] pointer-events-none"
+            className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-ink-muted pointer-events-none"
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
@@ -59,7 +59,7 @@ export function McpMarketplaceTab({ installedNames, onInstall }: McpMarketplaceT
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search marketplace..."
             spellCheck={false}
-            className="w-full bg-[rgba(250,249,245,0.03)] border border-[rgba(250,249,245,0.08)] focus:border-[#C15F3C] text-[12px] text-[#faf9f5] rounded-lg pl-8 pr-3 py-1.5 focus:outline-none placeholder-[#555] font-mono transition-colors"
+            className="w-full bg-canvas-hairline border border-canvas-hairline focus:border-coral text-[12px] text-ink rounded-lg pl-8 pr-3 py-1.5 focus:outline-none placeholder-ink-muted font-mono transition-colors"
           />
         </div>
       </div>
@@ -74,8 +74,8 @@ export function McpMarketplaceTab({ installedNames, onInstall }: McpMarketplaceT
             aria-pressed={category === c.id}
             className={`click-scale flex-shrink-0 px-2.5 py-1 rounded-md text-[11px] transition-all ${
               category === c.id
-                ? 'bg-[#C15F3C] text-[#ffffff]'
-                : 'bg-[#1f1e1b] text-[#a09d96] hover:text-white hover:bg-[#252320] border border-[rgba(250,249,245,0.06)]'
+                ? 'bg-coral text-ink'
+                : 'bg-canvas-surface text-ink-muted hover:text-white hover:bg-canvas-elevated border border-canvas-hairline'
             }`}
           >
             {c.label}
@@ -86,7 +86,7 @@ export function McpMarketplaceTab({ installedNames, onInstall }: McpMarketplaceT
       {/* Card grid */}
       <div className="flex-1 overflow-y-auto px-4 pb-4">
         {filtered.length === 0 ? (
-          <div className="px-4 py-10 text-center text-[#777] text-xs">
+          <div className="px-4 py-10 text-center text-ink-muted text-xs">
             No servers match your search.
           </div>
         ) : (

@@ -26,9 +26,9 @@ function fitFor(model: Model, hardware: HardwareInfo | null): Fit | null {
 }
 
 const TONE_CLASS: Record<Fit['tone'], string> = {
-  good: 'text-[#7ac090]',
-  warn: 'text-[#d4a843]',
-  bad: 'text-[#e07070]',
+  good: 'text-signal',
+  warn: 'text-warning',
+  bad: 'text-coral-soft',
 };
 
 export function MyLibrary({ active = true }: { active?: boolean }) {
@@ -60,7 +60,7 @@ export function MyLibrary({ active = true }: { active?: boolean }) {
   if (isLoading && installedModels.length === 0) {
     return (
       <div className="flex h-full items-center justify-center" role="status">
-        <div className="flex items-center gap-3 text-[13px] text-[#a09d96]">
+        <div className="flex items-center gap-3 text-[13px] text-ink-muted">
           <BrandMark size={22} spinning />
           Loading your models…
         </div>
@@ -84,22 +84,22 @@ export function MyLibrary({ active = true }: { active?: boolean }) {
 
       {installedModels.length === 0 ? (
         <div className="py-12">
-          <h2 className="font-display text-[24px] leading-tight text-[#faf9f5]">No models on this computer yet</h2>
-          <p className="mt-3 max-w-[52ch] text-[14px] leading-relaxed text-[#a09d96]">
+          <h2 className="font-display text-[24px] leading-tight text-ink">No models on this computer yet</h2>
+          <p className="mt-3 max-w-[52ch] text-[14px] leading-relaxed text-ink-muted">
             Download an open model and it runs here, offline. Not sure which one? We’ll suggest models that fit your hardware.
           </p>
           <div className="mt-6 flex flex-wrap items-center gap-3">
             <button
               type="button"
               onClick={() => window.dispatchEvent(new CustomEvent('openllm:show-model-wizard'))}
-              className="rounded-[10px] bg-[#C15F3C] px-4 py-2.5 text-[13px] font-medium text-[#ffffff] transition-colors hover:bg-[#A84E2F] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D47A5A]"
+              className="rounded-[10px] bg-coral px-4 py-2.5 text-[13px] font-medium text-ink transition-colors hover:bg-coral-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral-soft"
             >
               Recommend a model
             </button>
             <button
               type="button"
               onClick={() => window.dispatchEvent(new CustomEvent('openllm:show-model-search'))}
-              className="rounded-[10px] border border-[rgba(250,249,245,0.12)] px-4 py-2.5 text-[13px] text-[#faf9f5] transition-colors hover:bg-[#1f1e1b] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+              className="rounded-[10px] border border-canvas-hairline-strong px-4 py-2.5 text-[13px] text-ink transition-colors hover:bg-canvas-surface focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
             >
               Search Hugging Face
             </button>
@@ -107,7 +107,7 @@ export function MyLibrary({ active = true }: { active?: boolean }) {
         </div>
       ) : (
         <section aria-label="Installed models">
-          <div className="hidden grid-cols-[minmax(0,1fr)_88px_minmax(0,220px)_auto] gap-x-4 border-b border-[rgba(250,249,245,0.07)] pb-2 text-[12px] font-medium text-[#6c6a64] md:grid">
+          <div className="hidden grid-cols-[minmax(0,1fr)_88px_minmax(0,220px)_auto] gap-x-4 border-b border-canvas-hairline pb-2 text-[12px] font-medium text-ink-faint md:grid">
             <span>Model</span>
             <span className="text-right">Size</span>
             <span>Fit for this computer</span>
@@ -122,25 +122,25 @@ export function MyLibrary({ active = true }: { active?: boolean }) {
               return (
                 <li
                   key={model.name}
-                  className="grid grid-cols-1 items-center gap-x-4 gap-y-2 border-b border-[rgba(250,249,245,0.07)] py-3.5 md:grid-cols-[minmax(0,1fr)_88px_minmax(0,220px)_auto]"
+                  className="grid grid-cols-1 items-center gap-x-4 gap-y-2 border-b border-canvas-hairline py-3.5 md:grid-cols-[minmax(0,1fr)_88px_minmax(0,220px)_auto]"
                 >
                   <div className="min-w-0">
-                    <p className="truncate font-mono text-[13px] text-[#faf9f5]" title={model.name}>{model.name}</p>
-                    <p className="mt-0.5 flex flex-wrap items-center gap-x-3 text-[12px] text-[#6c6a64]">
+                    <p className="truncate font-mono text-[13px] text-ink" title={model.name}>{model.name}</p>
+                    <p className="mt-0.5 flex flex-wrap items-center gap-x-3 text-[12px] text-ink-faint">
                       {quant && <span className="font-mono">{quant}</span>}
                       {model.source === 'external' && <span>External folder</span>}
                       {!Number.isNaN(modified.getTime()) && <span>Added {modified.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}</span>}
                     </p>
                   </div>
-                  <p className="font-mono text-[12px] tabular-nums text-[#e8e4dc] md:text-right">{formatBytes(model.size)}</p>
-                  <p className={`text-[12px] ${fit ? TONE_CLASS[fit.tone] : 'text-[#6c6a64]'}`}>{fit ? fit.label : ''}</p>
+                  <p className="font-mono text-[12px] tabular-nums text-ink-soft md:text-right">{formatBytes(model.size)}</p>
+                  <p className={`text-[12px] ${fit ? TONE_CLASS[fit.tone] : 'text-ink-faint'}`}>{fit ? fit.label : ''}</p>
                   <div className="flex items-center justify-start gap-2 md:w-[176px] md:justify-end">
                     {confirming ? (
                       <>
                         <button
                           type="button"
                           onClick={() => { setPendingDelete(null); void deleteModel(model.name); }}
-                          className="rounded-md px-2.5 py-1.5 text-[12px] font-medium text-[#e07070] transition-colors hover:bg-[rgba(224,112,112,0.12)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#e07070]"
+                          className="rounded-md px-2.5 py-1.5 text-[12px] font-medium text-coral-soft transition-colors hover:bg-accent-crail-tint focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral-soft"
                           autoFocus
                         >
                           Delete file
@@ -148,7 +148,7 @@ export function MyLibrary({ active = true }: { active?: boolean }) {
                         <button
                           type="button"
                           onClick={() => setPendingDelete(null)}
-                          className="rounded-md px-2.5 py-1.5 text-[12px] text-[#a09d96] transition-colors hover:bg-[rgba(250,249,245,0.07)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+                          className="rounded-md px-2.5 py-1.5 text-[12px] text-ink-muted transition-colors hover:bg-canvas-hairline focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                         >
                           Cancel
                         </button>
@@ -160,7 +160,7 @@ export function MyLibrary({ active = true }: { active?: boolean }) {
                             type="button"
                             onClick={() => setPendingDelete(model.name)}
                             aria-label={`Delete ${model.name}`}
-                            className="rounded-md px-2.5 py-1.5 text-[12px] text-[#a09d96] transition-colors hover:bg-[rgba(250,249,245,0.07)] hover:text-[#e07070] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+                            className="rounded-md px-2.5 py-1.5 text-[12px] text-ink-muted transition-colors hover:bg-canvas-hairline hover:text-coral-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                           >
                             Delete
                           </button>
@@ -168,7 +168,7 @@ export function MyLibrary({ active = true }: { active?: boolean }) {
                         <button
                           type="button"
                           onClick={() => handleUseInChat(model.name)}
-                          className="rounded-md bg-[#C15F3C] px-3 py-1.5 text-[12px] font-medium text-[#ffffff] transition-colors hover:bg-[#A84E2F] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D47A5A]"
+                          className="rounded-md bg-coral px-3 py-1.5 text-[12px] font-medium text-ink transition-colors hover:bg-coral-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral-soft"
                         >
                           Use in chat
                         </button>

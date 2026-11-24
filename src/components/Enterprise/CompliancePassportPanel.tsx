@@ -27,45 +27,45 @@ import { formatTimestamp, shortHash } from './enterpriseUtils';
 
 /** Render unknown JSON without crashing when the backend adds new fields. */
 function JsonNode({ value, depth = 0 }: { value: unknown; depth?: number }): ReactNode {
-  if (value === null || value === undefined) return <span className="text-[#8a877f]">—</span>;
-  if (typeof value === 'string') return <span className="break-words text-[#e8e4dc]">{value}</span>;
+  if (value === null || value === undefined) return <span className="text-ink-faint">—</span>;
+  if (typeof value === 'string') return <span className="break-words text-ink-soft">{value}</span>;
   if (typeof value === 'number' || typeof value === 'boolean') {
-    return <span className="font-mono tabular-nums text-[#f0c1b0]">{String(value)}</span>;
+    return <span className="font-mono tabular-nums text-coral-soft">{String(value)}</span>;
   }
-  if (depth > 4) return <span className="font-mono text-[12px] text-[#8a877f]">[nested value]</span>;
+  if (depth > 4) return <span className="font-mono text-[12px] text-ink-faint">[nested value]</span>;
   if (Array.isArray(value)) {
-    if (value.length === 0) return <span className="text-[#8a877f]">empty</span>;
+    if (value.length === 0) return <span className="text-ink-faint">empty</span>;
     return (
       <ul className="ml-4 list-disc space-y-1">
         {value.slice(0, 100).map((item, i) => (
           <li key={i}><JsonNode value={item} depth={depth + 1} /></li>
         ))}
-        {value.length > 100 && <li className="text-[#8a877f]">…and {value.length - 100} more</li>}
+        {value.length > 100 && <li className="text-ink-faint">…and {value.length - 100} more</li>}
       </ul>
     );
   }
   if (typeof value === 'object') {
     const entries = Object.entries(value as Record<string, unknown>);
-    if (entries.length === 0) return <span className="text-[#8a877f]">empty</span>;
+    if (entries.length === 0) return <span className="text-ink-faint">empty</span>;
     return (
-      <dl className="ml-3 space-y-1 border-l border-[rgba(250,249,245,0.08)] pl-3">
+      <dl className="ml-3 space-y-1 border-l border-canvas-hairline pl-3">
         {entries.slice(0, 100).map(([key, val]) => (
           <div key={key} className="grid gap-1 sm:grid-cols-[minmax(120px,200px)_1fr] sm:gap-3">
-            <dt className="font-mono text-[12px] text-[#a09d96]">{key}</dt>
+            <dt className="font-mono text-[12px] text-ink-muted">{key}</dt>
             <dd className="min-w-0 text-[13px]"><JsonNode value={val} depth={depth + 1} /></dd>
           </div>
         ))}
-        {entries.length > 100 && <dt className="text-[#8a877f]">…and {entries.length - 100} more fields</dt>}
+        {entries.length > 100 && <dt className="text-ink-faint">…and {entries.length - 100} more fields</dt>}
       </dl>
     );
   }
-  return <span className="text-[#8a877f]">{String(value)}</span>;
+  return <span className="text-ink-faint">{String(value)}</span>;
 }
 
 function Field({ label, children }: { label: string; children: unknown }) {
   return (
-    <div className="rounded-2xl border border-[rgba(250,249,245,0.06)] bg-[rgba(14,14,13,0.35)] px-4 py-3">
-      <h4 className="mb-2 text-[12px] font-semibold uppercase tracking-wide text-[#a09d96]">{label}</h4>
+    <div className="rounded-2xl border border-canvas-hairline bg-canvas-inset px-4 py-3">
+      <h4 className="mb-2 text-[12px] font-semibold uppercase tracking-wide text-ink-muted">{label}</h4>
       <div className="text-[13px]"><JsonNode value={children} /></div>
     </div>
   );
@@ -305,7 +305,7 @@ export function CompliancePassportPanel() {
 
       {raw && (
         <div className="mt-5">
-          <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-[#8a877f]">
+          <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-ink-faint">
             <span>Generated {formatTimestamp(typeof parsed?.generated_at === 'string' ? parsed.generated_at : null)}</span>
             {typeof parsed?.signing_public_key === 'string' && (
               <span className="font-mono" title={parsed.signing_public_key}>key {shortHash(parsed.signing_public_key, 12, 8)}</span>
@@ -332,16 +332,16 @@ export function CompliancePassportPanel() {
             </Notice>
           )}
 
-          <label className="mt-4 flex max-w-[64ch] items-start gap-2.5 text-[13px] leading-relaxed text-[#a09d96]">
+          <label className="mt-4 flex max-w-[64ch] items-start gap-2.5 text-[13px] leading-relaxed text-ink-muted">
             <input
               type="checkbox"
               checked={acknowledged}
               onChange={(e) => setAcknowledged(e.target.checked)}
-              className="mt-0.5 h-4 w-4 shrink-0 accent-[#C15F3C]"
+              className="mt-0.5 h-4 w-4 shrink-0 accent-coral"
             />
             <span>I understand this passport is device-generated evidence and not a certification, and I may share it with an assessor.</span>
           </label>
-          <p className="mt-2 text-[12px] text-[#8a877f]">Download and copy are enabled once acknowledged.</p>
+          <p className="mt-2 text-[12px] text-ink-faint">Download and copy are enabled once acknowledged.</p>
         </div>
       )}
     </Section>

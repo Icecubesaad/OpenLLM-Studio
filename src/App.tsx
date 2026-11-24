@@ -12,6 +12,7 @@ import { fetchReleaseManifest, listModels } from './lib/tauri';
 import { invoke, invokeUnpinned } from './lib/tauriInvoke';
 import { Onboarding, onboardingDone } from './components/Onboarding';
 import { PrivateAiSetup, privateAiSetupDone } from './components/Onboarding/PrivateAiSetup';
+import { ProofRail } from './components/ProofRail';
 import { BrandMark } from './components/brand/BrandMark';
 import { BootScreen, BootButton } from './components/brand/BootScreen';
 import { useDelayedFlag } from './components/brand/motion';
@@ -325,7 +326,7 @@ function App() {
   const onLanding = safePage === 'landing';
 
   return (
-    <div className="h-full overflow-hidden bg-[#141413]">
+    <div className="h-full overflow-hidden bg-canvas">
       <ToastContainer toasts={toasts} onRemove={removeToast} />
       {/* P1-3: surfaces the upgrade modal when a Rust gate error fires. */}
       <UpgradeModal />
@@ -350,7 +351,7 @@ function App() {
         <div className="flex h-full overflow-hidden" style={{ display: onLanding ? 'none' : undefined }}>
           {/* The title-bar logo toggle also collapses the page rail. */}
           <div
-            className={`shrink-0 transition-[width] duration-200 ${appSidebarOpen ? '' : 'overflow-hidden'}`}
+            className={`shrink-0 transition-width duration-200 ${appSidebarOpen ? '' : 'overflow-hidden'}`}
             style={{ width: appSidebarOpen ? RAIL_WIDTH : 0 }}
           >
             <SideNav currentPage={safePage} onNavigate={setCurrentPage} updateAvailable={Boolean(releaseUpdate)} />
@@ -406,6 +407,7 @@ function App() {
               </ErrorBoundary>
             )}
           </div>
+          <ProofRail />
         </div>
       )}
     </div>
@@ -464,8 +466,8 @@ function DbVitalsDetails({ vitals }: { vitals: DbVitals }) {
     <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1">
       {rows.map(([label, value]) => (
         <div key={label} className="contents">
-          <dt className="text-[#a09d96]">{label}</dt>
-          <dd className="text-right text-[#e8e4dc]">{value}</dd>
+          <dt className="text-ink-muted">{label}</dt>
+          <dd className="text-right text-ink-soft">{value}</dd>
         </div>
       ))}
     </dl>
@@ -476,10 +478,10 @@ function PageLoader() {
   // Route chunks load in well under a second; only show the loader if one
   // actually takes a moment.
   const visible = useDelayedFlag(true, 250);
-  if (!visible) return <div className="h-full bg-[#141413]" />;
+  if (!visible) return <div className="h-full bg-canvas" />;
   return (
-    <div className="flex h-full items-center justify-center bg-[#141413]">
-      <div className="flex items-center gap-3 rounded-full border border-[rgba(250,249,245,0.08)] bg-[rgba(250,249,245,0.04)] py-2 pl-3 pr-5 text-[13px] text-[#a09d96]" role="status">
+    <div className="flex h-full items-center justify-center bg-canvas">
+      <div className="flex items-center gap-3 rounded-full border border-canvas-hairline bg-canvas-hairline py-2 pl-3 pr-5 text-[13px] text-ink-muted" role="status">
         <BrandMark size={24} spinning />
         Loading…
       </div>
@@ -564,15 +566,15 @@ function SideNav({
         data-testid={`nav-${item.id}`}
         aria-label={accessibleName}
         aria-current={active ? 'page' : undefined}
-        className={`relative mx-auto flex h-11 w-11 items-center justify-center rounded-2xl border transition-[background-color,color,border-color,box-shadow] duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] ${
+        className={`relative mx-auto flex h-11 w-11 items-center justify-center rounded-cta border transition-colors duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral ${
           active
-            ? 'border-[rgba(193,95,60,0.32)] bg-[linear-gradient(180deg,rgba(193,95,60,0.26)_0%,rgba(193,95,60,0.13)_100%)] text-[#d47a5a] shadow-[inset_0_1px_0_rgba(250,249,245,0.08),0_8px_20px_-10px_rgba(193,95,60,0.7)]'
-            : 'border-transparent text-[#a09d96] hover:bg-[rgba(250,249,245,0.06)] hover:text-[#faf9f5]'
+            ? 'border-canvas-surface bg-canvas-surface text-ink'
+            : 'border-transparent text-ledger-soft hover:bg-ledger-rail hover:text-ledger-text'
         }`}
       >
         {item.icon}
         {hasUpdate && (
-          <span aria-hidden="true" className="absolute right-1.5 top-1.5 h-2.5 w-2.5 rounded-full bg-[#C15F3C] ring-2 ring-[#1a1a18]" />
+          <span aria-hidden="true" className="absolute right-1.5 top-1.5 h-2.5 w-2.5 rounded-full bg-coral ring-2 ring-canvas-raised" />
         )}
       </button>
     );
@@ -581,7 +583,7 @@ function SideNav({
   return (
     <nav
       aria-label="Main"
-      className="relative flex h-full w-[72px] flex-col items-stretch bg-[linear-gradient(180deg,#1c1b19_0%,#171716_100%)] py-4 shadow-[1px_0_0_rgba(250,249,245,0.06),10px_0_30px_-16px_rgba(0,0,0,0.6)]"
+      className="relative flex h-full w-[72px] flex-col items-stretch border-r border-ledger-rail bg-ledger-rail py-4"
     >
       <div className="flex flex-col items-stretch gap-2">{TOP_ITEMS.map(renderItem)}</div>
       <div className="flex-1" />
@@ -592,7 +594,7 @@ function SideNav({
           <div
             role="tooltip"
             style={{ left: tip.x, top: tip.y }}
-            className="menu-surface pointer-events-none fixed z-[200] -translate-y-1/2 whitespace-nowrap rounded-xl px-3 py-1.5 text-[13px] font-medium text-[#faf9f5]"
+            className="menu-surface pointer-events-none fixed z-[200] -translate-y-1/2 whitespace-nowrap rounded-xl px-3 py-1.5 text-[13px] font-medium text-ink"
           >
             {tip.label}
           </div>,

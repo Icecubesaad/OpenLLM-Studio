@@ -93,7 +93,7 @@ export function UpgradeModal() {
 
   return (
     <div
-      className="fixed bottom-2 left-2 right-2 top-10 z-50 flex items-center justify-center overflow-y-auto rounded-[18px] bg-black/65 p-4 backdrop-blur-sm"
+      className="fixed bottom-2 left-2 right-2 top-10 z-50 flex items-center justify-center overflow-y-auto rounded-[18px] bg-black/65 p-4 "
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) dismissUpgradeBanner();
       }}
@@ -110,22 +110,22 @@ export function UpgradeModal() {
           <IconTile name="sparkle" size="lg" />
           <span className="chip chip-coral">{PLAN_LABEL[needed]} plan</span>
         </div>
-        <h2 id="upgrade-title" className="mt-5 font-display text-[28px] leading-[1.1] tracking-display text-[#faf9f5]">
+        <h2 id="upgrade-title" className="mt-5 font-display text-[28px] leading-[1.1] tracking-display text-ink">
           {feature?.title ?? `This feature needs the ${PLAN_LABEL[needed]} plan`}
         </h2>
-        <p id="upgrade-desc" className="mt-2.5 text-[14px] leading-relaxed text-[#a09d96]">
+        <p id="upgrade-desc" className="mt-2.5 text-[14px] leading-relaxed text-ink-muted">
           {feature?.desc ?? 'Your current plan doesn’t include it. Upgrade, or enter a license key if you already have one.'}
         </p>
 
-        <div className="mt-5 rounded-2xl border border-[rgba(250,249,245,0.07)] bg-[rgba(14,14,13,0.4)] p-4">
-          <p className="text-[13px] font-medium text-[#e8e4dc]">
-            {PLAN_LABEL[needed]} includes <span className="font-normal text-[#a09d96]">· you’re on {PLAN_LABEL[current]}</span>
+        <div className="mt-5 rounded-2xl border border-canvas-hairline bg-canvas-inset p-4">
+          <p className="text-[13px] font-medium text-ink-soft">
+            {PLAN_LABEL[needed]} includes <span className="font-normal text-ink-muted">· you’re on {PLAN_LABEL[current]}</span>
           </p>
           <ul className="mt-3 space-y-2">
             {PLAN_INCLUDES[needed].slice(0, 5).map((line) => (
-              <li key={line} className="flex items-start gap-2.5 text-[13.5px] text-[#e8e4dc]">
-                <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[rgba(122,192,144,0.15)]">
-                  <CheckIcon className="h-3 w-3 text-[#7ac090]" />
+              <li key={line} className="flex items-start gap-2.5 text-[13.5px] text-ink-soft">
+                <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-canvas-elevated">
+                  <CheckIcon className="h-3 w-3 text-signal" />
                 </span>
                 {line}
               </li>
@@ -147,7 +147,7 @@ export function UpgradeModal() {
               type="button"
               onClick={() => void handleUpgrade()}
               disabled={busy}
-              className="inline-flex h-11 items-center justify-center rounded-full border border-[rgba(193,95,60,0.55)] bg-[#252320] px-6 text-[13.5px] font-semibold text-[#faf9f5] disabled:cursor-wait disabled:opacity-70"
+              className="inline-flex h-11 items-center justify-center rounded-full border border-coral-tint bg-canvas-elevated px-6 text-[13.5px] font-semibold text-ink disabled:cursor-wait disabled:opacity-70"
             >
               {ctaLabel}
             </button>

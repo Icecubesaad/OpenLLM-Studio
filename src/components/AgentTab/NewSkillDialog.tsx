@@ -131,18 +131,18 @@ export function NewSkillDialog({
       }}
     >
       <div
-        className="w-[480px] max-w-[92vw] flex flex-col rounded-xl border border-[rgba(250,249,245,0.08)] bg-[#1a1a18] shadow-2xl overflow-hidden"
+        className="w-[480px] max-w-[92vw] flex flex-col rounded-xl border border-canvas-hairline bg-canvas-raised shadow-2xl overflow-hidden"
         role="dialog"
         aria-modal="true"
         aria-labelledby="new-skill-title"
         onMouseDown={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between px-4 h-[46px] border-b border-[rgba(250,249,245,0.06)] flex-shrink-0">
+        <div className="flex items-center justify-between px-4 h-[46px] border-b border-canvas-hairline flex-shrink-0">
           <div className="flex items-center gap-2 min-w-0">
-            <span id="new-skill-title" className="text-[13px] font-medium text-[#faf9f5]">
+            <span id="new-skill-title" className="text-[13px] font-medium text-ink">
               New skill
             </span>
-            <span className="text-[10px] text-[#6c6a64] truncate">
+            <span className="text-[10px] text-ink-faint truncate">
               {scope === 'global'
                 ? 'global library (all projects)'
                 : '.openllm/skills/<id>/SKILL.md'}
@@ -154,7 +154,7 @@ export function NewSkillDialog({
               reset();
               onClose();
             }}
-            className="click-scale p-1.5 rounded text-[#a09d96] hover:text-white hover:bg-[#252320] transition-colors"
+            className="click-scale p-1.5 rounded text-ink-muted hover:text-white hover:bg-canvas-elevated transition-colors"
             title="Close"
             aria-label="Close"
           >
@@ -172,8 +172,8 @@ export function NewSkillDialog({
               disabled={busy}
               className={`flex-1 px-2 py-1.5 rounded-lg text-[11px] font-medium border transition-colors ${
                 scope === 'global'
-                  ? 'bg-[#C15F3C]/15 text-[#C15F3C] border-[#C15F3C]/30'
-                  : 'bg-[rgba(250,249,245,0.04)] text-[#a09d96] border-[rgba(250,249,245,0.08)]'
+                  ? 'bg-coral/15 text-coral border-coral/30'
+                  : 'bg-canvas-hairline text-ink-muted border-canvas-hairline'
               }`}
             >
               Global (recommended)
@@ -184,20 +184,20 @@ export function NewSkillDialog({
               disabled={busy || !workspaceRoot?.trim()}
               className={`flex-1 px-2 py-1.5 rounded-lg text-[11px] font-medium border transition-colors ${
                 scope === 'project'
-                  ? 'bg-[#C15F3C]/15 text-[#C15F3C] border-[#C15F3C]/30'
-                  : 'bg-[rgba(250,249,245,0.04)] text-[#a09d96] border-[rgba(250,249,245,0.08)]'
+                  ? 'bg-coral/15 text-coral border-coral/30'
+                  : 'bg-canvas-hairline text-ink-muted border-canvas-hairline'
               }`}
               title={!workspaceRoot?.trim() ? 'Open a project first' : undefined}
             >
               This project only
             </button>
           </div>
-          <p className="text-[11px] text-[#6c6a64] leading-relaxed">
+          <p className="text-[11px] text-ink-faint leading-relaxed">
             Global skills are available in every project. Tell the agent e.g.{' '}
-            <span className="text-[#C15F3C] font-mono">use the api-conventions skill to review this PR</span>.
+            <span className="text-coral font-mono">use the api-conventions skill to review this PR</span>.
           </p>
           <label className="block">
-            <span className="text-[11px] text-[#6c6a64]">Skill id (slug)</span>
+            <span className="text-[11px] text-ink-faint">Skill id (slug)</span>
             <input
               type="text"
               value={id}
@@ -211,44 +211,44 @@ export function NewSkillDialog({
                   void handleCreate();
                 }
               }}
-              className="mt-1 w-full px-2 py-1.5 rounded-lg bg-[#1a1a19] border border-[rgba(250,249,245,0.08)] text-[12px] text-[#e8e4dc] outline-none focus:border-[#C15F3C] disabled:opacity-60"
+              className="mt-1 w-full px-2 py-1.5 rounded-lg bg-canvas-raised border border-canvas-hairline text-[12px] text-ink-soft outline-none focus:border-coral disabled:opacity-60"
             />
           </label>
           <label className="block">
-            <span className="text-[11px] text-[#6c6a64]">Display name</span>
+            <span className="text-[11px] text-ink-faint">Display name</span>
             <input
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="e.g. API Conventions"
               disabled={busy || !!success}
-              className="mt-1 w-full px-2 py-1.5 rounded-lg bg-[#1a1a19] border border-[rgba(250,249,245,0.08)] text-[12px] text-[#e8e4dc] outline-none focus:border-[#C15F3C] disabled:opacity-60"
+              className="mt-1 w-full px-2 py-1.5 rounded-lg bg-canvas-raised border border-canvas-hairline text-[12px] text-ink-soft outline-none focus:border-coral disabled:opacity-60"
             />
           </label>
           <label className="block">
-            <span className="text-[11px] text-[#6c6a64]">Description</span>
+            <span className="text-[11px] text-ink-faint">Description</span>
             <textarea
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="What should the agent do when this skill is active?"
               rows={3}
               disabled={busy || !!success}
-              className="mt-1 w-full px-2 py-1.5 rounded-lg bg-[#1a1a19] border border-[rgba(250,249,245,0.08)] text-[12px] text-[#e8e4dc] outline-none focus:border-[#C15F3C] resize-none disabled:opacity-60"
+              className="mt-1 w-full px-2 py-1.5 rounded-lg bg-canvas-raised border border-canvas-hairline text-[12px] text-ink-soft outline-none focus:border-coral resize-none disabled:opacity-60"
             />
           </label>
           {error && (
-            <div className="px-3 py-2 rounded-md bg-[#3a1f1f] border border-[#7a3030] text-[11px] text-[#ffb4b4] font-mono break-words">
+            <div className="px-3 py-2 rounded-md bg-coral-tint border border-coral-strong text-[11px] text-coral-soft font-mono break-words">
               {error}
             </div>
           )}
           {success && (
-            <div className="px-3 py-2 rounded-md bg-[rgba(95,211,179,0.10)] border border-[rgba(95,211,179,0.3)] text-[11px] text-[#b4ffcd] break-words">
+            <div className="px-3 py-2 rounded-md bg-[rgba(95,211,179,0.10)] border border-[rgba(95,211,179,0.3)] text-[11px] text-signal break-words">
               {success}
             </div>
           )}
         </div>
 
-        <div className="px-4 py-2 border-t border-[rgba(250,249,245,0.06)] flex items-center justify-end gap-2 flex-shrink-0">
+        <div className="px-4 py-2 border-t border-canvas-hairline flex items-center justify-end gap-2 flex-shrink-0">
           <button
             type="button"
             onClick={() => {
@@ -256,7 +256,7 @@ export function NewSkillDialog({
               onClose();
             }}
             disabled={busy}
-            className="click-scale px-3 py-1.5 rounded-lg text-[12px] font-medium bg-[rgba(250,249,245,0.06)] text-[#a09d96] hover:bg-[rgba(250,249,245,0.10)] transition-colors disabled:opacity-50"
+            className="click-scale px-3 py-1.5 rounded-lg text-[12px] font-medium bg-canvas-hairline text-ink-muted hover:bg-canvas-hairline-strong transition-colors disabled:opacity-50"
           >
             {success ? 'Close' : 'Cancel'}
           </button>
@@ -264,7 +264,7 @@ export function NewSkillDialog({
             type="button"
             onClick={() => void handleCreate()}
             disabled={busy || !!success || (scope === 'project' && !workspaceRoot?.trim())}
-            className="click-scale px-3 py-1.5 rounded-lg text-[12px] font-medium bg-[#C15F3C]/15 text-[#C15F3C] hover:bg-[#C15F3C]/25 border border-[#C15F3C]/20 disabled:opacity-50"
+            className="click-scale px-3 py-1.5 rounded-lg text-[12px] font-medium bg-coral/15 text-coral hover:bg-coral/25 border border-coral/20 disabled:opacity-50"
           >
             {busy ? 'Creating…' : success ? 'Created' : 'Create skill'}
           </button>

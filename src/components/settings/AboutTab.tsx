@@ -75,11 +75,11 @@ export function AboutTab({ onManagePlan }: { onManagePlan: () => void }) {
 
       <div id="about-app" className="panel-warm p-6 sm:p-7">
         <div className="flex flex-wrap items-center gap-x-5 gap-y-4">
-          <span className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-[rgba(14,14,13,0.5)] shadow-[inset_0_1px_0_rgba(250,249,245,0.08),0_0_0_1px_rgba(193,95,60,0.25)]">
+          <span className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-canvas-inset shadow-[inset_0_1px_0_canvas-hairline,0_0_0_1px_coral-tint]">
             <BrandMark size={40} title="" />
           </span>
           <div className="min-w-0 flex-1 basis-[260px]">
-            <p className="font-display text-[28px] leading-tight tracking-display text-[#faf9f5]">OpenLLM Studio</p>
+            <p className="font-display text-[28px] leading-tight tracking-display text-ink">OpenLLM Studio</p>
             <div className="mt-2 flex flex-wrap items-center gap-2">
               <span className="chip">
                 Version <span className="font-mono tabular-nums">{APP_VERSION}</span>
@@ -90,7 +90,7 @@ export function AboutTab({ onManagePlan }: { onManagePlan: () => void }) {
           </div>
           <Button onClick={onManagePlan}>Manage plan and license</Button>
         </div>
-        <p className="mt-4 max-w-[62ch] text-[13.5px] leading-relaxed text-[#a09d96]">
+        <p className="mt-4 max-w-[62ch] text-[13.5px] leading-relaxed text-ink-muted">
           Models and your work stay on this computer unless you connect a cloud provider.
         </p>
       </div>
@@ -124,9 +124,9 @@ export function AboutTab({ onManagePlan }: { onManagePlan: () => void }) {
               Open GitHub issue
             </Button>
             <Button onClick={exportDiagnostics}>Export diagnostics file</Button>
-            {exported && <span role="status" className="text-[13px] text-[#7ac090]">Saved to your downloads. Attach it to the issue.</span>}
+            {exported && <span role="status" className="text-[13px] text-signal">Saved to your downloads. Attach it to the issue.</span>}
           </div>
-          <p className="text-[13px] leading-relaxed text-[#a09d96]">
+          <p className="text-[13px] leading-relaxed text-ink-muted">
             The diagnostics file lists your app version, OS, hardware and recent agent log lines. It never includes API keys or file contents.
           </p>
         </div>

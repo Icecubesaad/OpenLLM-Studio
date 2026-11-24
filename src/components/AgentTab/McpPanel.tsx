@@ -104,17 +104,17 @@ export function McpPanel({ onOpenMcpPage, refreshKey, workspaceRoot }: McpPanelP
   };
 
   return (
-    <div className="h-full flex flex-col overflow-hidden min-w-0 bg-[#1a1a18]">
+    <div className="h-full flex flex-col overflow-hidden min-w-0 bg-canvas-raised">
       {/* Header — normalized 40px inspector sub-panel header */}
-      <div className="flex-shrink-0 flex items-center gap-3 px-3 h-9 border-b border-[rgba(250,249,245,0.07)] min-w-0">
+      <div className="flex-shrink-0 flex items-center gap-3 px-3 h-9 border-b border-canvas-hairline min-w-0">
         {runningCount > 0 && (
-          <span className="flex items-center gap-1 text-[11px] text-[#a09d96] min-w-0">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#a09d96] flex-shrink-0" />
+          <span className="flex items-center gap-1 text-[11px] text-ink-muted min-w-0">
+            <span className="w-1.5 h-1.5 rounded-full bg-ink-muted flex-shrink-0" />
             <span className="truncate">{runningCount} running</span>
           </span>
         )}
         {failedCount > 0 && (
-          <span className="text-[11px] text-[#e07070] flex-shrink-0">{failedCount} failed</span>
+          <span className="text-[11px] text-coral-soft flex-shrink-0">{failedCount} failed</span>
         )}
         <div className="flex-1" />
         <button
@@ -122,7 +122,7 @@ export function McpPanel({ onOpenMcpPage, refreshKey, workspaceRoot }: McpPanelP
           onClick={() => void load()}
           aria-label="Refresh MCP servers"
           title="Refresh"
-          className="p-1 rounded-md text-[#a09d96] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.06)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+          className="p-1 rounded-md text-ink-muted hover:text-ink hover:bg-canvas-hairline transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
         >
           <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75} aria-hidden="true">
             <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
@@ -132,37 +132,37 @@ export function McpPanel({ onOpenMcpPage, refreshKey, workspaceRoot }: McpPanelP
 
       <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1.5">
         {loading && servers.length === 0 ? (
-          <div className="flex items-center justify-center h-full gap-2 text-[12px] text-[#6c6a64]">
+          <div className="flex items-center justify-center h-full gap-2 text-[12px] text-ink-faint">
             <Spinner />
             Loading MCP servers…
           </div>
         ) : error && servers.length === 0 ? (
-          <div className="m-1 rounded-lg border border-[rgba(224,112,112,0.2)] bg-[rgba(224,112,112,0.05)] p-3">
-            <p className="text-[12px] text-[#e07070] mb-1">Failed to load MCP servers</p>
-            <p className="text-[11px] text-[#a09d96] break-words">{error}</p>
+          <div className="m-1 rounded-lg border border-hairline-coral bg-accent-crail-tint p-3">
+            <p className="text-[12px] text-coral-soft mb-1">Failed to load MCP servers</p>
+            <p className="text-[11px] text-ink-muted break-words">{error}</p>
             <button
               type="button"
               onClick={() => void load()}
-              className="mt-2 px-2.5 py-1 text-[11px] font-medium rounded-md bg-[rgba(250,249,245,0.06)] text-[#a09d96] hover:text-[#faf9f5] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+              className="mt-2 px-2.5 py-1 text-[11px] font-medium rounded-md bg-canvas-hairline text-ink-muted hover:text-ink transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
             >
               Retry
             </button>
           </div>
         ) : servers.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full px-6 text-center">
-            <div className="w-12 h-12 rounded-xl bg-[rgba(250,249,245,0.03)] flex items-center justify-center mb-3">
-              <McpIcon className="w-5 h-5 text-[#6c6a64]" />
+            <div className="w-12 h-12 rounded-xl bg-canvas-hairline flex items-center justify-center mb-3">
+              <McpIcon className="w-5 h-5 text-ink-faint" />
             </div>
-            <p className="text-[13px] text-[#a09d96] mb-1.5">No MCP servers configured</p>
-            <p className="text-[11px] text-[#6c6a64] max-w-[240px] mb-3">
+            <p className="text-[13px] text-ink-muted mb-1.5">No MCP servers configured</p>
+            <p className="text-[11px] text-ink-faint max-w-[240px] mb-3">
               MCP servers give the agent extra tools, callable as{' '}
-              <span className="font-mono text-[#a09d96]">mcp_&lt;server&gt;__&lt;tool&gt;</span>.
+              <span className="font-mono text-ink-muted">mcp_&lt;server&gt;__&lt;tool&gt;</span>.
             </p>
             {onOpenMcpPage && (
               <button
                 type="button"
                 onClick={onOpenMcpPage}
-                className="px-3 py-1.5 text-[11px] font-medium rounded-lg bg-[rgba(193,95,60,0.16)] text-[#e8e4dc] hover:bg-[rgba(193,95,60,0.24)] border border-[rgba(193,95,60,0.24)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+                className="px-3 py-1.5 text-[11px] font-medium rounded-lg bg-coral-tint text-ink-soft hover:bg-coral-tint border border-coral-tint transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
               >
                 Browse MCP marketplace
               </button>
@@ -171,7 +171,7 @@ export function McpPanel({ onOpenMcpPage, refreshKey, workspaceRoot }: McpPanelP
         ) : (
           <>
             {error && (
-              <p className="mx-1 mb-1 text-[11px] text-[#e07070] break-words">{error}</p>
+              <p className="mx-1 mb-1 text-[11px] text-coral-soft break-words">{error}</p>
             )}
             {servers.map((server) => {
               const serverTools = toolsByServer.get(server.name) ?? [];
@@ -181,10 +181,10 @@ export function McpPanel({ onOpenMcpPage, refreshKey, workspaceRoot }: McpPanelP
                   key={server.name}
                   className={`rounded-lg border transition-colors min-w-0 ${
                     server.running
-                      ? 'border-[rgba(193,95,60,0.2)] bg-[rgba(193,95,60,0.02)]'
+                      ? 'border-coral-tint bg-coral-tint'
                       : server.error
-                        ? 'border-[rgba(224,112,112,0.18)] bg-[rgba(224,112,112,0.02)]'
-                        : 'border-[rgba(250,249,245,0.06)] bg-[rgba(250,249,245,0.015)]'
+                        ? 'border-hairline-coral bg-accent-crail-tint'
+                        : 'border-canvas-hairline bg-canvas-hairline'
                   }`}
                 >
                   <div className="flex items-center gap-2 px-2.5 py-2 min-w-0">
@@ -193,39 +193,39 @@ export function McpPanel({ onOpenMcpPage, refreshKey, workspaceRoot }: McpPanelP
                       onClick={() => toggle(server.name)}
                       aria-expanded={isOpen}
                       aria-label={`${isOpen ? 'Collapse' : 'Expand'} ${server.name} tools`}
-                      className="flex items-center gap-2 flex-1 min-w-0 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] rounded"
+                      className="flex items-center gap-2 flex-1 min-w-0 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral rounded"
                     >
                       <span
                         className={`w-2 h-2 rounded-full flex-shrink-0 ${
                           server.running
-                            ? 'bg-[#a09d96]'
+                            ? 'bg-ink-muted'
                             : server.error
-                              ? 'bg-[#e07070]'
-                              : 'bg-[#4a4844]'
+                              ? 'bg-coral-soft'
+                              : 'bg-ink-dim'
                         }`}
                         aria-hidden="true"
                       />
-                      <span className="text-[12px] font-medium text-[#e8e4dc] truncate min-w-0">
+                      <span className="text-[12px] font-medium text-ink-soft truncate min-w-0">
                         {server.name}
                       </span>
-                      <span className="text-[10px] font-mono text-[#6c6a64] flex-shrink-0">
+                      <span className="text-[10px] font-mono text-ink-faint flex-shrink-0">
                         {server.transport}
                       </span>
                       {/* Status as text, not colour alone. */}
                       <span
                         className={`text-[10px] flex-shrink-0 ${
-                          server.running ? 'text-[#a09d96]' : 'text-[#6c6a64]'
+                          server.running ? 'text-ink-muted' : 'text-ink-faint'
                         }`}
                       >
                         {server.running ? 'running' : server.error ? 'error' : 'stopped'}
                       </span>
                       {server.tool_count > 0 && (
-                        <span className="text-[10px] font-mono tabular-nums text-[#a09d96] px-1.5 py-0.5 rounded bg-[rgba(250,249,245,0.05)] flex-shrink-0">
+                        <span className="text-[10px] font-mono tabular-nums text-ink-muted px-1.5 py-0.5 rounded bg-canvas-hairline flex-shrink-0">
                           {server.tool_count} {server.tool_count === 1 ? 'tool' : 'tools'}
                         </span>
                       )}
                       <svg
-                        className={`w-3 h-3 text-[#6c6a64] flex-shrink-0 transition-transform ${isOpen ? '' : '-rotate-90'}`}
+                        className={`w-3 h-3 text-ink-faint flex-shrink-0 transition-transform ${isOpen ? '' : '-rotate-90'}`}
                         fill="none"
                         stroke="currentColor"
                         viewBox="0 0 24 24"
@@ -240,14 +240,14 @@ export function McpPanel({ onOpenMcpPage, refreshKey, workspaceRoot }: McpPanelP
                       onClick={() => void handleToggleServer(server)}
                       disabled={busyServer === server.name}
                       aria-label={`${server.running ? 'Stop' : 'Start'} ${server.name}`}
-                      className="flex-shrink-0 px-2 py-0.5 text-[10px] font-medium rounded-md bg-[rgba(250,249,245,0.06)] text-[#a09d96] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.1)] disabled:opacity-40 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+                      className="flex-shrink-0 px-2 py-0.5 text-[10px] font-medium rounded-md bg-canvas-hairline text-ink-muted hover:text-ink hover:bg-[rgba(250,249,245,0.1)] disabled:opacity-40 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                     >
                       {busyServer === server.name ? '…' : server.running ? 'Stop' : 'Start'}
                     </button>
                   </div>
 
                   {server.error && (
-                    <p className="px-2.5 pb-2 text-[11px] text-[#e07070] break-words">
+                    <p className="px-2.5 pb-2 text-[11px] text-coral-soft break-words">
                       {server.error}
                     </p>
                   )}
@@ -255,26 +255,26 @@ export function McpPanel({ onOpenMcpPage, refreshKey, workspaceRoot }: McpPanelP
                   {isOpen && (
                     <div className="px-2.5 pb-2.5 space-y-1 min-w-0">
                       {serverTools.length === 0 ? (
-                        <p className="text-[11px] text-[#6c6a64]">
+                        <p className="text-[11px] text-ink-faint">
                           {server.running
                             ? 'No tools discovered.'
                             : 'Start the server to discover its tools.'}
                         </p>
                       ) : (
                         <>
-                          <span className="text-[11px] text-[#6c6a64]">
+                          <span className="text-[11px] text-ink-faint">
                             Agent-callable tools
                           </span>
                           {serverTools.map((t) => (
                             <div key={t.namespaced_name} className="min-w-0">
                               <p
-                                className="text-[11px] font-mono text-[#a09d96] truncate"
+                                className="text-[11px] font-mono text-ink-muted truncate"
                                 title={t.namespaced_name}
                               >
                                 {t.namespaced_name}
                               </p>
                               {t.description && (
-                                <p className="text-[10px] text-[#6c6a64] line-clamp-2 break-words">
+                                <p className="text-[10px] text-ink-faint line-clamp-2 break-words">
                                   {t.description}
                                 </p>
                               )}
@@ -292,7 +292,7 @@ export function McpPanel({ onOpenMcpPage, refreshKey, workspaceRoot }: McpPanelP
               <button
                 type="button"
                 onClick={onOpenMcpPage}
-                className="w-full mt-1 px-3 py-1.5 text-[11px] font-medium rounded-lg bg-[rgba(250,249,245,0.04)] text-[#a09d96] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.08)] border border-[rgba(250,249,245,0.08)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+                className="w-full mt-1 px-3 py-1.5 text-[11px] font-medium rounded-lg bg-canvas-hairline text-ink-muted hover:text-ink hover:bg-canvas-hairline border border-canvas-hairline transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
               >
                 Manage servers & marketplace
               </button>

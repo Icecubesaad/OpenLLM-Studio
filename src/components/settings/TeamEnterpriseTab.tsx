@@ -115,7 +115,7 @@ function TeamConnectionSection() {
         <SettingsGroup>
           <SettingsRow title="Connected to" description="Disconnect to go back to models on this computer.">
             <span
-              className="max-w-[320px] truncate rounded-lg bg-[rgba(250,249,245,0.05)] px-2.5 py-1.5 font-mono text-[12px] text-[#e8e4dc]"
+              className="max-w-[320px] truncate rounded-lg bg-canvas-hairline px-2.5 py-1.5 font-mono text-[12px] text-ink-soft"
               title={teamConnection?.host}
             >
               {teamConnection?.host}
@@ -159,7 +159,7 @@ function TeamConnectionSection() {
               {busy === 'connect' ? 'Connecting…' : 'Connect'}
             </Button>
             {busy === 'connect' && showOrb && (
-              <span className="inline-flex items-center gap-2 text-[13px] text-[#a09d96]" role="status">
+              <span className="inline-flex items-center gap-2 text-[13px] text-ink-muted" role="status">
                 <ThinkingOrb state="connecting" size={20} />
                 Reaching the host…
               </span>
@@ -216,7 +216,7 @@ function TeamPolicySection({ enforcement, onChange }: { enforcement: Enforcement
         <SettingsRow title="Shared model host" description="Where your team wants model requests to go.">
           {enforcement?.modelHost ? (
             <span
-              className="max-w-[320px] truncate rounded-lg bg-[rgba(250,249,245,0.05)] px-2.5 py-1.5 font-mono text-[12px] text-[#e8e4dc]"
+              className="max-w-[320px] truncate rounded-lg bg-canvas-hairline px-2.5 py-1.5 font-mono text-[12px] text-ink-soft"
               title={enforcement.modelHost}
             >
               {enforcement.modelHost}

@@ -24,7 +24,7 @@ export function CodingWindow({ categorizedModels, modelsLoading }: CodingWindowP
   const workspaceRoot = workspaceReady ? rawWorkspaceRoot : null;
 
   return (
-    <div className="flex flex-col h-full min-h-0 bg-[#141413] text-[#e8e4dc] overflow-hidden">
+    <div className="flex flex-col h-full min-h-0 bg-canvas text-ink-soft overflow-hidden">
       <AgentErrorBoundary>
         <AgentTab workspaceRoot={workspaceRoot} categorizedModels={categorizedModels} modelsLoading={modelsLoading} />
       </AgentErrorBoundary>

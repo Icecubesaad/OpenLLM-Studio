@@ -64,11 +64,11 @@ function daysLeftText(days: number): string {
 /** One friendly fact about the plan: label, value, optional meter and footnote. */
 function PlanFact({ label, children, meter, hint }: { label: string; children: React.ReactNode; meter?: React.ReactNode; hint?: string }) {
   return (
-    <div className="min-w-0 rounded-xl border border-[rgba(250,249,245,0.06)] bg-[rgba(14,14,13,0.4)] px-4 py-3.5">
-      <dt className="text-[13px] text-[#a09d96]">{label}</dt>
-      <dd className="mt-1 text-[15px] font-medium text-[#faf9f5]">{children}</dd>
+    <div className="min-w-0 rounded-xl border border-canvas-hairline bg-canvas-inset px-4 py-3.5">
+      <dt className="text-[13px] text-ink-muted">{label}</dt>
+      <dd className="mt-1 text-[15px] font-medium text-ink">{children}</dd>
       {meter && <div className="mt-3">{meter}</div>}
-      {hint && <p className="mt-2.5 text-[12.5px] leading-relaxed text-[#8a877f]">{hint}</p>}
+      {hint && <p className="mt-2.5 text-[12.5px] leading-relaxed text-ink-faint">{hint}</p>}
     </div>
   );
 }
@@ -184,11 +184,11 @@ export function LicenseActivation() {
           <div className="flex min-w-0 items-center gap-4">
             {isPaid ? <MetalBadge>{PLAN_LABEL[tier]}</MetalBadge> : <IconTile name="star" size="lg" />}
             <div className="min-w-0">
-              <p className="font-display text-[28px] leading-none tracking-display text-[#faf9f5]">{isPaid ? 'Your plan' : 'Free plan'}</p>
-              <p className="mt-2 max-w-[56ch] text-[13.5px] leading-relaxed text-[#a09d96]">{planSummary(tier)}</p>
+              <p className="font-display text-[28px] leading-none tracking-display text-ink">{isPaid ? 'Your plan' : 'Free plan'}</p>
+              <p className="mt-2 max-w-[56ch] text-[13.5px] leading-relaxed text-ink-muted">{planSummary(tier)}</p>
             </div>
           </div>
-          {loading && !snapshot ? <span className="text-[13px] text-[#a09d96]">Checking…</span> : statusPill}
+          {loading && !snapshot ? <span className="text-[13px] text-ink-muted">Checking…</span> : statusPill}
         </div>
 
         {(isPaid || status.kind === 'lapsed') && snapshot && (
@@ -234,7 +234,7 @@ export function LicenseActivation() {
                 }
               >
                 <span className="tabular-nums">{formatLicenseDate(snapshot.expiresAt)}</span>
-                {status.kind !== 'lapsed' && <span className="ml-2 text-[13px] font-normal text-[#a09d96]">{daysLeftText(daysUntil(snapshot.expiresAt, nowSec))}</span>}
+                {status.kind !== 'lapsed' && <span className="ml-2 text-[13px] font-normal text-ink-muted">{daysLeftText(daysUntil(snapshot.expiresAt, nowSec))}</span>}
               </PlanFact>
             )}
             {snapshot.offlineUntil !== null && (
@@ -244,7 +244,7 @@ export function LicenseActivation() {
               >
                 <span className="tabular-nums">{formatLicenseDate(snapshot.offlineUntil)}</span>
                 {!(status.kind === 'lapsed' && status.reason === 'offline') && (
-                  <span className="ml-2 text-[13px] font-normal text-[#a09d96]">{daysLeftText(daysUntil(snapshot.offlineUntil, nowSec))}</span>
+                  <span className="ml-2 text-[13px] font-normal text-ink-muted">{daysLeftText(daysUntil(snapshot.offlineUntil, nowSec))}</span>
                 )}
               </PlanFact>
             )}
@@ -311,7 +311,7 @@ export function LicenseActivation() {
             </div>
           </Field>
           {activating && showOrb && (
-            <div className="mt-3 flex items-center gap-2 text-[13px] text-[#a09d96]" role="status">
+            <div className="mt-3 flex items-center gap-2 text-[13px] text-ink-muted" role="status">
               <ThinkingOrb state="connecting" size={20} />
               Checking your key with the license server. This can take up to 10 seconds.
             </div>
@@ -330,19 +330,19 @@ export function LicenseActivation() {
 
       {upgradeOptions.length > 0 && (
         <div>
-          <p className="mb-3 text-[15px] font-semibold text-[#faf9f5]">{isPaid ? 'Move up a plan' : 'Compare plans'}</p>
+          <p className="mb-3 text-[15px] font-semibold text-ink">{isPaid ? 'Move up a plan' : 'Compare plans'}</p>
           <div className="space-y-3">
             {upgradeOptions.map((plan) => (
               <div
                 key={plan}
-                className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 rounded-2xl border border-[rgba(250,249,245,0.07)] bg-[rgba(250,249,245,0.03)] p-4 sm:p-5"
+                className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 rounded-2xl border border-canvas-hairline bg-canvas-hairline p-4 sm:p-5"
               >
                 <div className="min-w-0 flex-1 basis-[280px]">
-                  <p className="text-[15px] font-semibold text-[#faf9f5]">{PLAN_LABEL[plan]}</p>
+                  <p className="text-[15px] font-semibold text-ink">{PLAN_LABEL[plan]}</p>
                   <ul className="mt-2 grid gap-x-5 gap-y-1.5 sm:grid-cols-2">
                     {PLAN_INCLUDES[plan].slice(0, 6).map((line) => (
-                      <li key={line} className="flex items-start gap-2 text-[13px] leading-snug text-[#c0bdb6]">
-                        <CheckIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#D47A5A]" />
+                      <li key={line} className="flex items-start gap-2 text-[13px] leading-snug text-ink-dim">
+                        <CheckIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-coral-soft" />
                         {line}
                       </li>
                     ))}

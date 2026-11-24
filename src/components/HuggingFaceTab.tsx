@@ -21,11 +21,11 @@ const FAMILIES = ['llama', 'mistral', 'gemma', 'qwen'] as const;
 function FilterSelect({ label, value, onChange, options }: { label: string; value: string; onChange: (v: string) => void; options: { value: string; label: string }[] }) {
   return (
     <label className="block min-w-[150px] flex-1">
-      <span className="mb-1 block text-[12px] font-medium text-[#a09d96]">{label}</span>
+      <span className="mb-1 block text-[12px] font-medium text-ink-muted">{label}</span>
       <select
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="w-full cursor-pointer appearance-none rounded-md border border-[rgba(250,249,245,0.12)] bg-[#1a1a18] px-3 py-2 text-[13px] text-[#faf9f5] transition-colors focus:border-[#C15F3C]/70 focus:outline-none"
+        className="w-full cursor-pointer appearance-none rounded-md border border-canvas-hairline-strong bg-canvas-raised px-3 py-2 text-[13px] text-ink transition-colors focus:border-coral/70 focus:outline-none"
       >
         {options.map((opt) => (
           <option key={opt.value} value={opt.value}>{opt.label}</option>
@@ -38,15 +38,15 @@ function FilterSelect({ label, value, onChange, options }: { label: string; valu
 function EmptyNote({ title, children, action }: { title: string; children?: React.ReactNode; action?: React.ReactNode }) {
   return (
     <div className="py-14">
-      <h3 className="font-display text-[20px] text-[#faf9f5]">{title}</h3>
-      {children && <p className="mt-2 max-w-[56ch] text-[13px] leading-relaxed text-[#a09d96]">{children}</p>}
+      <h3 className="font-display text-[20px] text-ink">{title}</h3>
+      {children && <p className="mt-2 max-w-[56ch] text-[13px] leading-relaxed text-ink-muted">{children}</p>}
       {action && <div className="mt-5">{action}</div>}
     </div>
   );
 }
 
 const SECONDARY_BTN =
-  'rounded-[10px] border border-[rgba(250,249,245,0.12)] px-4 py-2 text-[13px] text-[#faf9f5] transition-colors hover:bg-[#1f1e1b] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]';
+  'rounded-[10px] border border-canvas-hairline-strong px-4 py-2 text-[13px] text-ink transition-colors hover:bg-canvas-surface focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral';
 
 export function HuggingFaceTab() {
   const hfToken = useAppStore((s) => s.hfToken);
@@ -134,9 +134,9 @@ export function HuggingFaceTab() {
       />
 
       {!hfToken && !selectedModel && (
-        <p className="-mt-2 text-[12px] text-[#6c6a64]">
+        <p className="-mt-2 text-[12px] text-ink-faint">
           Most models download without an account. For gated models, add a Hugging Face token in{' '}
-          <button type="button" onClick={openSettings} className="rounded-sm text-[#a09d96] underline underline-offset-2 hover:text-[#faf9f5] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]">
+          <button type="button" onClick={openSettings} className="rounded-sm text-ink-muted underline underline-offset-2 hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral">
             Settings
           </button>
           .
@@ -175,7 +175,7 @@ export function HuggingFaceTab() {
             />
           </div>
           {filtersActive && (
-            <p className="mt-2 font-mono text-[11px] tabular-nums text-[#6c6a64]" aria-live="polite">
+            <p className="mt-2 font-mono text-[11px] tabular-nums text-ink-faint" aria-live="polite">
               Showing {filteredResults.length} of {searchResults.length}
             </p>
           )}
@@ -194,17 +194,17 @@ export function HuggingFaceTab() {
           <button
             type="button"
             onClick={() => setSelectedModel(null)}
-            className="-ml-2 mb-4 flex items-center gap-1.5 rounded-md px-2 py-1 text-[13px] text-[#a09d96] transition-colors hover:text-[#faf9f5] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+            className="-ml-2 mb-4 flex items-center gap-1.5 rounded-md px-2 py-1 text-[13px] text-ink-muted transition-colors hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
           >
             <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2} aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" /></svg>
             Back to results
           </button>
 
-          <h2 className="break-all font-mono text-[18px] text-[#faf9f5]">{selectedModel.id}</h2>
+          <h2 className="break-all font-mono text-[18px] text-ink">{selectedModel.id}</h2>
 
           {modelDetails && (
             <div className="mt-3">
-              <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-[#a09d96]">
+              <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-ink-muted">
                 {modelDetails.author && <span>By {modelDetails.author}</span>}
                 {modelDetails.license && <span className="font-mono">{modelDetails.license}</span>}
                 {modelDetails.pipeline_tag && <span className="font-mono">{modelDetails.pipeline_tag}</span>}
@@ -212,13 +212,13 @@ export function HuggingFaceTab() {
                 <span className="font-mono tabular-nums">{modelDetails.likes.toLocaleString()} likes</span>
               </p>
               {modelDetails.description && (
-                <p className="mt-3 max-w-[70ch] text-[13px] leading-relaxed text-[#a09d96]">{modelDetails.description}</p>
+                <p className="mt-3 max-w-[70ch] text-[13px] leading-relaxed text-ink-muted">{modelDetails.description}</p>
               )}
             </div>
           )}
 
           {selectedModel.tags.includes('gated') && !hfToken && (
-            <p className="mt-4 border-l-2 border-[#d4a843] pl-3 text-[13px] leading-relaxed text-[#e8e4dc]">
+            <p className="mt-4 border-l-2 border-warning pl-3 text-[13px] leading-relaxed text-ink-soft">
               This model is gated. Add your Hugging Face token in Settings to download it.
             </p>
           )}
@@ -254,7 +254,7 @@ export function HuggingFaceTab() {
         </EmptyNote>
       ) : filteredResults.length > 0 ? (
         <>
-          <ul className="border-t border-[rgba(250,249,245,0.07)]">
+          <ul className="border-t border-canvas-hairline">
             {filteredResults.map((model) => (
               <HfModelCard key={model.id} model={model} onSelect={() => handleSelectModel(model)} isSelected={false} hardware={detectedHardware} />
             ))}

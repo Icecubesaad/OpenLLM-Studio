@@ -32,10 +32,10 @@ function HeaderToggle({
       aria-pressed={pressed}
       aria-label={label}
       title={label}
-      className={`flex h-9 w-9 items-center justify-center rounded-xl transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] ${
+      className={`flex h-9 w-9 items-center justify-center rounded-xl transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral ${
         pressed
-          ? 'bg-[rgba(193,95,60,0.15)] text-[#D47A5A]'
-          : 'text-[#a09d96] hover:bg-[rgba(250,249,245,0.07)] hover:text-[#faf9f5]'
+          ? 'bg-coral-tint text-coral-soft'
+          : 'text-ink-muted hover:bg-canvas-hairline hover:text-ink'
       }`}
     >
       {children}
@@ -57,14 +57,14 @@ export function AgentHeader({
   const hasTitle = Boolean(title);
   return (
     <header
-      className="relative z-10 flex h-14 shrink-0 items-center gap-3 border-b border-[rgba(250,249,245,0.06)] bg-[linear-gradient(180deg,#1a1a18_0%,#161615_100%)] px-5 shadow-[0_8px_24px_-16px_rgba(0,0,0,0.6)]"
+      className="relative z-10 flex h-14 shrink-0 items-center gap-3 border-b border-canvas-hairline bg-canvas-surface px-5 shadow-glow-sm"
       data-testid="agent-header"
     >
       {hasTitle ? (
         <>
           <AgentIdentity status={status} />
           <div className="flex min-w-0 items-center gap-2.5">
-            <h1 className="min-w-0 truncate text-[15px] font-semibold text-[#faf9f5]" title={title}>
+            <h1 className="min-w-0 truncate text-[15px] font-semibold text-ink" title={title}>
               {title}
             </h1>
             <span className="chip hidden shrink-0 !font-mono !text-[11.5px] md:inline-flex" title={projectName}>
@@ -94,13 +94,13 @@ export function AgentHeader({
             role="status"
             className={`flex items-center gap-2 rounded-full px-3 py-1 text-[12.5px] font-medium ${
               status === 'error'
-                ? 'bg-[rgba(224,112,112,0.12)] text-[#e07070]'
-                : 'bg-[rgba(193,95,60,0.13)] text-[#f0c1b0]'
+                ? 'bg-accent-crail-tint text-coral-soft'
+                : 'bg-coral-tint text-coral-soft'
             }`}
           >
             <span
               aria-hidden="true"
-              className={`h-1.5 w-1.5 rounded-full ${status === 'error' ? 'bg-[#e07070]' : 'bg-[#D47A5A] motion-safe:animate-pulse'}`}
+              className={`h-1.5 w-1.5 rounded-full ${status === 'error' ? 'bg-coral-soft' : 'bg-coral-soft motion-safe:animate-pulse'}`}
             />
             {statusLabel}
           </span>

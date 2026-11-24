@@ -86,20 +86,20 @@ export function McpPage({ onClose, initialTab = 'installed' }: McpPageProps) {
   }, []);
 
   return (
-    <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-[#141413] text-[#faf9f5] overflow-hidden">
+    <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-canvas text-ink overflow-hidden">
       {/* Header — matches AgentInspector's 40px header bar */}
-      <div className="flex items-center justify-between px-4 h-12 flex-shrink-0 border-b border-[rgba(250,249,245,0.07)] bg-[#141413] min-w-0">
+      <div className="flex items-center justify-between px-4 h-12 flex-shrink-0 border-b border-canvas-hairline bg-canvas min-w-0">
         <div className="flex items-center gap-2 min-w-0">
-          <McpIcon className="w-4 h-4 text-[#C15F3C] flex-shrink-0" />
-          <h1 className="text-[13px] font-medium text-[#faf9f5] truncate">MCP servers</h1>
-          <span className="text-[12px] text-[#6c6a64] hidden md:inline">
+          <McpIcon className="w-4 h-4 text-coral flex-shrink-0" />
+          <h1 className="text-[13px] font-medium text-ink truncate">MCP servers</h1>
+          <span className="text-[12px] text-ink-faint hidden md:inline">
             Extra tools the agent can call, named <span className="font-mono">mcp_&lt;server&gt;__&lt;tool&gt;</span>
           </span>
         </div>
 
         <div className="flex items-center gap-1">
           {/* Segmented pill tabs (inspector-style) */}
-          <div className="flex items-center gap-0.5 mr-1 p-0.5 rounded-lg bg-[rgba(250,249,245,0.04)] border border-[rgba(250,249,245,0.05)]">
+          <div className="flex items-center gap-0.5 mr-1 p-0.5 rounded-lg bg-canvas-hairline border border-canvas-hairline">
             {(['installed', 'discover'] as const).map((t) => (
               <button
                 key={t}
@@ -108,8 +108,8 @@ export function McpPage({ onClose, initialTab = 'installed' }: McpPageProps) {
                 aria-pressed={tab === t}
                 className={`click-scale px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors ${
                   tab === t
-                    ? 'bg-[rgba(193,95,60,0.18)] text-[#f0c1b0]'
-                    : 'text-[#a09d96] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.05)]'
+                    ? 'bg-coral-tint text-coral-soft'
+                    : 'text-ink-muted hover:text-ink hover:bg-canvas-hairline'
                 }`}
               >
                 {t === 'installed' ? 'Installed' : 'Discover'}
@@ -120,7 +120,7 @@ export function McpPage({ onClose, initialTab = 'installed' }: McpPageProps) {
           <button
             type="button"
             onClick={onClose}
-            className="click-scale inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-[#a09d96] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.04)] transition-colors"
+            className="click-scale inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-ink-muted hover:text-ink hover:bg-canvas-hairline transition-colors"
             title="Back to agent workspace"
             aria-label="Back to agent workspace"
           >
@@ -152,10 +152,10 @@ export function McpPage({ onClose, initialTab = 'installed' }: McpPageProps) {
       {/* Toast */}
       {toast && (
         <div
-          className={`absolute bottom-5 left-1/2 -translate-x-1/2 px-4 py-2 rounded-[10px] shadow-[0_14px_40px_rgba(0,0,0,0.5)] border text-[12px] z-50 animate-fade-in-soft ${
+          className={`absolute bottom-5 left-1/2 -translate-x-1/2 px-4 py-2 rounded-[10px] shadow-glow-sm border text-[12px] z-50 animate-fade-in-soft ${
             toast.kind === 'error'
-              ? 'bg-[#1f1e1b] border-[rgba(224,112,112,0.4)] text-[#ffb4b4]'
-              : 'bg-[#1f1e1b] border-[rgba(193,95,60,0.35)] text-[#faf9f5]'
+              ? 'bg-canvas-surface border-hairline-coral text-coral-soft'
+              : 'bg-canvas-surface border-coral-tint text-ink'
           }`}
           role="status"
         >

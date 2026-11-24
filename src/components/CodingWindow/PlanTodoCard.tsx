@@ -79,7 +79,7 @@ export function PlanTodoCard({ items, rawArgs, status, resultContent, planStatus
 
   return (
     <div
-      className={`panel overflow-hidden my-3 max-w-full ${onClick ? 'cursor-pointer hover:border-[rgba(250,249,245,0.15)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]' : ''}`}
+      className={`panel overflow-hidden my-3 max-w-full ${onClick ? 'cursor-pointer hover:border-canvas-hairline-strong transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral' : ''}`}
       onClick={onClick}
       role={onClick ? 'button' : undefined}
       tabIndex={onClick ? 0 : undefined}
@@ -92,30 +92,30 @@ export function PlanTodoCard({ items, rawArgs, status, resultContent, planStatus
       } : undefined}
     >
       <div className="flex items-center gap-2.5 px-4 py-3">
-        <svg className="w-4 h-4 text-[#D47A5A]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg className="w-4 h-4 text-coral-soft" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
         </svg>
-        <span className="text-[13.5px] font-semibold text-[#faf9f5]">
+        <span className="text-[13.5px] font-semibold text-ink">
           Todos ({doneCount}/{totalCount} complete)
         </span>
         {allDone && !isFailed && (
-          <span className="text-[11.5px] font-medium px-2 py-0.5 rounded-full bg-[rgba(122,192,144,0.15)] text-[#7ac090]">
+          <span className="text-[11.5px] font-medium px-2 py-0.5 rounded-full bg-canvas-elevated text-signal">
             Done
           </span>
         )}
-        {isInProgress && <Spinner className="w-3 h-3 text-[#C15F3C] ml-auto" />}
+        {isInProgress && <Spinner className="w-3 h-3 text-coral ml-auto" />}
         {!isInProgress && allDone && !isFailed && (
-          <svg className="w-3 h-3 text-[#7ac090] ml-auto" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <svg className="w-3 h-3 text-signal ml-auto" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
           </svg>
         )}
         {!isInProgress && !allDone && status === 'completed' && !isFailed && (
-          <svg className="w-3 h-3 text-[#7ac090] ml-auto" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <svg className="w-3 h-3 text-signal ml-auto" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
           </svg>
         )}
         {isFailed && (
-          <svg className="w-3 h-3 text-[#e07070] ml-auto" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <svg className="w-3 h-3 text-coral-soft ml-auto" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
           </svg>
         )}
@@ -125,19 +125,19 @@ export function PlanTodoCard({ items, rawArgs, status, resultContent, planStatus
           <div key={i} className="flex items-start gap-2.5">
             <span className={`flex-shrink-0 w-5 h-5 mt-0.5 rounded-full flex items-center justify-center text-[11px] ${
               item.done
-                ? 'bg-[rgba(122,192,144,0.15)] text-[#7ac090]'
+                ? 'bg-canvas-elevated text-signal'
                 : item.inProgress
-                ? 'bg-[rgba(193,95,60,0.15)] text-[#C15F3C]'
-                : 'border border-[rgba(250,249,245,0.15)] text-transparent'
+                ? 'bg-coral-tint text-coral'
+                : 'border border-canvas-hairline-strong text-transparent'
             }`}>
               {item.done ? '✓' : item.inProgress ? '•' : ''}
             </span>
             <span className={`text-[13.5px] leading-relaxed ${
               item.done
-                ? 'text-[#a09d96] line-through decoration-[rgba(160,157,150,0.5)]'
+                ? 'text-ink-muted line-through decoration-[rgba(160,157,150,0.5)]'
                 : item.inProgress
-                ? 'text-[#e8e4dc] font-medium'
-                : 'text-[#a09d96]'
+                ? 'text-ink-soft font-medium'
+                : 'text-ink-muted'
             }`}>
               {item.text}
             </span>

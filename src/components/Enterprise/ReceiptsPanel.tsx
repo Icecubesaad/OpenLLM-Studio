@@ -59,9 +59,9 @@ export function presentBackendError(raw: string): { headline: string; gated: boo
 /** Collapsed raw diagnostic for a mapped error. */
 export function RawErrorDetail({ raw }: { raw: string }) {
   return (
-    <details className="mt-2 text-[12px] text-[#a09d96]">
+    <details className="mt-2 text-[12px] text-ink-muted">
       <summary className="cursor-pointer select-none">Technical details</summary>
-      <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[11.5px] text-[#8a877f]">{raw}</pre>
+      <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[11.5px] text-ink-faint">{raw}</pre>
     </details>
   );
 }
@@ -235,7 +235,7 @@ export function ReceiptsPanel() {
       </div>
 
       {chain && (
-        <p className="mt-3 font-mono text-[11.5px] text-[#8a877f]">
+        <p className="mt-3 font-mono text-[11.5px] text-ink-faint">
           root hash <span title={chain.root_hash}>{shortHash(chain.root_hash, 16, 10)}</span>
           {hasActiveFilter ? ' · filtered view (chain always covers the full ledger)' : ''}
         </p>
@@ -247,7 +247,7 @@ export function ReceiptsPanel() {
         ) : events && events.length > 0 ? (
           <TableShell caption="Action receipts">
             <thead>
-              <tr className="border-b border-[rgba(250,249,245,0.07)]">
+              <tr className="border-b border-canvas-hairline">
                 <th className={thClass}>When</th>
                 <th className={thClass}>Event</th>
                 <th className={thClass}>Severity</th>
@@ -259,11 +259,11 @@ export function ReceiptsPanel() {
             </thead>
             <tbody>
               {events.map((event) => (
-                <tr key={event.id} className="border-t border-[rgba(250,249,245,0.05)] align-top">
+                <tr key={event.id} className="border-t border-canvas-hairline align-top">
                   <td className={`${tdClass} whitespace-nowrap`} title={event.timestamp}>{formatTimestamp(event.timestamp)}</td>
                   <td className={tdClass}>
-                    <span className="font-medium text-[#f1ede5]">{event.event_type}</span>
-                    <span className="mt-0.5 block max-w-[280px] truncate text-[12px] text-[#8a877f]" title={event.details}>
+                    <span className="font-medium text-ink">{event.event_type}</span>
+                    <span className="mt-0.5 block max-w-[280px] truncate text-[12px] text-ink-faint" title={event.details}>
                       {event.details}
                     </span>
                   </td>
@@ -302,8 +302,8 @@ export function ReceiptsPanel() {
         )}
       </div>
 
-      <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-[rgba(250,249,245,0.06)] pt-4">
-        <span className="mr-auto text-[13px] text-[#a09d96]">Export the complete signed ledger (ignores the filters above):</span>
+      <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-canvas-hairline pt-4">
+        <span className="mr-auto text-[13px] text-ink-muted">Export the complete signed ledger (ignores the filters above):</span>
         <Button onClick={() => void handleExport('json')} loading={exporting === 'json'} disabled={exporting !== null}>Export JSON</Button>
         <Button onClick={() => void handleExport('csv')} loading={exporting === 'csv'} disabled={exporting !== null}>Export CSV</Button>
       </div>

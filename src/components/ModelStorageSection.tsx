@@ -66,7 +66,7 @@ export function ModelStorageSection({ dbPath }: ModelStorageSectionProps) {
       )}
       <SettingsGroup>
         <SettingsRow title="Models folder" description="Pick a drive with plenty of free space — models are several gigabytes each.">
-          <span className="max-w-[320px] truncate rounded-lg bg-[rgba(250,249,245,0.05)] px-2.5 py-1.5 font-mono text-[12px] text-[#e8e4dc]" title={currentPath}>
+          <span className="max-w-[320px] truncate rounded-lg bg-canvas-hairline px-2.5 py-1.5 font-mono text-[12px] text-ink-soft" title={currentPath}>
             {isLoading ? 'Loading…' : currentPath || 'Not set'}
           </span>
           <Button onClick={() => void handleChangeLocation()} disabled={isLoading} loading={save.saving}>

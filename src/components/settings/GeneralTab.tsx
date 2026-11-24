@@ -131,7 +131,7 @@ export function GeneralTab() {
                 aria-describedby={emailError ? 'profile-email-error' : undefined}
               />
               {emailError && (
-                <p id="profile-email-error" role="alert" className="mt-1.5 text-[12.5px] text-[#ec8a86]">
+                <p id="profile-email-error" role="alert" className="mt-1.5 text-[12.5px] text-coral-soft">
                   {emailError}
                 </p>
               )}

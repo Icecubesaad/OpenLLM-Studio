@@ -95,7 +95,7 @@ export function DataState({
         </div>
       )}
       {empty ? (
-        <div className="rounded-[10px] border border-dashed border-[rgba(250,249,245,0.12)]">
+        <div className="rounded-[10px] border border-dashed border-canvas-hairline-strong">
           <EmptyState title={emptyTitle} description={emptyDescription} action={emptyAction} />
         </div>
       ) : (

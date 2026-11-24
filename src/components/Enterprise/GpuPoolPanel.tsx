@@ -145,7 +145,7 @@ export function GpuPoolPanel() {
 
       <div className="mt-5 grid gap-5 lg:grid-cols-2">
         <div>
-          <h3 className="mb-3 text-[14px] font-semibold text-[#faf9f5]">Schedule a pool job</h3>
+          <h3 className="mb-3 text-[14px] font-semibold text-ink">Schedule a pool job</h3>
           <div className="space-y-3">
             <Field label="Model hash" htmlFor="gpu-model-hash">
               <TextInput id="gpu-model-hash" value={modelHash} onChange={(e) => setModelHash(e.target.value)} placeholder="sha256:…" spellCheck={false} />
@@ -165,11 +165,11 @@ export function GpuPoolPanel() {
         </div>
 
         <div>
-          <h3 className="mb-3 text-[14px] font-semibold text-[#faf9f5]">Chargeback by department</h3>
+          <h3 className="mb-3 text-[14px] font-semibold text-ink">Chargeback by department</h3>
           {stats && stats.chargeback.length > 0 ? (
             <TableShell caption="Chargeback by department">
               <thead>
-                <tr className="border-b border-[rgba(250,249,245,0.07)]">
+                <tr className="border-b border-canvas-hairline">
                   <th className={thClass}>Department</th>
                   <th className={thClass}>Tokens</th>
                   <th className={thClass}>Seconds</th>
@@ -178,7 +178,7 @@ export function GpuPoolPanel() {
               </thead>
               <tbody>
                 {stats.chargeback.map((row) => (
-                  <tr key={row.department} className="border-t border-[rgba(250,249,245,0.05)]">
+                  <tr key={row.department} className="border-t border-canvas-hairline">
                     <td className={tdClass}>{row.department}</td>
                     <td className={`${tdClass} tabular-nums`}>{row.tokens.toLocaleString()}</td>
                     <td className={`${tdClass} tabular-nums`}>{row.seconds.toLocaleString()}</td>
@@ -191,7 +191,7 @@ export function GpuPoolPanel() {
             <EmptyState title="No chargeback data yet" description="Recorded pool usage will be grouped here by department." icon="inbox" compact />
           )}
           {stats && stats.chargeback.length === 0 && (
-            <p className="mt-3 text-[12px] text-[#8a877f]">
+            <p className="mt-3 text-[12px] text-ink-faint">
               {stats.totalTokens.toLocaleString()} tokens over {stats.totalSeconds.toLocaleString()} seconds recorded across {stats.usageEvents} events.
             </p>
           )}
@@ -199,13 +199,13 @@ export function GpuPoolPanel() {
       </div>
 
       <div className="mt-6">
-        <h3 className="mb-3 text-[14px] font-semibold text-[#faf9f5]">Nodes &amp; model sync</h3>
+        <h3 className="mb-3 text-[14px] font-semibold text-ink">Nodes &amp; model sync</h3>
         {loading && nodes === null ? (
           <LoadingRows rows={3} label="Loading GPU pool nodes" />
         ) : nodes && nodes.length > 0 ? (
           <TableShell caption="GPU pool nodes">
             <thead>
-              <tr className="border-b border-[rgba(250,249,245,0.07)]">
+              <tr className="border-b border-canvas-hairline">
                 <th className={thClass}>Node</th>
                 <th className={thClass}>VRAM</th>
                 <th className={thClass}>Health</th>
@@ -216,10 +216,10 @@ export function GpuPoolPanel() {
             </thead>
             <tbody>
               {nodes.map((node) => (
-                <tr key={node.id} className="border-t border-[rgba(250,249,245,0.05)] align-top">
+                <tr key={node.id} className="border-t border-canvas-hairline align-top">
                   <td className={tdClass}>
-                    <span className="font-medium text-[#f1ede5]">{node.name}</span>
-                    <span className="mt-0.5 block font-mono text-[11px] text-[#6c6a64]">{shortHash(node.id, 8, 4)}</span>
+                    <span className="font-medium text-ink">{node.name}</span>
+                    <span className="mt-0.5 block font-mono text-[11px] text-ink-faint">{shortHash(node.id, 8, 4)}</span>
                   </td>
                   <td className={`${tdClass} tabular-nums`}>{node.vramGb} GB</td>
                   <td className={tdClass}>
@@ -228,9 +228,9 @@ export function GpuPoolPanel() {
                   <td className={`${tdClass} max-w-[220px]`}>
                     {node.modelHashes.length > 0
                       ? node.modelHashes.map((hash) => (
-                          <span key={hash} className="mr-1 block truncate font-mono text-[11px] text-[#a09d96]" title={hash}>{shortHash(hash, 10, 6)}</span>
+                          <span key={hash} className="mr-1 block truncate font-mono text-[11px] text-ink-muted" title={hash}>{shortHash(hash, 10, 6)}</span>
                         ))
-                      : <span className="text-[12px] text-[#6c6a64]">—</span>}
+                      : <span className="text-[12px] text-ink-faint">—</span>}
                   </td>
                   <td className={`${tdClass} whitespace-nowrap`}>{formatTimestamp(node.lastSeen)}</td>
                   <td className={tdClass}>
@@ -240,13 +240,13 @@ export function GpuPoolPanel() {
                         value={expected[node.id] ?? ''}
                         onChange={(e) => setExpected((current) => ({ ...current, [node.id]: e.target.value }))}
                         placeholder="comma-separated hashes"
-                        className="h-8 w-[180px] rounded-lg border border-[rgba(250,249,245,0.1)] bg-[rgba(14,14,13,0.7)] px-2.5 font-mono text-[11px] text-[#faf9f5] placeholder:text-[#6c6a64]"
+                        className="h-8 w-[180px] rounded-lg border border-hairline-strong bg-canvas-inset px-2.5 font-mono text-[11px] text-ink placeholder:text-ink-faint"
                       />
                       <Button size="sm" onClick={() => void handleCheckSync(node)} loading={checkingNode === node.id}>Check sync</Button>
                       {drift[node.id] && (
                         <span
                           data-testid={`gpu-sync-drift-${node.id}`}
-                          className={`text-[11px] ${drift[node.id]!.length === 0 ? 'text-[#8fbf9f]' : 'text-[#f0a08a]'}`}
+                          className={`text-[11px] ${drift[node.id]!.length === 0 ? 'text-signal' : 'text-[#f0a08a]'}`}
                         >
                           {drift[node.id]!.length === 0
                             ? 'In sync'

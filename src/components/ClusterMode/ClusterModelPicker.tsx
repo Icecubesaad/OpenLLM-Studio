@@ -82,29 +82,29 @@ export function ClusterModelPicker({
 
   return (
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4 "
       role="dialog"
       aria-modal="true"
       aria-labelledby="cluster-picker-title"
     >
-      <div className="w-full max-w-lg rounded-2xl border border-[rgba(250,249,245,0.1)] bg-[#1a1a18] shadow-[0_24px_60px_rgba(0,0,0,0.6)]">
-        <div className="border-b border-[rgba(250,249,245,0.07)] p-5">
+      <div className="w-full max-w-lg rounded-2xl border border-hairline-strong bg-canvas-raised shadow-glow-sm">
+        <div className="border-b border-canvas-hairline p-5">
           <div className="flex items-start justify-between gap-4">
             <div>
               <h2
                 id="cluster-picker-title"
-                className="text-base font-medium text-[#faf9f5]"
+                className="text-base font-medium text-ink"
               >
                 Insufficient local VRAM
               </h2>
-              <p className="mt-1 text-xs text-[#a09d96]">
+              <p className="mt-1 text-xs text-ink-muted">
                 {modelId} needs ~{formatVramGb(estimatedVramGb)} of VRAM.
               </p>
             </div>
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg p-1 text-[#6c6a64] hover:bg-[rgba(250,249,245,0.05)] hover:text-[#faf9f5] transition-colors"
+              className="rounded-lg p-1 text-ink-faint hover:bg-canvas-hairline hover:text-ink transition-colors"
               aria-label="Close"
             >
               <svg
@@ -126,45 +126,45 @@ export function ClusterModelPicker({
 
         <div className="p-5 space-y-5">
           {!clusterEnabled && (
-            <div className="rounded-xl border border-[rgba(193,95,60,0.3)] bg-[rgba(193,95,60,0.08)] p-4">
-              <p className="text-sm text-[#e8e4dc]">
+            <div className="rounded-xl border border-coral-tint bg-coral-tint p-4">
+              <p className="text-sm text-ink-soft">
                 Cluster mode is currently disabled.
               </p>
-              <p className="mt-1 text-xs text-[#a09d96]">
+              <p className="mt-1 text-xs text-ink-muted">
                 Enable cluster mode in Settings &gt; Cluster to offload models across workers.
               </p>
             </div>
           )}
 
           {error && (
-            <div className="rounded-xl border border-[rgba(193,95,60,0.3)] bg-[rgba(193,95,60,0.08)] p-4">
-              <p className="text-xs text-[#e0704e]">{error}</p>
+            <div className="rounded-xl border border-coral-tint bg-coral-tint p-4">
+              <p className="text-xs text-coral-soft">{error}</p>
             </div>
           )}
 
           {isLoading ? (
             <div className="flex items-center justify-center py-8">
-              <div className="h-5 w-5 animate-spin rounded-full border-2 border-[#C15F3C] border-t-transparent" />
+              <div className="h-5 w-5 animate-spin rounded-full border-2 border-coral border-t-transparent" />
             </div>
           ) : (
             <>
-              <div className="rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1f1e1b] p-4">
+              <div className="rounded-xl border border-canvas-hairline bg-canvas-surface p-4">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs text-[#a09d96]">
+                  <span className="text-xs text-ink-muted">
                     Combined free cluster VRAM
                   </span>
                   <span
                     className={`text-sm font-semibold ${
-                      hasEnoughVram ? 'text-[#7ac090]' : 'text-[#e07070]'
+                      hasEnoughVram ? 'text-signal' : 'text-coral-soft'
                     }`}
                   >
                     {formatVramGb(totalFreeVramGb)}
                   </span>
                 </div>
-                <div className="mt-2 h-1.5 w-full rounded-full bg-[#1a1a18] overflow-hidden">
+                <div className="mt-2 h-1.5 w-full rounded-full bg-canvas-raised overflow-hidden">
                   <div
                     className={`h-full rounded-full transition-all ${
-                      hasEnoughVram ? 'bg-[#7ac090]' : 'bg-[#e07070]'
+                      hasEnoughVram ? 'bg-signal' : 'bg-coral-soft'
                     }`}
                     style={{
                       width: `${Math.min(
@@ -174,7 +174,7 @@ export function ClusterModelPicker({
                     }}
                   />
                 </div>
-                <p className="mt-2 text-[11px] text-[#6c6a64]">
+                <p className="mt-2 text-[11px] text-ink-faint">
                   Required: {formatVramGb(estimatedVramGb)} · Online workers:{' '}
                   {onlineWorkers.length}
                 </p>
@@ -182,24 +182,24 @@ export function ClusterModelPicker({
 
               {onlineWorkers.length > 0 ? (
                 <div className="space-y-2">
-                  <h3 className="text-xs font-medium text-[#a09d96]">
+                  <h3 className="text-xs font-medium text-ink-muted">
                     Online workers
                   </h3>
                   <div className="max-h-48 space-y-2 overflow-y-auto pr-1">
                     {onlineWorkers.map((worker) => (
                       <div
                         key={worker.id}
-                        className="flex items-center justify-between rounded-lg border border-[rgba(250,249,245,0.05)] bg-[#1f1e1b] p-3"
+                        className="flex items-center justify-between rounded-lg border border-canvas-hairline bg-canvas-surface p-3"
                       >
                         <div className="min-w-0">
-                          <p className="truncate text-sm text-[#e8e4dc]">
+                          <p className="truncate text-sm text-ink-soft">
                             {worker.host}:{worker.port}
                           </p>
-                          <p className="text-[11px] text-[#6c6a64]">
+                          <p className="text-[11px] text-ink-faint">
                             {worker.gpuBackend} · {worker.vramTotalGb} GB total
                           </p>
                         </div>
-                        <span className="shrink-0 text-xs font-medium text-[#7ac090]">
+                        <span className="shrink-0 text-xs font-medium text-signal">
                           {formatVramGb(worker.vramFreeGb)} free
                         </span>
                       </div>
@@ -207,20 +207,20 @@ export function ClusterModelPicker({
                   </div>
                 </div>
               ) : (
-                <div className="rounded-xl border border-dashed border-[rgba(250,249,245,0.1)] bg-[#1f1e1b] p-6 text-center">
-                  <p className="text-sm text-[#e8e4dc]">No online workers</p>
-                  <p className="mt-1 text-xs text-[#6c6a64]">
+                <div className="rounded-xl border border-dashed border-hairline-strong bg-canvas-surface p-6 text-center">
+                  <p className="text-sm text-ink-soft">No online workers</p>
+                  <p className="mt-1 text-xs text-ink-faint">
                     Add or discover workers to distribute this model.
                   </p>
                 </div>
               )}
 
               {!hasEnoughVram && onlineWorkers.length > 0 && (
-                <div className="rounded-xl border border-[rgba(193,95,60,0.2)] bg-[rgba(193,95,60,0.06)] p-4">
-                  <p className="text-sm text-[#e8e4dc]">
+                <div className="rounded-xl border border-coral-tint bg-coral-tint p-4">
+                  <p className="text-sm text-ink-soft">
                     Not enough cluster VRAM
                   </p>
-                  <p className="mt-1 text-xs text-[#a09d96]">
+                  <p className="mt-1 text-xs text-ink-muted">
                     The combined free VRAM of online workers is less than the
                     estimated model size. Loading may fail or run very slowly.
                   </p>
@@ -230,11 +230,11 @@ export function ClusterModelPicker({
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-[rgba(250,249,245,0.07)] p-5">
+        <div className="flex items-center justify-end gap-2 border-t border-canvas-hairline p-5">
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg border border-[rgba(250,249,245,0.1)] px-4 py-2 text-xs font-medium text-[#a09d96] transition-colors hover:bg-[rgba(250,249,245,0.05)] hover:text-[#faf9f5]"
+            className="rounded-lg border border-hairline-strong px-4 py-2 text-xs font-medium text-ink-muted transition-colors hover:bg-canvas-hairline hover:text-ink"
           >
             Cancel
           </button>
@@ -242,7 +242,7 @@ export function ClusterModelPicker({
             type="button"
             onClick={handleConfirm}
             disabled={!hasEnoughVram || !clusterEnabled || isLoading}
-            className="rounded-lg bg-[#C15F3C] px-4 py-2 text-xs font-medium text-[#ffffff] transition-colors hover:bg-[#A84E2F] disabled:cursor-not-allowed disabled:opacity-50"
+            className="rounded-lg bg-coral px-4 py-2 text-xs font-medium text-ink transition-colors hover:bg-coral-strong disabled:cursor-not-allowed disabled:opacity-50"
           >
             Load across cluster
           </button>

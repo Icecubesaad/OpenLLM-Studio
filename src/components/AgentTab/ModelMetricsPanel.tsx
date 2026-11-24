@@ -84,15 +84,15 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
   if (error) {
     return (
       <div className="p-4 text-[12px]" role="alert">
-        <p className="text-[#e07070]">Couldn&apos;t load usage metrics.</p>
-        <p className="mt-1 break-words text-[#6c6a64]">{error}</p>
+        <p className="text-coral-soft">Couldn&apos;t load usage metrics.</p>
+        <p className="mt-1 break-words text-ink-faint">{error}</p>
         <button
           type="button"
           onClick={() => {
             setError(null);
             setAttempt((n) => n + 1);
           }}
-          className="mt-3 rounded-[10px] border border-[rgba(250,249,245,0.12)] px-3 py-1.5 text-[12px] font-medium text-[#e8e4dc] transition-colors hover:bg-[rgba(250,249,245,0.06)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+          className="mt-3 rounded-[10px] border border-canvas-hairline-strong px-3 py-1.5 text-[12px] font-medium text-ink-soft transition-colors hover:bg-canvas-hairline focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
         >
           Try again
         </button>
@@ -108,13 +108,13 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
   if (!statsValid) {
     if (stats) {
       return (
-        <div className="p-4 text-[12px] text-[#e07070]">
+        <div className="p-4 text-[12px] text-coral-soft">
           Couldn&apos;t read usage metrics: the backend returned data in an unexpected format.
         </div>
       );
     }
     return (
-      <div className="p-4 text-[12px] text-[#6c6a64]">Loading metrics…</div>
+      <div className="p-4 text-[12px] text-ink-faint">Loading metrics…</div>
     );
   }
 
@@ -183,7 +183,7 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
     const heatMax = heatMode === 'cumulative' ? Math.max(...cum.values(), 1) : maxDayTokens || 1;
     const heatColor = (tokens: number) => {
       const v = heatValue('', tokens);
-      if (v <= 0) return 'rgba(250,249,245,0.05)';
+      if (v <= 0) return 'canvas-hairline';
       const t = Math.min(v / heatMax, 1);
       const steps = [0.25, 0.45, 0.65, 0.85, 1];
       const alpha = steps[Math.min(Math.floor(t * steps.length), steps.length - 1)];
@@ -226,14 +226,14 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
       }).join(' ');
 
     const Segmented = <T extends string | number>({ options, value, onChange }: { options: { value: T; label: string }[]; value: T; onChange: (v: T) => void }) => (
-      <div className="inline-flex items-center bg-[#252320] border border-[rgba(250,249,245,0.07)] rounded-lg p-0.5">
+      <div className="inline-flex items-center bg-canvas-elevated border border-canvas-hairline rounded-lg p-0.5">
         {options.map((opt) => (
           <button
             key={String(opt.value)}
             type="button"
             onClick={() => onChange(opt.value)}
             className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors ${
-              opt.value === value ? 'bg-[#faf9f5] text-[#141413]' : 'text-[#a09d96] hover:text-[#e8e4dc]'
+              opt.value === value ? 'bg-ink text-ink' : 'text-ink-muted hover:text-ink-soft'
             }`}
           >
             {opt.label}
@@ -245,7 +245,7 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
     return (
       <div className="space-y-4" data-testid="model-metrics-panel">
         {/* Stat strip */}
-        <div className="rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1f1e1b] grid grid-cols-5 divide-x divide-[rgba(250,249,245,0.05)]">
+        <div className="rounded-xl border border-canvas-hairline bg-canvas-surface grid grid-cols-5 divide-x divide-canvas-hairline">
           {([
             ['Total tokens', fmtCompact(stats.total_tokens)],
             ['Total turns', fmtInt(stats.total_completions)],
@@ -254,16 +254,16 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
             ['Avg speed', `${fmtNum(tps)} tok/s`],
           ] as const).map(([label, value]) => (
             <div key={label} className="px-4 py-4 text-center">
-              <div className="text-[20px] font-semibold text-[#faf9f5] tabular-nums">{value}</div>
-              <div className="text-[11px] text-[#6c6a64] mt-0.5">{label}</div>
+              <div className="text-[20px] font-semibold text-ink tabular-nums">{value}</div>
+              <div className="text-[11px] text-ink-faint mt-0.5">{label}</div>
             </div>
           ))}
         </div>
 
         {/* Token activity */}
-        <div className="rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1f1e1b] p-5">
+        <div className="rounded-xl border border-canvas-hairline bg-canvas-surface p-5">
           <div className="flex items-center justify-between mb-4">
-            <span className="text-[13px] font-medium text-[#e8e4dc]">Token activity</span>
+            <span className="text-[13px] font-medium text-ink-soft">Token activity</span>
             <Segmented
               options={[{ value: 'daily' as const, label: 'Daily' }, { value: 'weekly' as const, label: 'Weekly' }, { value: 'cumulative' as const, label: 'Cumulative' }]}
               value={heatMode}
@@ -289,7 +289,7 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
               {monthLabels.map((m, i) => (
                 <span
                   key={i}
-                  className="absolute text-[10px] text-[#6c6a64]"
+                  className="absolute text-[10px] text-ink-faint"
                   style={{ left: `${m.left}%` }}
                 >
                   {m.label}
@@ -301,7 +301,7 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
 
         {/* Time range */}
         <div className="flex items-center justify-between px-1">
-          <span className="text-[13px] font-medium text-[#e8e4dc]">Time range</span>
+          <span className="text-[13px] font-medium text-ink-soft">Time range</span>
           <Segmented
             options={[{ value: 7 as const, label: 'Last 7 days' }, { value: 30 as const, label: 'Last 30 days' }]}
             value={rangeDays}
@@ -310,27 +310,27 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
         </div>
 
         {/* Daily token trend */}
-        <div className="rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1f1e1b] p-5">
-          <div className="text-[13px] font-medium text-[#e8e4dc] mb-4">Daily token trend chart</div>
+        <div className="rounded-xl border border-canvas-hairline bg-canvas-surface p-5">
+          <div className="text-[13px] font-medium text-ink-soft mb-4">Daily token trend chart</div>
           {hasUsage ? (
             <>
               <div className="flex items-center gap-4 mb-3">
                 {topModels.map((m, i) => (
-                  <span key={m} className="flex items-center gap-1.5 text-[11px] text-[#a09d96]">
+                  <span key={m} className="flex items-center gap-1.5 text-[11px] text-ink-muted">
                     <span className="w-2 h-2 rounded-full" style={{ backgroundColor: SERIES_COLORS[i % SERIES_COLORS.length] }} />
                     {m}
                   </span>
                 ))}
                 {topModels.length === 0 && (
-                  <span className="flex items-center gap-1.5 text-[11px] text-[#a09d96]">
-                    <span className="w-2 h-2 rounded-full bg-[#4A9EDE]" />
+                  <span className="flex items-center gap-1.5 text-[11px] text-ink-muted">
+                    <span className="w-2 h-2 rounded-full bg-ink-soft" />
                     all models
                   </span>
                 )}
               </div>
               <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-[150px]" preserveAspectRatio="none">
                 {[0.25, 0.5, 0.75].map((f) => (
-                  <line key={f} x1={0} x2={W} y1={H * f} y2={H * f} stroke="rgba(250,249,245,0.05)" strokeWidth={1} />
+                  <line key={f} x1={0} x2={W} y1={H * f} y2={H * f} stroke="canvas-hairline" strokeWidth={1} />
                 ))}
                 {(topModels.length > 0 ? topModels : [null]).map((m, idx) => (
                   <path
@@ -343,14 +343,14 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
                   />
                 ))}
               </svg>
-              <div className="flex justify-between text-[10px] text-[#6c6a64] mt-1">
+              <div className="flex justify-between text-[10px] text-ink-faint mt-1">
                 {days.filter((_, i) => rangeDays === 7 || i % Math.ceil(days.length / 5) === 0 || i === days.length - 1).map((d) => (
                   <span key={d.key}>{d.label}</span>
                 ))}
               </div>
             </>
           ) : (
-            <div className="py-10 text-center text-[12px] text-[#6c6a64]">
+            <div className="py-10 text-center text-[12px] text-ink-faint">
               No usage recorded yet — run the agent and the trend appears here.
             </div>
           )}
@@ -358,11 +358,11 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
 
         {/* Per-model breakdown */}
         {byModel.length > 0 && (
-          <div className="rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1f1e1b] divide-y divide-[rgba(250,249,245,0.05)] overflow-hidden">
+          <div className="rounded-xl border border-canvas-hairline bg-canvas-surface divide-y divide-canvas-hairline overflow-hidden">
             {byModel.map((m) => (
               <div key={m.model_name} className="flex items-center justify-between px-4 py-3.5">
-                <span className="font-mono text-[12.5px] text-[#e8e4dc] truncate">{m.model_name || 'unknown'}</span>
-                <span className="font-mono text-[12px] text-[#a09d96] tabular-nums shrink-0">
+                <span className="font-mono text-[12.5px] text-ink-soft truncate">{m.model_name || 'unknown'}</span>
+                <span className="font-mono text-[12px] text-ink-muted tabular-nums shrink-0">
                   {fmtInt(m.completions)} turns · {fmtCompact(m.total_tokens)} tokens
                 </span>
               </div>
@@ -377,40 +377,40 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
     <div className="h-full overflow-y-auto p-3 space-y-3" data-testid="model-metrics-panel">
 
       <div className="grid grid-cols-2 gap-2">
-        <div className="rounded-lg border border-[rgba(250,249,245,0.06)] bg-[#1a1a18] p-3">
-          <div className="text-[11px] text-[#6c6a64]">Generation speed</div>
-          <div className="text-[18px] font-mono text-[#faf9f5]">{fmtNum(tps)} <span className="text-[11px] text-[#6c6a64]">tok/s</span></div>
+        <div className="rounded-lg border border-canvas-hairline bg-canvas-raised p-3">
+          <div className="text-[11px] text-ink-faint">Generation speed</div>
+          <div className="text-[18px] font-mono text-ink">{fmtNum(tps)} <span className="text-[11px] text-ink-faint">tok/s</span></div>
         </div>
-        <div className="rounded-lg border border-[rgba(250,249,245,0.06)] bg-[#1a1a18] p-3">
-          <div className="text-[11px] text-[#6c6a64]">Avg turn latency</div>
-          <div className="text-[18px] font-mono text-[#faf9f5]">{avgLatencyMs > 0 ? `${fmtNum(avgLatencyMs / 1000, 2)}s` : '—'}</div>
+        <div className="rounded-lg border border-canvas-hairline bg-canvas-raised p-3">
+          <div className="text-[11px] text-ink-faint">Avg turn latency</div>
+          <div className="text-[18px] font-mono text-ink">{avgLatencyMs > 0 ? `${fmtNum(avgLatencyMs / 1000, 2)}s` : '—'}</div>
         </div>
-        <div className="rounded-lg border border-[rgba(250,249,245,0.06)] bg-[#1a1a18] p-3">
-          <div className="text-[11px] text-[#6c6a64]">Tokens generated</div>
-          <div className="text-[18px] font-mono text-[#faf9f5]">{fmtInt(stats.total_completion_tokens)}</div>
+        <div className="rounded-lg border border-canvas-hairline bg-canvas-raised p-3">
+          <div className="text-[11px] text-ink-faint">Tokens generated</div>
+          <div className="text-[18px] font-mono text-ink">{fmtInt(stats.total_completion_tokens)}</div>
         </div>
-        <div className="rounded-lg border border-[rgba(250,249,245,0.06)] bg-[#1a1a18] p-3">
-          <div className="text-[11px] text-[#6c6a64]">Prompt tokens processed</div>
-          <div className="text-[18px] font-mono text-[#faf9f5]">{fmtInt(stats.total_prompt_tokens)}</div>
+        <div className="rounded-lg border border-canvas-hairline bg-canvas-raised p-3">
+          <div className="text-[11px] text-ink-faint">Prompt tokens processed</div>
+          <div className="text-[18px] font-mono text-ink">{fmtInt(stats.total_prompt_tokens)}</div>
         </div>
       </div>
 
-      <div className="text-[11px] text-[#6c6a64]">
+      <div className="text-[11px] text-ink-faint">
         {stats.total_completions} turn{stats.total_completions === 1 ? '' : 's'} · {fmtInt(stats.total_tokens)} tokens total
       </div>
 
       {recent.some((r) => r.duration_ms && r.duration_ms > 0) && (
-        <div className="rounded-lg border border-[rgba(250,249,245,0.06)] bg-[#1a1a18] p-3">
-          <div className="text-[11px] text-[#6c6a64] mb-2">Generation speed — last {recent.length} turns (tok/s)</div>
+        <div className="rounded-lg border border-canvas-hairline bg-canvas-raised p-3">
+          <div className="text-[11px] text-ink-faint mb-2">Generation speed — last {recent.length} turns (tok/s)</div>
           <ThroughputChart records={recent} />
         </div>
       )}
 
       {byModel.length > 0 && (
-        <div className="rounded-lg border border-[rgba(250,249,245,0.06)] bg-[#1a1a18] overflow-hidden">
+        <div className="rounded-lg border border-canvas-hairline bg-canvas-raised overflow-hidden">
           <table className="w-full text-[12px]">
             <thead>
-              <tr className="text-[#6c6a64] text-left">
+              <tr className="text-ink-faint text-left">
                 <th className="px-3 py-2 font-normal">Model</th>
                 <th className="px-3 py-2 font-normal text-right">Turns</th>
                 <th className="px-3 py-2 font-normal text-right">Tokens</th>
@@ -418,7 +418,7 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
             </thead>
             <tbody>
               {byModel.map((m) => (
-                <tr key={m.model_name} className="border-t border-[rgba(250,249,245,0.05)]">
+                <tr key={m.model_name} className="border-t border-canvas-hairline">
                   <td className="px-3 py-1.5 font-mono truncate max-w-[220px]">{m.model_name || 'unknown'}</td>
                   <td className="px-3 py-1.5 text-right tabular-nums">{fmtInt(m.completions)}</td>
                   <td className="px-3 py-1.5 text-right tabular-nums">{fmtInt(m.total_tokens)}</td>
@@ -429,7 +429,7 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
         </div>
       )}
 
-      <div className="text-[11px] text-[#6c6a64]">
+      <div className="text-[11px] text-ink-faint">
         Local-model turns run entirely on your hardware — nothing leaves this machine.
       </div>
     </div>
@@ -461,7 +461,7 @@ function ThroughputChart({ records }: { records: UsageRecentRecord[] }) {
             width={Math.max(0.8, W / bars.length - 1)}
             height={h}
             rx={0.8}
-            className="fill-[#C15F3C]"
+            className="fill-coral"
           >
             <title>{`${b.label}: ${b.tokS.toFixed(1)} tok/s`}</title>
           </rect>

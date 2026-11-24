@@ -21,7 +21,7 @@ export function SandboxStep({ createdKey, status, error, onCreate, onCopy }: Pro
 
       {!createdKey && (
         <div>
-          <p className="mb-3 max-w-[64ch] text-[13px] leading-relaxed text-[#a09d96]">
+          <p className="mb-3 max-w-[64ch] text-[13px] leading-relaxed text-ink-muted">
             The sandbox key has a small token budget and cannot reach production data. The raw value is returned once and is never listed again.
           </p>
           <Button variant="primary" onClick={onCreate} loading={status === 'loading'} data-testid="pas-create-sandbox-key">
@@ -42,23 +42,23 @@ export function SandboxStep({ createdKey, status, error, onCreate, onCopy }: Pro
       )}
 
       {createdKey && (
-        <div className="rounded-2xl border border-[rgba(122,192,144,0.24)] bg-[rgba(122,192,144,0.06)] p-4">
+        <div className="rounded-2xl border border-hairline-strong bg-canvas-elevated p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-[14px] font-medium text-[#faf9f5]">Sandbox key created</p>
+            <p className="text-[14px] font-medium text-ink">Sandbox key created</p>
             <Button size="sm" onClick={() => onCopy(createdKey.key)} data-testid="pas-copy-sandbox-key">
               Copy key
             </Button>
           </div>
-          <p className="mt-1 text-[12.5px] text-[#a09d96]">
+          <p className="mt-1 text-[12.5px] text-ink-muted">
             Shown once only. Copy it before you leave this step.
           </p>
           <code
-            className="mt-3 block break-all rounded-lg bg-[rgba(0,0,0,0.3)] px-3 py-2 font-mono text-[12.5px] text-[#f0c1b0]"
+            className="mt-3 block break-all rounded-lg bg-[rgba(0,0,0,0.3)] px-3 py-2 font-mono text-[12.5px] text-coral-soft"
             data-testid="pas-sandbox-key"
           >
             {createdKey.key}
           </code>
-          <p className="mt-2 text-[12px] leading-relaxed text-[#a09d96]">
+          <p className="mt-2 text-[12px] leading-relaxed text-ink-muted">
             Scopes: {createdKey.scopes.join(', ') || 'none'}. Budget {createdKey.tokenBudget ?? 'unlimited'} tokens. Rate {createdKey.rateLimitPerMin ?? 20} per minute.
           </p>
         </div>
@@ -69,9 +69,9 @@ export function SandboxStep({ createdKey, status, error, onCreate, onCopy }: Pro
 
 function Limit({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-xl border border-[rgba(250,249,245,0.06)] bg-[rgba(250,249,245,0.03)] px-3.5 py-2.5">
-      <p className="text-[12px] text-[#a09d96]">{label}</p>
-      <p className="mt-1 text-[13px] text-[#faf9f5]">{value}</p>
+    <div className="rounded-xl border border-canvas-hairline bg-canvas-hairline px-3.5 py-2.5">
+      <p className="text-[12px] text-ink-muted">{label}</p>
+      <p className="mt-1 text-[13px] text-ink">{value}</p>
     </div>
   );
 }

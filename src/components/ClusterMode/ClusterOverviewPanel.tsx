@@ -49,10 +49,10 @@ export function ClusterOverviewPanel({ workers, enabled, loading, onToggleEnable
 
   return (
     <div>
-      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-y border-[rgba(250,249,245,0.07)] py-4">
+      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-y border-canvas-hairline py-4">
         <div className="min-w-0 flex-1 basis-[260px]">
-          <p className="text-[13px] font-medium text-[#e8e4dc]">Use the cluster</p>
-          <p className="mt-0.5 text-[12px] leading-relaxed text-[#a09d96]">
+          <p className="text-[13px] font-medium text-ink-soft">Use the cluster</p>
+          <p className="mt-0.5 text-[12px] leading-relaxed text-ink-muted">
             {enabled ? 'Routing inference across connected workers.' : 'Turn on to coordinate workers and route inference jobs.'}
           </p>
         </div>
@@ -63,14 +63,14 @@ export function ClusterOverviewPanel({ workers, enabled, loading, onToggleEnable
           aria-label="Toggle cluster mode"
           className={cx(
             'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors focus-visible:rounded-full motion-reduce:transition-none',
-            enabled ? 'border-[#C15F3C] bg-[#C15F3C]' : 'border-[rgba(250,249,245,0.16)] bg-[#252320]',
+            enabled ? 'border-coral bg-coral' : 'border-canvas-hairline-strong bg-canvas-elevated',
           )}
         >
           <span
             aria-hidden="true"
             className={cx(
               'inline-block h-3.5 w-3.5 rounded-full transition-transform motion-reduce:transition-none',
-              enabled ? 'translate-x-[18px] bg-[#ffffff]' : 'translate-x-[3px] bg-[#a09d96]',
+              enabled ? 'translate-x-[18px] bg-canvas-elevated' : 'translate-x-[3px] bg-ink-muted',
             )}
           />
         </button>
@@ -103,7 +103,7 @@ export function ClusterOverviewPanel({ workers, enabled, loading, onToggleEnable
         }
       >
         {workers.length === 0 ? (
-          <div className="rounded-[10px] border border-dashed border-[rgba(250,249,245,0.12)]">
+          <div className="rounded-[10px] border border-dashed border-canvas-hairline-strong">
             <EmptyState
               title="No workers connected"
               description="Add a worker by address, or scan your local network, to start distributing inference."
@@ -114,16 +114,16 @@ export function ClusterOverviewPanel({ workers, enabled, loading, onToggleEnable
             {workers.map((worker) => {
               const freeRatio = worker.vramTotalGb > 0 ? Math.min(1, Math.max(0, worker.vramFreeGb / worker.vramTotalGb)) : 0;
               return (
-                <div key={worker.id} className="border-t border-[rgba(250,249,245,0.07)] py-4 first:border-t-0">
+                <div key={worker.id} className="border-t border-canvas-hairline py-4 first:border-t-0">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0 flex-1 basis-[240px]">
                       <div className="flex flex-wrap items-center gap-2">
-                        <p className="font-mono text-[13px] text-[#faf9f5]">
+                        <p className="font-mono text-[13px] text-ink">
                           {worker.host}:{worker.port}
                         </p>
                         <StatusPill tone={statusTone(worker.status)}>{statusLabel(worker.status)}</StatusPill>
                       </div>
-                      <p className="mt-0.5 text-[12px] text-[#a09d96]">
+                      <p className="mt-0.5 text-[12px] text-ink-muted">
                         {worker.os}, {backendLabel(worker.gpuBackend)}
                       </p>
                     </div>
@@ -136,8 +136,8 @@ export function ClusterOverviewPanel({ workers, enabled, loading, onToggleEnable
                   <div className="mt-3 grid gap-x-8 gap-y-3 sm:grid-cols-2">
                     <div>
                       <div className="mb-1.5 flex items-baseline justify-between text-[12px]">
-                        <span className="text-[#a09d96]">VRAM free</span>
-                        <span className="font-mono tabular-nums text-[#e8e4dc]">
+                        <span className="text-ink-muted">VRAM free</span>
+                        <span className="font-mono tabular-nums text-ink-soft">
                           {worker.vramFreeGb} of {worker.vramTotalGb} GB
                         </span>
                       </div>
@@ -149,14 +149,14 @@ export function ClusterOverviewPanel({ workers, enabled, loading, onToggleEnable
                         aria-valuemax={worker.vramTotalGb}
                         aria-valuenow={worker.vramFreeGb}
                       >
-                        <div className="h-full rounded-full bg-[#7ac090]" style={{ width: `${freeRatio * 100}%` }} />
+                        <div className="h-full rounded-full bg-signal" style={{ width: `${freeRatio * 100}%` }} />
                       </div>
                     </div>
                     <div className="text-[12px]">
-                      <p className="text-[#a09d96]">
+                      <p className="text-ink-muted">
                         {worker.loadedModels.length} loaded model{worker.loadedModels.length !== 1 ? 's' : ''}
                       </p>
-                      {worker.loadedModels.length > 0 && <p className="mt-0.5 break-words font-mono text-[#e8e4dc]">{worker.loadedModels.join(', ')}</p>}
+                      {worker.loadedModels.length > 0 && <p className="mt-0.5 break-words font-mono text-ink-soft">{worker.loadedModels.join(', ')}</p>}
                     </div>
                   </div>
                 </div>

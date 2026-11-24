@@ -38,17 +38,17 @@ export function WhopPaywall({ tier, feature, children }: WhopPaywallProps) {
   return (
     <div className="panel-warm w-full max-w-[520px] p-6 text-left sm:p-7">
       <IconTile name="lock" size="lg" />
-      <h2 className="mt-5 font-display text-[30px] leading-[1.1] tracking-display text-[#faf9f5]">
+      <h2 className="mt-5 font-display text-[30px] leading-[1.1] tracking-display text-ink">
         {feature} is part of the {PLAN_LABEL[plan]} plan
       </h2>
-      <p className="mt-3 text-[14px] leading-relaxed text-[#a09d96]">
+      <p className="mt-3 text-[14px] leading-relaxed text-ink-muted">
         You’re on the {PLAN_LABEL[parseTier(licenseTier)]} plan. {PLAN_LABEL[plan]} adds:
       </p>
       <ul className="mt-4 space-y-2">
         {PLAN_INCLUDES[plan].map((line) => (
-          <li key={line} className="flex items-start gap-2.5 text-[13.5px] text-[#e8e4dc]">
-            <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[rgba(122,192,144,0.15)]">
-              <CheckIcon className="h-3 w-3 text-[#7ac090]" />
+          <li key={line} className="flex items-start gap-2.5 text-[13.5px] text-ink-soft">
+            <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-canvas-elevated">
+              <CheckIcon className="h-3 w-3 text-signal" />
             </span>
             {line}
           </li>

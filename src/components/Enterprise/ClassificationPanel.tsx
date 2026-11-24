@@ -161,9 +161,9 @@ export function ClassificationPanel() {
         </div>
       )}
 
-      <div className="rounded-xl border border-[rgba(250,249,245,0.08)] p-4">
-        <h3 className="text-[14px] font-semibold text-[#faf9f5]">Text classifier</h3>
-        <p className="mt-1 text-[12.5px] text-[#a09d96]">
+      <div className="rounded-xl border border-canvas-hairline p-4">
+        <h3 className="text-[14px] font-semibold text-ink">Text classifier</h3>
+        <p className="mt-1 text-[12.5px] text-ink-muted">
           Paste a prompt or document excerpt. Anything containing PHI, PII, ICD codes or an explicit
           sensitivity keyword is escalated to Confidential.
         </p>
@@ -189,8 +189,8 @@ export function ClassificationPanel() {
           </div>
         )}
         {sensitivity && (
-          <div className="mt-4 space-y-1.5 rounded-lg bg-[rgba(14,14,13,0.55)] p-3" role="status" aria-label="Classification result">
-            <p className="text-[13px] text-[#e8e4dc]">
+          <div className="mt-4 space-y-1.5 rounded-lg bg-canvas-inset p-3" role="status" aria-label="Classification result">
+            <p className="text-[13px] text-ink-soft">
               Sensitivity:{' '}
               <StatusPill
                 tone={sensitivity === 'confidential' ? 'danger' : sensitivity === 'public' ? 'ok' : 'neutral'}
@@ -199,8 +199,8 @@ export function ClassificationPanel() {
                 <span data-testid="classification-result-sensitivity">{sensitivity}</span>
               </StatusPill>
             </p>
-            <p className="text-[12.5px] text-[#a09d96]" data-testid="classification-result-reason">{reason}</p>
-            <p className="text-[11.5px] text-[#8a877f]">
+            <p className="text-[12.5px] text-ink-muted" data-testid="classification-result-reason">{reason}</p>
+            <p className="text-[11.5px] text-ink-faint">
               The label comes from the Rust classifier. The explanation above is informational only and
               does not drive routing.
             </p>
@@ -208,14 +208,14 @@ export function ClassificationPanel() {
         )}
       </div>
 
-      <div className="mt-6 rounded-xl border border-[rgba(250,249,245,0.08)] p-4">
-        <h3 className="text-[14px] font-semibold text-[#faf9f5]">Routing policy</h3>
-        <p className="mt-1 text-[12.5px] text-[#a09d96]">
+      <div className="mt-6 rounded-xl border border-canvas-hairline p-4">
+        <h3 className="text-[14px] font-semibold text-ink">Routing policy</h3>
+        <p className="mt-1 text-[12.5px] text-ink-muted">
           By default confidential content may only reach local / on-prem providers. A provider class must
           also appear in the allow-list before any request is routed to it.
         </p>
 
-        <div className="mt-4 flex items-start gap-3 rounded-lg border border-[rgba(193,95,60,0.35)] bg-[rgba(193,95,60,0.08)] p-3">
+        <div className="mt-4 flex items-start gap-3 rounded-lg border border-coral-tint bg-coral-tint p-3">
           <Toggle
             id="classification-allow-cloud"
             checked={policy.allow_cloud_for_confidential}
@@ -223,8 +223,8 @@ export function ClassificationPanel() {
             label="Allow cloud providers for confidential data"
           />
           <div>
-            <p className="text-[13px] font-medium text-[#f0c1b0]">Allow cloud for confidential data</p>
-            <p className="mt-1 text-[12px] leading-relaxed text-[#c9a89c]">
+            <p className="text-[13px] font-medium text-coral-soft">Allow cloud for confidential data</p>
+            <p className="mt-1 text-[12px] leading-relaxed text-coral-soft">
               <strong>PHI warning:</strong> enabling this permits protected health information and other
               confidential data to leave this device to third-party cloud providers. You may be responsible
               for HIPAA / GDPR obligations, business-associate agreements and breach notification. Prefer
@@ -253,15 +253,15 @@ export function ClassificationPanel() {
                 <StatusPill key={provider} tone="neutral" dot={false}>{provider}</StatusPill>
               ))
             ) : (
-              <span className="text-[12px] text-[#8a877f]">No classes allowed — all routing will be denied.</span>
+              <span className="text-[12px] text-ink-faint">No classes allowed — all routing will be denied.</span>
             )}
           </div>
         </div>
 
-        <div className="mt-4 flex items-center gap-2 border-t border-[rgba(250,249,245,0.06)] pt-4">
+        <div className="mt-4 flex items-center gap-2 border-t border-canvas-hairline pt-4">
           <Button variant="primary" onClick={() => void save()} loading={saving} disabled={!dirty}>Save policy</Button>
           <Button variant="ghost" onClick={() => void load()} disabled={!dirty}>Discard changes</Button>
-          {!dirty && <span className="text-[12px] text-[#8a877f]">No unsaved changes</span>}
+          {!dirty && <span className="text-[12px] text-ink-faint">No unsaved changes</span>}
         </div>
       </div>
     </Section>

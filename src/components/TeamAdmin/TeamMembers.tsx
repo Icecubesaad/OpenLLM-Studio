@@ -204,7 +204,7 @@ export function TeamMembers() {
       >
         <TableShell caption="Team members">
           <thead>
-            <tr className="border-b border-[rgba(250,249,245,0.07)]">
+            <tr className="border-b border-canvas-hairline">
               <th className={thClass}>Member</th>
               <th className={thClass}>Role</th>
               <th className={thClass}>Status</th>
@@ -214,12 +214,12 @@ export function TeamMembers() {
               </th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-[rgba(250,249,245,0.06)]">
+          <tbody className="divide-y divide-canvas-hairline">
             {members.map((m) => (
               <tr key={m.id}>
                 <td className={tdClass}>
-                  <p className="font-medium text-[#faf9f5]">{m.name}</p>
-                  <p className="text-[12px] text-[#a09d96]">{m.email}</p>
+                  <p className="font-medium text-ink">{m.name}</p>
+                  <p className="text-[12px] text-ink-muted">{m.email}</p>
                 </td>
                 <td className={tdClass}>
                   <Select
@@ -240,7 +240,7 @@ export function TeamMembers() {
                     {m.status === 'invited' ? 'Invite pending' : m.status === 'active' ? 'Active' : m.status}
                   </StatusPill>
                 </td>
-                <td className={`${tdClass} tabular-nums text-[#a09d96]`}>{shortDate(m.joined_at)}</td>
+                <td className={`${tdClass} tabular-nums text-ink-muted`}>{shortDate(m.joined_at)}</td>
                 <td className={`${tdClass} text-right`}>
                   <Button variant="ghost" size="sm" onClick={() => setPendingRevoke(m)} aria-label={`Remove ${m.name}`}>
                     Remove

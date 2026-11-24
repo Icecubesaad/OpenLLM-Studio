@@ -110,7 +110,7 @@ export function DiagnosticsSection() {
           </Button>
         </SettingsRow>
         {checkResult?.status === 'update-available' && checkResult.update.body && (
-          <p className="whitespace-pre-wrap border-t border-[rgba(250,249,245,0.06)] py-3 text-[13px] leading-relaxed text-[#a09d96]">
+          <p className="whitespace-pre-wrap border-t border-canvas-hairline py-3 text-[13px] leading-relaxed text-ink-muted">
             {checkResult.update.body.slice(0, 500)}
           </p>
         )}
@@ -126,7 +126,7 @@ export function DiagnosticsSection() {
           </Button>
         </SettingsRow>
         {log !== null && (
-          <pre className="mb-3 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-xl bg-[#0e0e0d] p-3.5 font-mono text-[12px] text-[#a09d96]">
+          <pre className="mb-3 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-xl bg-canvas-inset p-3.5 font-mono text-[12px] text-ink-muted">
             {log.trim() ? log : 'The crash log is empty. Nothing has gone wrong recently.'}
           </pre>
         )}

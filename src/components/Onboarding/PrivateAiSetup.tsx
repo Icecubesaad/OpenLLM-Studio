@@ -523,9 +523,9 @@ export function PrivateAiSetup({ onFinished }: Props) {
         <div
           role="status"
           data-testid="pas-reopen-bar"
-          className="fixed bottom-4 right-4 z-[95] flex flex-wrap items-center gap-3 rounded-2xl border border-[rgba(250,249,245,0.09)] bg-[#1f1e1b] px-4 py-3 shadow-[0_12px_32px_-8px_rgba(0,0,0,0.55)]"
+          className="fixed bottom-4 right-4 z-[95] flex flex-wrap items-center gap-3 rounded-2xl border border-canvas-hairline bg-canvas-surface px-4 py-3 shadow-glow-sm"
         >
-          <span className="text-[13px] text-[#e8e4dc]">Private AI setup was skipped.</span>
+          <span className="text-[13px] text-ink-soft">Private AI setup was skipped.</span>
           <Button variant="secondary" size="sm" onClick={reopen} data-testid="pas-reopen">
             Reopen setup
           </Button>
@@ -535,12 +535,12 @@ export function PrivateAiSetup({ onFinished }: Props) {
           role="region"
           aria-labelledby="pas-heading"
           data-testid="private-ai-setup"
-          className="glow-hero fixed bottom-2 left-2 right-2 top-10 z-[95] flex flex-col overflow-hidden rounded-2xl border border-[rgba(250,249,245,0.07)] bg-[#141413] text-[#e8e4dc]"
+          className="glow-hero fixed bottom-2 left-2 right-2 top-10 z-[95] flex flex-col overflow-hidden rounded-2xl border border-canvas-hairline bg-canvas text-ink-soft"
         >
-          <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[rgba(250,249,245,0.06)] px-5 py-3.5 sm:px-8">
+          <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-canvas-hairline px-5 py-3.5 sm:px-8">
             <div className="flex items-center gap-2.5">
               <BrandMark size={22} />
-              <span className="text-[13px] font-medium text-[#e8e4dc]">Set up Private AI</span>
+              <span className="text-[13px] font-medium text-ink-soft">Set up Private AI</span>
             </div>
             <div
               role="progressbar"
@@ -554,11 +554,11 @@ export function PrivateAiSetup({ onFinished }: Props) {
                 {STEP_TITLES.map((title, index) => (
                   <span
                     key={title}
-                    className={`h-1.5 w-5 rounded-full ${index <= step ? 'bg-[#C15F3C]' : 'bg-[rgba(250,249,245,0.09)]'}`}
+                    className={`h-1.5 w-5 rounded-full ${index <= step ? 'bg-coral' : 'bg-canvas-hairline'}`}
                   />
                 ))}
               </div>
-              <span className="text-[12.5px] tabular-nums text-[#a09d96]">
+              <span className="text-[12.5px] tabular-nums text-ink-muted">
                 Step {step + 1} of {STEP_TITLES.length}
               </span>
             </div>
@@ -570,11 +570,11 @@ export function PrivateAiSetup({ onFinished }: Props) {
                 id="pas-heading"
                 ref={headingRef}
                 tabIndex={-1}
-                className="font-display text-[32px] leading-[1.1] tracking-display text-[#faf9f5] outline-none"
+                className="font-display text-[32px] leading-[1.1] tracking-display text-ink outline-none"
               >
                 {STEP_TITLES[step]}
               </h1>
-              <p className="mt-2 max-w-[64ch] text-[14px] leading-relaxed text-[#a09d96]">
+              <p className="mt-2 max-w-[64ch] text-[14px] leading-relaxed text-ink-muted">
                 {STEP_DESCRIPTIONS[step]}
               </p>
               <div key={step} className="openllm-step-settle mt-6">
@@ -583,7 +583,7 @@ export function PrivateAiSetup({ onFinished }: Props) {
             </div>
           </main>
 
-          <footer className="pas-footer flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-[rgba(250,249,245,0.06)] px-5 py-3.5 sm:px-8">
+          <footer className="pas-footer flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-canvas-hairline px-5 py-3.5 sm:px-8">
             <div className="flex items-center gap-2">
               <Button variant="ghost" onClick={goBack} disabled={step === 0} data-testid="pas-back">
                 Back
@@ -608,13 +608,13 @@ export function PrivateAiSetup({ onFinished }: Props) {
               role="dialog"
               aria-modal="true"
               aria-labelledby="pas-paused-heading"
-              className="absolute inset-0 z-10 flex items-center justify-center bg-[rgba(14,14,13,0.9)] px-6"
+              className="absolute inset-0 z-10 flex items-center justify-center bg-canvas-inset px-6"
             >
-              <div className="w-full max-w-[440px] rounded-2xl border border-[rgba(250,249,245,0.09)] bg-[#1f1e1b] p-6 text-center shadow-[0_12px_32px_-8px_rgba(0,0,0,0.55)]">
-                <h2 id="pas-paused-heading" className="font-display text-[24px] text-[#faf9f5]">
+              <div className="w-full max-w-[440px] rounded-2xl border border-canvas-hairline bg-canvas-surface p-6 text-center shadow-glow-sm">
+                <h2 id="pas-paused-heading" className="font-display text-[24px] text-ink">
                   Setup paused
                 </h2>
-                <p className="mt-2 text-[13px] leading-relaxed text-[#a09d96]">
+                <p className="mt-2 text-[13px] leading-relaxed text-ink-muted">
                   Nothing has been saved and no choice is final. Resume where you left off, or skip for now and reopen setup at any time.
                 </p>
                 <div className="mt-5 flex flex-wrap justify-center gap-2">

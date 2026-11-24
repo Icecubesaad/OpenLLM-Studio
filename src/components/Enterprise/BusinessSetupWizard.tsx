@@ -194,22 +194,22 @@ export function BusinessSetupWizard() {
       case 0:
         return (
           <div>
-            <p className="mb-4 max-w-[64ch] text-[13px] leading-relaxed text-[#a09d96]">
+            <p className="mb-4 max-w-[64ch] text-[13px] leading-relaxed text-ink-muted">
               Detect what this computer can run. Nothing is downloaded or changed by this step.
             </p>
             <Button variant="primary" onClick={() => void detect()} loading={hardwareBusy}>Detect hardware</Button>
             {hardwareError && <div className="mt-4"><SetupError title="Detection failed" raw={hardwareError} /></div>}
             {hardware && (
               <div className="mt-4 grid gap-3 sm:grid-cols-2">
-                <div className="rounded-xl border border-[rgba(250,249,245,0.07)] bg-[rgba(14,14,13,0.4)] px-4 py-3">
-                  <p className="text-[12px] text-[#a09d96]">Graphics</p>
-                  <p className="mt-1 text-[14px] text-[#faf9f5]">{hardware.gpu_name || 'Unknown'}</p>
-                  <p className="mt-0.5 text-[12px] text-[#8a877f]">{hardware.gpu_backend} · {hardware.vram_gb} GB VRAM</p>
+                <div className="rounded-xl border border-canvas-hairline bg-canvas-inset px-4 py-3">
+                  <p className="text-[12px] text-ink-muted">Graphics</p>
+                  <p className="mt-1 text-[14px] text-ink">{hardware.gpu_name || 'Unknown'}</p>
+                  <p className="mt-0.5 text-[12px] text-ink-faint">{hardware.gpu_backend} · {hardware.vram_gb} GB VRAM</p>
                 </div>
-                <div className="rounded-xl border border-[rgba(250,249,245,0.07)] bg-[rgba(14,14,13,0.4)] px-4 py-3">
-                  <p className="text-[12px] text-[#a09d96]">Memory &amp; CPU</p>
-                  <p className="mt-1 text-[14px] text-[#faf9f5]">{hardware.ram_gb} GB RAM</p>
-                  <p className="mt-0.5 text-[12px] text-[#8a877f]">{hardware.cpu_cores} cores{hardware.cpu_name ? ` · ${hardware.cpu_name}` : ''}</p>
+                <div className="rounded-xl border border-canvas-hairline bg-canvas-inset px-4 py-3">
+                  <p className="text-[12px] text-ink-muted">Memory &amp; CPU</p>
+                  <p className="mt-1 text-[14px] text-ink">{hardware.ram_gb} GB RAM</p>
+                  <p className="mt-0.5 text-[12px] text-ink-faint">{hardware.cpu_cores} cores{hardware.cpu_name ? ` · ${hardware.cpu_name}` : ''}</p>
                 </div>
               </div>
             )}
@@ -220,14 +220,14 @@ export function BusinessSetupWizard() {
         return (
           <div>
             <div className="flex flex-wrap items-end justify-between gap-3">
-              <p className="max-w-[64ch] text-[13px] leading-relaxed text-[#a09d96]">
+              <p className="max-w-[64ch] text-[13px] leading-relaxed text-ink-muted">
                 Pick a model already on this computer, or search Hugging Face. Searching and selecting do not download anything.
               </p>
               <Button size="sm" onClick={() => void loadInstalled()}>Refresh installed</Button>
             </div>
             {installed.length > 0 && (
               <div className="mt-4">
-                <h4 className="mb-2 text-[13px] font-semibold text-[#faf9f5]">Installed on this device</h4>
+                <h4 className="mb-2 text-[13px] font-semibold text-ink">Installed on this device</h4>
                 <div className="flex flex-wrap gap-2">
                   {installed.map((model) => (
                     <button
@@ -237,8 +237,8 @@ export function BusinessSetupWizard() {
                       className={cx(
                         'rounded-full border px-3 py-1.5 text-[12.5px] transition-colors',
                         choice?.kind === 'installed' && choice.name === model.name
-                          ? 'border-[rgba(193,95,60,0.6)] bg-[rgba(193,95,60,0.16)] text-[#f0c1b0]'
-                          : 'border-[rgba(250,249,245,0.1)] bg-[rgba(250,249,245,0.04)] text-[#b3b0a8] hover:text-[#faf9f5]',
+                          ? 'border-coral-tint bg-coral-tint text-coral-soft'
+                          : 'border-hairline-strong bg-canvas-hairline text-ink-dim hover:text-ink',
                       )}
                     >
                       {model.name} · {formatBytes(model.size)}
@@ -270,12 +270,12 @@ export function BusinessSetupWizard() {
                         className={cx(
                           'flex w-full items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left text-[13px] transition-colors',
                           choice?.kind === 'hf' && choice.repoId === model.id
-                            ? 'border-[rgba(193,95,60,0.6)] bg-[rgba(193,95,60,0.14)] text-[#faf9f5]'
-                            : 'border-[rgba(250,249,245,0.07)] bg-[rgba(250,249,245,0.03)] text-[#e8e4dc] hover:bg-[rgba(250,249,245,0.06)]',
+                            ? 'border-coral-tint bg-coral-tint text-ink'
+                            : 'border-canvas-hairline bg-canvas-hairline text-ink-soft hover:bg-canvas-hairline',
                         )}
                       >
                         <span className="min-w-0 truncate">{model.id}</span>
-                        <span className="shrink-0 text-[12px] text-[#8a877f]">{(model.downloads / 1000).toFixed(0)}k downloads</span>
+                        <span className="shrink-0 text-[12px] text-ink-faint">{(model.downloads / 1000).toFixed(0)}k downloads</span>
                       </button>
                     </li>
                   ))}
@@ -284,7 +284,7 @@ export function BusinessSetupWizard() {
             </div>
             {choiceError && <div className="mt-4"><SetupError title="Model selection issue" raw={choiceError} /></div>}
             {choice && (
-              <p className="mt-4 text-[13px] text-[#7ac090]">
+              <p className="mt-4 text-[13px] text-signal">
                 Selected: {choice.kind === 'installed' ? choice.name : choice.repoId}
               </p>
             )}
@@ -302,7 +302,7 @@ export function BusinessSetupWizard() {
               </Notice>
             ) : (
               <div>
-                <p className="mb-4 max-w-[64ch] text-[13px] leading-relaxed text-[#a09d96]">
+                <p className="mb-4 max-w-[64ch] text-[13px] leading-relaxed text-ink-muted">
                   Downloading a model writes files to your local models folder. This is the only step that transfers data from Hugging Face.
                 </p>
                 <Field label="File to download" htmlFor="setup-model-file">
@@ -359,7 +359,7 @@ export function BusinessSetupWizard() {
                 >
                   Check loaded model
                 </Button>
-                {loadedModel && <span className="text-[13px] text-[#a09d96]">Resident: <span className="font-mono text-[#faf9f5]">{loadedModel.name}</span></span>}
+                {loadedModel && <span className="text-[13px] text-ink-muted">Resident: <span className="font-mono text-ink">{loadedModel.name}</span></span>}
               </div>
             )}
           </div>
@@ -368,7 +368,7 @@ export function BusinessSetupWizard() {
       case 3:
         return (
           <div>
-            <p className="mb-4 max-w-[64ch] text-[13px] leading-relaxed text-[#a09d96]">
+            <p className="mb-4 max-w-[64ch] text-[13px] leading-relaxed text-ink-muted">
               Start the built-in local team host so the gateway has something to talk to. This stays on this machine unless you explicitly share it.
             </p>
             <Button variant="primary" onClick={() => void startHost()} loading={hostBusy}>Start team host</Button>
@@ -386,7 +386,7 @@ export function BusinessSetupWizard() {
       case 4:
         return (
           <div>
-            <p className="mb-4 max-w-[64ch] text-[13px] leading-relaxed text-[#a09d96]">
+            <p className="mb-4 max-w-[64ch] text-[13px] leading-relaxed text-ink-muted">
               A client key lets a local script call the gateway. The raw key is shown here once only and is not stored — copy it now. The Quickstart snippets use a placeholder instead.
             </p>
             <Field label="Key name" htmlFor="setup-key-name" hint="Something recognisable, like 'my-laptop'.">
@@ -397,13 +397,13 @@ export function BusinessSetupWizard() {
             </Field>
             {keyError && <div className="mt-4"><SetupError title="Couldn’t create key" raw={keyError} /></div>}
             {createdKey && (
-              <div className="mt-4 rounded-2xl border border-[rgba(122,192,144,0.24)] bg-[rgba(122,192,144,0.06)] p-4">
+              <div className="mt-4 rounded-2xl border border-hairline-strong bg-canvas-elevated p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <StatusPill tone="ok">Key created</StatusPill>
                   <Button size="sm" onClick={() => void copy(createdKey.key, 'Client key')}>Copy key</Button>
                 </div>
-                <code className="mt-3 block break-all rounded-lg bg-[rgba(0,0,0,0.3)] px-3 py-2 font-mono text-[12.5px] text-[#f0c1b0]">{createdKey.key}</code>
-                <p className="mt-2 text-[12px] leading-relaxed text-[#a09d96]">
+                <code className="mt-3 block break-all rounded-lg bg-[rgba(0,0,0,0.3)] px-3 py-2 font-mono text-[12.5px] text-coral-soft">{createdKey.key}</code>
+                <p className="mt-2 text-[12px] leading-relaxed text-ink-muted">
                   Shown once only · {createdKey.scopes.join(', ')} · fingerprint {shortHash(createdKey.id, 8, 4)}
                 </p>
               </div>
@@ -437,16 +437,16 @@ export function BusinessSetupWizard() {
                 ['Python (requests)', snippets.python],
                 ['OpenAI SDK', snippets.openai],
               ] as const).map(([label, code]) => (
-                <div key={label} className="rounded-2xl border border-[rgba(250,249,245,0.07)] bg-[rgba(14,14,13,0.45)] p-4">
+                <div key={label} className="rounded-2xl border border-canvas-hairline bg-canvas-inset p-4">
                   <div className="mb-2 flex items-center justify-between gap-3">
-                    <h4 className="text-[13px] font-semibold text-[#faf9f5]">{label}</h4>
+                    <h4 className="text-[13px] font-semibold text-ink">{label}</h4>
                     <Button size="sm" variant="ghost" onClick={() => void copy(code, label)}>Copy</Button>
                   </div>
-                  <pre className="overflow-x-auto whitespace-pre-wrap break-all font-mono text-[12px] leading-relaxed text-[#e8e4dc]">{code}</pre>
+                  <pre className="overflow-x-auto whitespace-pre-wrap break-all font-mono text-[12px] leading-relaxed text-ink-soft">{code}</pre>
                 </div>
               ))}
             </div>
-            <p className="mt-4 text-[12px] text-[#8a877f]">
+            <p className="mt-4 text-[12px] text-ink-faint">
               Gateway base: <span className="font-mono">{baseUrl}</span>. Start the team host first if requests are refused.
             </p>
           </div>
@@ -476,10 +476,10 @@ export function BusinessSetupWizard() {
               className={cx(
                 'rounded-full border px-3 py-1.5 text-[12px] transition-colors',
                 step === i
-                  ? 'border-[rgba(193,95,60,0.6)] bg-[rgba(193,95,60,0.16)] text-[#f0c1b0]'
+                  ? 'border-coral-tint bg-coral-tint text-coral-soft'
                   : complete[i]
-                    ? 'border-[rgba(122,192,144,0.3)] bg-[rgba(122,192,144,0.08)] text-[#7ac090]'
-                    : 'border-[rgba(250,249,245,0.08)] bg-[rgba(250,249,245,0.03)] text-[#a09d96]',
+                    ? 'border-hairline-strong bg-canvas-elevated text-signal'
+                    : 'border-canvas-hairline bg-canvas-hairline text-ink-muted',
               )}
             >
               {i + 1}. {label}
@@ -490,9 +490,9 @@ export function BusinessSetupWizard() {
 
       <div className="mt-5 min-h-[220px]">{stepBody()}</div>
 
-      <div className="mt-5 flex items-center justify-between border-t border-[rgba(250,249,245,0.06)] pt-4">
+      <div className="mt-5 flex items-center justify-between border-t border-canvas-hairline pt-4">
         <Button variant="ghost" onClick={() => goTo(step - 1)} disabled={step === 0}>Back</Button>
-        <span className="text-[12px] text-[#8a877f]">Step {step + 1} of {STEPS.length} · optional</span>
+        <span className="text-[12px] text-ink-faint">Step {step + 1} of {STEPS.length} · optional</span>
         <Button onClick={() => goTo(step + 1)} disabled={step === STEPS.length - 1}>Next</Button>
       </div>
     </Section>

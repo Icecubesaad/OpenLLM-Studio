@@ -25,27 +25,27 @@ export function PendingEditsList({
   const fileName = (path: string) => path.split(/[\\/]/).pop() || path;
 
   return (
-    <div className="flex flex-col h-full bg-[#141413]">
+    <div className="flex flex-col h-full bg-canvas">
       {/* Header */}
       <div className="flex items-center justify-between gap-2 px-4 py-3">
         <div className="flex items-center gap-2">
-          <span className="w-1.5 h-1.5 rounded-full bg-[#C15F3C]" />
-          <span className="text-[13px] font-semibold text-[#e8e4dc]">
+          <span className="w-1.5 h-1.5 rounded-full bg-coral" />
+          <span className="text-[13px] font-semibold text-ink-soft">
             Pending Edits
           </span>
-          <span className="text-[12px] text-[#a09d96] font-mono">({edits.length})</span>
+          <span className="text-[12px] text-ink-muted font-mono">({edits.length})</span>
         </div>
         <div className="flex items-center gap-1">
           <button
             onClick={onRejectAll}
-            className="click-scale text-[12px] px-3 py-1.5 rounded-full text-[#c0bdb6] hover:text-[#e07070] hover:bg-[rgba(224,112,112,0.1)] transition-colors"
+            className="click-scale text-[12px] px-3 py-1.5 rounded-full text-ink-dim hover:text-coral-soft hover:bg-accent-crail-tint transition-colors"
             title="Reject all pending edits"
           >
             Reject all
           </button>
           <button
             onClick={onAcceptAll}
-            className="click-scale text-[12px] font-medium px-3 py-1.5 rounded-full bg-[#C15F3C]/15 text-[#f0c1b0] hover:bg-[#C15F3C]/25 border border-[#C15F3C]/30 transition-colors"
+            className="click-scale text-[12px] font-medium px-3 py-1.5 rounded-full bg-coral/15 text-coral-soft hover:bg-coral/25 border border-coral/30 transition-colors"
             title="Accept all pending edits"
           >
             Accept all
@@ -61,7 +61,7 @@ export function PendingEditsList({
             <div
               key={edit.id}
               className={`row-soft group flex items-start gap-2.5 px-3 py-2.5 my-0.5 cursor-pointer ${
-                isActive ? 'ring-1 ring-inset ring-[#C15F3C]/30' : ''
+                isActive ? 'ring-1 ring-inset ring-coral/30' : ''
               }`}
               data-active={isActive ? 'true' : undefined}
               onClick={() => onSelect(edit)}
@@ -71,12 +71,12 @@ export function PendingEditsList({
               </div>
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-1.5">
-                  <span className={`text-[13px] truncate font-medium ${isActive ? 'text-[#faf9f5]' : 'text-[#e8e4dc]'}`}>
+                  <span className={`text-[13px] truncate font-medium ${isActive ? 'text-ink' : 'text-ink-soft'}`}>
                     {fileName(edit.path)}
                   </span>
                 </div>
                 {edit.description && (
-                  <div className="text-[12px] text-[#a09d96] truncate mt-0.5" title={edit.description}>
+                  <div className="text-[12px] text-ink-muted truncate mt-0.5" title={edit.description}>
                     {edit.description}
                   </div>
                 )}
@@ -84,7 +84,7 @@ export function PendingEditsList({
               <div className="flex items-center gap-0.5 flex-shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" onClick={(e) => e.stopPropagation()}>
                 <button
                   onClick={() => onReject(edit.id)}
-                  className="flex h-7 w-7 items-center justify-center rounded-lg text-[#a09d96] hover:text-[#e07070] hover:bg-[rgba(224,112,112,0.1)] transition-colors"
+                  className="flex h-7 w-7 items-center justify-center rounded-lg text-ink-muted hover:text-coral-soft hover:bg-accent-crail-tint transition-colors"
                   title="Reject"
                 >
                   <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -93,7 +93,7 @@ export function PendingEditsList({
                 </button>
                 <button
                   onClick={() => onAccept(edit.id)}
-                  className="flex h-7 w-7 items-center justify-center rounded-lg text-[#a09d96] hover:text-[#D47A5A] hover:bg-[#C15F3C]/15 transition-colors"
+                  className="flex h-7 w-7 items-center justify-center rounded-lg text-ink-muted hover:text-coral-soft hover:bg-coral/15 transition-colors"
                   title="Accept"
                 >
                   <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">

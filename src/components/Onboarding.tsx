@@ -78,10 +78,10 @@ async function checkProviderKey(provider: ProviderId, key: string): Promise<KeyC
 }
 
 const PRIMARY_BTN =
-  'btn-primary px-5 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D47A5A]';
+  'btn-primary px-5 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral-soft';
 const QUIET_BTN =
-  'btn-ghost px-3.5 py-2.5 text-[13.5px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]';
-const H1_BASE = 'font-display text-[#faf9f5] outline-none focus-visible:shadow-none';
+  'btn-ghost px-3.5 py-2.5 text-[13.5px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral';
+const H1_BASE = 'font-display text-ink outline-none focus-visible:shadow-none';
 
 export function Onboarding({ onFinished, hasProviderKey }: OnboardingProps) {
   const setOpenRouterApiKey = useAppStore((s) => s.setOpenRouterApiKey);
@@ -200,14 +200,14 @@ export function Onboarding({ onFinished, hasProviderKey }: OnboardingProps) {
       aria-labelledby="onboarding-heading"
       // Keep clear of the window chrome: top-10 leaves the title bar draggable,
       // the 8px inset leaves the undecorated-window resize borders reachable.
-      className="glow-hero fixed top-10 left-2 right-2 bottom-2 z-[100] flex flex-col overflow-hidden rounded-2xl border border-[rgba(250,249,245,0.06)] bg-[#141413] text-[#e8e4dc]"
+      className="glow-hero fixed top-10 left-2 right-2 bottom-2 z-[100] flex flex-col overflow-hidden rounded-2xl border border-canvas-hairline bg-canvas text-ink-soft"
     >
       <header className="relative z-10 flex items-center justify-between px-8 py-5">
         <div className="flex items-center gap-2.5">
           <BrandMark size={22} />
-          <span className="text-[13px] font-medium text-[#a09d96]">OpenLLM Studio</span>
+          <span className="text-[13px] font-medium text-ink-muted">OpenLLM Studio</span>
         </div>
-        <button type="button" onClick={() => finish()} className="btn-ghost focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]">
+        <button type="button" onClick={() => finish()} className="btn-ghost focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral">
           Skip setup
         </button>
       </header>
@@ -222,7 +222,7 @@ export function Onboarding({ onFinished, hasProviderKey }: OnboardingProps) {
                 <h1 id="onboarding-heading" ref={headingRef} tabIndex={-1} className={`${H1_BASE} text-[42px] leading-[1.06]`}>
                   Run open models on your own computer.
                 </h1>
-                <p className="mt-4 text-[15.5px] leading-relaxed text-[#a09d96]">
+                <p className="mt-4 text-[15.5px] leading-relaxed text-ink-muted">
                   Download open-source models and run them locally, then hand coding tasks to an agent that works inside your project folders. Nothing leaves this computer unless you connect a provider.
                 </p>
                 {machineLine && (
@@ -233,8 +233,8 @@ export function Onboarding({ onFinished, hasProviderKey }: OnboardingProps) {
                         <path d="M9.5 3.5v3.5M14.5 3.5v3.5M9.5 17v3.5M14.5 17v3.5M3.5 9.5H7M3.5 14.5H7M17 9.5h3.5M17 14.5h3.5" />
                       </svg>
                     </span>
-                    <p className="pt-0.5 text-[14px] leading-relaxed text-[#e8e4dc]">
-                      <span className="text-[#a09d96]">This computer: </span>
+                    <p className="pt-0.5 text-[14px] leading-relaxed text-ink-soft">
+                      <span className="text-ink-muted">This computer: </span>
                       {machineLine}
                     </p>
                   </div>
@@ -243,7 +243,7 @@ export function Onboarding({ onFinished, hasProviderKey }: OnboardingProps) {
                   <button type="button" onClick={() => setStep(1)} className={`${PRIMARY_BTN} h-12 px-7 text-[14.5px]`}>
                     Get started
                   </button>
-                  <span className="text-[13px] text-[#a09d96]">Takes about a minute.</span>
+                  <span className="text-[13px] text-ink-muted">Takes about a minute.</span>
                 </div>
               </div>
             )}
@@ -253,7 +253,7 @@ export function Onboarding({ onFinished, hasProviderKey }: OnboardingProps) {
                 <h1 id="onboarding-heading" ref={headingRef} tabIndex={-1} className={`${H1_BASE} text-[34px] leading-[1.1]`}>
                   How do you want to run models?
                 </h1>
-                <p className="mt-3 text-[14.5px] leading-relaxed text-[#a09d96]">You can change this any time in Settings.</p>
+                <p className="mt-3 text-[14.5px] leading-relaxed text-ink-muted">You can change this any time in Settings.</p>
 
                 <div role="radiogroup" aria-label="Where models run" className="mt-6 space-y-3">
                   <ChoiceRow
@@ -282,14 +282,14 @@ export function Onboarding({ onFinished, hasProviderKey }: OnboardingProps) {
                           role="radio"
                           aria-checked={provider === p.id}
                           onClick={() => { setProvider(p.id); setProviderKey(''); setError(null); setNotice(null); }}
-                          className="seg-item focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+                          className="seg-item focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                         >
                           {p.name}
-                          {saved[p.id] && <span className="text-[12px] text-[#7ac090]">connected</span>}
+                          {saved[p.id] && <span className="text-[12px] text-signal">connected</span>}
                         </button>
                       ))}
                     </div>
-                    <label htmlFor="onboarding-key" className="mt-5 block text-[13.5px] font-medium text-[#e8e4dc]">
+                    <label htmlFor="onboarding-key" className="mt-5 block text-[13.5px] font-medium text-ink-soft">
                       {currentProvider.name} API key
                     </label>
                     <div className="mt-2 flex gap-2.5">
@@ -310,16 +310,16 @@ export function Onboarding({ onFinished, hasProviderKey }: OnboardingProps) {
                         {checking ? 'Checking…' : 'Save key'}
                       </button>
                     </div>
-                    {error && <p id="onboarding-key-error" role="alert" className="mt-2.5 text-[13px] leading-relaxed text-[#f0a0a0]">{error}</p>}
-                    {notice && <p role="status" className="mt-2.5 text-[13px] leading-relaxed text-[#d4a843]">{notice}</p>}
+                    {error && <p id="onboarding-key-error" role="alert" className="mt-2.5 text-[13px] leading-relaxed text-coral-soft">{error}</p>}
+                    {notice && <p role="status" className="mt-2.5 text-[13px] leading-relaxed text-warning">{notice}</p>}
                     {!error && !notice && saved[provider] === 'verified' && (
-                      <p role="status" className="mt-2.5 text-[13px] text-[#7ac090]">{currentProvider.name} key verified and saved.</p>
+                      <p role="status" className="mt-2.5 text-[13px] text-signal">{currentProvider.name} key verified and saved.</p>
                     )}
                   </div>
                 )}
 
                 {path === 'local' && (
-                  <p className="panel-quiet mt-5 px-5 py-4 text-[13.5px] leading-relaxed text-[#a09d96]">
+                  <p className="panel-quiet mt-5 px-5 py-4 text-[13.5px] leading-relaxed text-ink-muted">
                     {machineLine ?? 'You will pick a model next.'} We will suggest files that fit.
                   </p>
                 )}
@@ -331,7 +331,7 @@ export function Onboarding({ onFinished, hasProviderKey }: OnboardingProps) {
                   <button type="button" onClick={() => setStep(0)} className={QUIET_BTN}>
                     Back
                   </button>
-                  {!canContinue && <span className="text-[13px] text-[#a09d96]">Choose an option, or skip setup.</span>}
+                  {!canContinue && <span className="text-[13px] text-ink-muted">Choose an option, or skip setup.</span>}
                 </div>
               </div>
             )}
@@ -346,7 +346,7 @@ export function Onboarding({ onFinished, hasProviderKey }: OnboardingProps) {
                   <SummaryRow done={false} label="Local models" value={savedCount > 0 && path !== 'local' ? 'Add one any time from Models' : 'Not downloaded yet'} />
                   <SummaryRow done label="Key storage" value="Encrypted on this computer" />
                 </dl>
-                <p className="mt-6 text-[14.5px] leading-relaxed text-[#a09d96]">
+                <p className="mt-6 text-[14.5px] leading-relaxed text-ink-muted">
                   {savedCount > 0
                     ? 'Open a project folder to hand the agent a task, or start a chat.'
                     : 'The agent and chat need a model on this computer. We will suggest ones that fit.'}
@@ -384,10 +384,10 @@ function StepMarker({ step }: { step: Step }) {
     <div className="mb-7 flex items-center gap-3">
       <div className="flex gap-1.5" aria-hidden="true">
         {[0, 1, 2].map((i) => (
-          <span key={i} className={`h-1.5 w-9 rounded-full transition-colors ${i <= step ? 'bg-[linear-gradient(90deg,#c15f3c,#d47a5a)] shadow-[0_0_10px_rgba(193,95,60,0.4)]' : 'bg-[rgba(250,249,245,0.09)]'}`} />
+          <span key={i} className={`h-1.5 w-9 rounded-full transition-colors ${i <= step ? 'bg-coral shadow-[0_0_10px_coral-tint]' : 'bg-canvas-hairline'}`} />
         ))}
       </div>
-      <span className="text-[13px] text-[#a09d96]">Step {step + 1} of 3</span>
+      <span className="text-[13px] text-ink-muted">Step {step + 1} of 3</span>
     </div>
   );
 }
@@ -399,10 +399,10 @@ function ChoiceRow({ checked, onSelect, title, detail, icon }: { checked: boolea
       role="radio"
       aria-checked={checked}
       onClick={onSelect}
-      className={`flex w-full items-start gap-4 rounded-2xl border p-4 text-left transition-[background-color,border-color,box-shadow] duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] ${
+      className={`flex w-full items-start gap-4 rounded-2xl border p-4 text-left transition-[background-color,border-color,box-shadow] duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral ${
         checked
-          ? 'border-[rgba(193,95,60,0.5)] bg-[rgba(193,95,60,0.1)] shadow-[0_0_0_3px_rgba(193,95,60,0.1)]'
-          : 'border-[rgba(250,249,245,0.08)] bg-[rgba(250,249,245,0.03)] hover:border-[rgba(250,249,245,0.15)] hover:bg-[rgba(250,249,245,0.055)]'
+          ? 'border-coral-tint bg-coral-tint shadow-[0_0_0_3px_coral-tint]'
+          : 'border-canvas-hairline bg-canvas-hairline hover:border-canvas-hairline-strong hover:bg-canvas-hairline'
       }`}
     >
       <span className={`icon-tile ${checked ? 'icon-tile-coral' : ''}`}>
@@ -411,10 +411,10 @@ function ChoiceRow({ checked, onSelect, title, detail, icon }: { checked: boolea
         </svg>
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block text-[15px] font-medium text-[#faf9f5]">{title}</span>
-        <span className="mt-1 block text-[13.5px] leading-relaxed text-[#a09d96]">{detail}</span>
+        <span className="block text-[15px] font-medium text-ink">{title}</span>
+        <span className="mt-1 block text-[13.5px] leading-relaxed text-ink-muted">{detail}</span>
       </span>
-      <span className={`mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-colors ${checked ? 'border-[#C15F3C] bg-[#C15F3C]' : 'border-[rgba(250,249,245,0.25)]'}`} aria-hidden="true">
+      <span className={`mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-colors ${checked ? 'border-coral bg-coral' : 'border-hairline-strong'}`} aria-hidden="true">
         {checked && (
           <svg className="h-3 w-3 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={3.2} strokeLinecap="round" strokeLinejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
         )}
@@ -426,15 +426,15 @@ function ChoiceRow({ checked, onSelect, title, detail, icon }: { checked: boolea
 function SummaryRow({ label, value, done }: { label: string; value: string; done: boolean }) {
   return (
     <div className="panel-quiet flex items-center gap-3.5 px-4 py-3">
-      <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${done ? 'bg-[rgba(122,192,144,0.14)] text-[#7ac090]' : 'bg-[rgba(250,249,245,0.06)] text-[#a09d96]'}`} aria-hidden="true">
+      <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${done ? 'bg-canvas-elevated text-signal' : 'bg-canvas-hairline text-ink-muted'}`} aria-hidden="true">
         {done ? (
           <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round" strokeLinejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
         ) : (
           <span className="h-1.5 w-1.5 rounded-full bg-current" />
         )}
       </span>
-      <dt className="text-[#a09d96]">{label}</dt>
-      <dd className="ml-auto text-right text-[#faf9f5]">{value}</dd>
+      <dt className="text-ink-muted">{label}</dt>
+      <dd className="ml-auto text-right text-ink">{value}</dd>
     </div>
   );
 }

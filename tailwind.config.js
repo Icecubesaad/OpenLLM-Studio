@@ -8,61 +8,64 @@ export default {
   theme: {
     extend: {
       colors: {
-        // Warm-dark theme. The whole app is dark; cream is only ever ink (text), never a surface.
+        // THE NOTARY'S LEDGER — warm grey paper, ink, one oxblood signal.
+        // Semantic names are preserved so existing classes migrate with the world.
         ink: {
-          // Cream-tinted whites used as text on dark surfaces. NEVER use these
-          // as a background — they're the warm-text counterpart to the cool
-          // surface stack.
-          DEFAULT: '#faf9f5',     // primary text on dark (warm white)
-          soft: '#e8e4dc',        // secondary text
-          muted: '#a09d96',        // tertiary / metadata
-          faint: '#6c6a64',        // captions, hints
-          dim: '#4a4844',          // disabled
+          DEFAULT: '#1B1A17',     // primary text on paper
+          soft: '#4A463E',        // secondary text
+          muted: '#6E685D',        // tertiary / metadata
+          faint: '#8A8275',        // captions, hints
+          dim: '#A79F90',          // disabled
         },
         canvas: {
-          // Warm-dark surface stack. Replaces the previous cool greys.
-          DEFAULT: '#141413',    // app body floor — warm near-black
-          raised: '#1a1a18',     // sidebars, side nav
-          surface: '#1f1e1b',    // cards, panels, chat surface
-          elevated: '#252320',   // hover / active surface
-          inset: '#0e0e0d',      // input wells, code-block bg
-          hairline: 'rgba(250,249,245,0.07)',     // 1px dividers
-          'hairline-strong': 'rgba(250,249,245,0.12)',
+          DEFAULT: '#EDEBE5',    // paper ground
+          raised: '#E2DFD7',     // sunken rails, side panels
+          surface: '#F2EFE7',    // leaf: cards, panels, chat surface
+          elevated: '#FFFDF8',   // hover / active leaf
+          inset: '#E7E3DB',      // input wells
+          hairline: '#C9C4B8',   // 1px rules
+          'hairline-strong': '#AFA899',
         },
         coral: {
-          DEFAULT: '#C15F3C',     // signature accent
-          strong: '#A84E2F',
-          soft: '#D47A5A',
-          tint: 'rgba(193,95,60,0.12)',
-          glow: 'rgba(193,95,60,0.22)',
+          DEFAULT: '#8E2B25',     // oxblood: proof + primary actions only
+          strong: '#6F211D',
+          soft: '#B4574E',
+          tint: '#F1E2DF',
+          glow: 'rgba(142,43,37,0.10)',
         },
-        // Legacy aliases — preserved so existing class names keep working
+        // Legacy aliases — remapped to the new world, no removed classes.
         dark: {
-          bg: '#141413',
-          'bg-secondary': '#1a1a18',
-          surface: '#1f1e1b',
-          'surface-hover': '#252320',
-          border: 'rgba(250,249,245,0.10)',
-          'border-light': 'rgba(250,249,245,0.16)',
-          text: '#faf9f5',
-          'text-secondary': '#a09d96',
-          'text-muted': '#6c6a64',
-          accent: '#C15F3C',
-          'accent-hover': '#A84E2F',
-          'accent-light': '#D47A5A',
-          success: '#5db872',
-          'success-hover': '#4ea862',
-          danger: '#c64545',
-          'danger-hover': '#b03535',
-          warning: '#d4a017',
+          bg: '#EDEBE5',
+          'bg-secondary': '#E2DFD7',
+          surface: '#F7F5F0',
+          'surface-hover': '#FFFDF8',
+          border: '#C9C4B8',
+          'border-light': '#AFA899',
+          text: '#1B1A17',
+          'text-secondary': '#4A463E',
+          'text-muted': '#6E685D',
+          accent: '#8E2B25',
+          'accent-hover': '#6F211D',
+          'accent-light': '#B4574E',
+          success: '#2F6B4F',
+          'success-hover': '#245640',
+          danger: '#8E2B25',
+          'danger-hover': '#6F211D',
+          warning: '#91661C',
         },
-        crail: '#C15F3C',
-        cloudy: '#a09d96',
+        crail: '#8E2B25',
+        cloudy: '#6E685D',
+        ledger: {
+          rail: '#22211E',
+          text: '#F7F5F0',
+          soft: '#C9C4B8',
+        },
       },
       fontFamily: {
-        sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'Roboto', 'sans-serif'],
-        display: ['"EB Garamond"', '"Cormorant Garamond"', '"Tiempos Headline"', 'Garamond', '"Times New Roman"', 'serif'],
-        mono: ['"JetBrains Mono"', '"Cascadia Code"', '"Fira Code"', 'Consolas', 'monospace'],
+        // One workhorse humanist sans. Mono is reserved for hashes and code.
+        sans: ['"Public Sans"', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'sans-serif'],
+        display: ['"Public Sans"', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'sans-serif'],
+        mono: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'Consolas', 'monospace'],
       },
       letterSpacing: {
         'display': '-0.02em',
@@ -75,11 +78,11 @@ export default {
         'hero': '16px',
       },
       boxShadow: {
-        // Color-block first; shadows rare. These are deliberately subtle.
-        'glow': '0 0 30px rgba(193,95,60, 0.20)',
-        'glow-sm': '0 0 15px rgba(193,95,60, 0.18)',
-        'lift': '0 1px 0 rgba(250,249,245,0.04) inset, 0 12px 32px -8px rgba(0,0,0,0.55)',
-        'inner-soft': 'inset 0 1px 0 rgba(250,249,245,0.04)',
+        // Ledger depth is a 1px rule, never a halo. Shadows are rare and faint.
+        'glow': '0 1px 2px rgba(27,26,23,0.06)',
+        'glow-sm': '0 1px 1px rgba(27,26,23,0.05)',
+        'lift': '0 6px 18px -10px rgba(27,26,23,0.18)',
+        'inner-soft': 'inset 0 1px 0 rgba(255,253,248,0.6)',
       },
       backdropBlur: {
         'xs': '2px',

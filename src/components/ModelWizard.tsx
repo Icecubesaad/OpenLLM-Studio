@@ -26,8 +26,8 @@ interface ModelWizardProps {
 function StatRow({ label, value }: { label: string; value: React.ReactNode }) {
   return (
     <div className="flex justify-between items-center gap-4 py-2">
-      <span className="text-xs text-[#6c6a64]">{label}</span>
-      <span className="text-xs text-[#e8e4dc] text-right font-mono">{value}</span>
+      <span className="text-xs text-ink-faint">{label}</span>
+      <span className="text-xs text-ink-soft text-right font-mono">{value}</span>
     </div>
   );
 }
@@ -265,18 +265,18 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
           <div key={s} className="flex items-center flex-1 last:flex-none">
             <div className="flex flex-col items-start gap-1.5">
               <div className={`w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-mono transition-all ${
-                step > s ? 'bg-[rgba(95,211,179,0.12)] text-[#7ac090]'
-                : step === s ? 'bg-[#C15F3C] text-[#ffffff] shadow-[0_0_12px_rgba(193,95,60,0.35)]'
-                : 'bg-[#252320] text-[#6c6a64]'
+                step > s ? 'bg-[rgba(95,211,179,0.12)] text-signal'
+                : step === s ? 'bg-coral text-ink shadow-[0_0_12px_coral-tint]'
+                : 'bg-canvas-elevated text-ink-faint'
               }`}>
                 {step > s ? '✓' : s}
               </div>
-              <span className={`text-[12px] font-medium ${step >= s ? 'text-[#a09d96]' : 'text-[#4a4844]'}`}>
+              <span className={`text-[12px] font-medium ${step >= s ? 'text-ink-muted' : 'text-ink-dim'}`}>
                 {stepLabels[s - 1]}
               </span>
             </div>
             {s < 5 && (
-              <div className={`flex-1 h-px mx-3 mb-5 transition-colors ${step > s ? 'bg-[#7ac090]/40' : 'bg-[#252320]'}`} />
+              <div className={`flex-1 h-px mx-3 mb-5 transition-colors ${step > s ? 'bg-signal/40' : 'bg-canvas-elevated'}`} />
             )}
           </div>
         ))}
@@ -286,26 +286,26 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
       {step === 1 && (
         <div className="space-y-5">
           <div>
-            <h3 className="font-display text-xl tracking-display text-[#e8e4dc]">Hardware scan</h3>
-            <p className="text-[13px] text-[#a09d96] mt-1">Detecting your system specifications</p>
+            <h3 className="font-display text-xl tracking-display text-ink-soft">Hardware scan</h3>
+            <p className="text-[13px] text-ink-muted mt-1">Detecting your system specifications</p>
           </div>
 
           {isDetecting ? (
-            <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-8 flex flex-col items-center">
+            <div className="bg-canvas-surface rounded-xl border border-canvas-hairline p-8 flex flex-col items-center">
               <LoadingSpinner size="lg" color="coral" />
-              <p className="text-[13px] text-[#a09d96] mt-4">Detecting hardware…</p>
+              <p className="text-[13px] text-ink-muted mt-4">Detecting hardware…</p>
             </div>
           ) : hardwareInfo ? (
-            <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] divide-y divide-[rgba(250,249,245,0.07)] px-5">
+            <div className="bg-canvas-surface rounded-xl border border-canvas-hairline divide-y divide-canvas-hairline px-5">
               <StatRow label="GPU" value={hardwareInfo.gpu_name} />
               <StatRow label="VRAM" value={`${hardwareInfo.vram_gb.toFixed(1)} GB`} />
               <StatRow label="System RAM" value={`${hardwareInfo.ram_gb.toFixed(1)} GB`} />
               <StatRow label="CPU cores" value={hardwareInfo.cpu_cores} />
             </div>
           ) : (
-            <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(193,95,60,0.32)] p-6 text-center">
-              <p className="text-sm text-[#e07070] mb-3">Failed to detect hardware</p>
-              <button onClick={redetect} disabled={isDetecting} className="px-4 py-2 bg-[#C15F3C] hover:bg-[#A84E2F] text-[#ffffff] rounded-lg text-xs font-medium transition-colors disabled:opacity-40">
+            <div className="bg-canvas-surface rounded-xl border border-coral-tint p-6 text-center">
+              <p className="text-sm text-coral-soft mb-3">Failed to detect hardware</p>
+              <button onClick={redetect} disabled={isDetecting} className="px-4 py-2 bg-coral hover:bg-coral-strong text-ink rounded-lg text-xs font-medium transition-colors disabled:opacity-40">
                 {isDetecting ? 'Detecting…' : 'Retry detection'}
               </button>
             </div>
@@ -315,7 +315,7 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
             <button
               onClick={() => setStep(2)}
               disabled={!hardwareInfo || isDetecting}
-              className="px-5 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-[#ffffff] rounded-lg text-xs font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+              className="px-5 py-2.5 bg-coral hover:bg-coral-strong text-ink rounded-lg text-xs font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
             >
               Next
             </button>
@@ -327,8 +327,8 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
       {step === 2 && (
         <div className="space-y-5">
           <div>
-            <h3 className="font-display text-xl tracking-display text-[#e8e4dc]">Select use case</h3>
-            <p className="text-[13px] text-[#a09d96] mt-1">What will you primarily use this model for?</p>
+            <h3 className="font-display text-xl tracking-display text-ink-soft">Select use case</h3>
+            <p className="text-[13px] text-ink-muted mt-1">What will you primarily use this model for?</p>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -340,24 +340,24 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
                   onClick={() => setUseCase(uc)}
                   className={`text-left p-5 rounded-xl border transition-all ${
                     active
-                      ? 'bg-[#252320] border-[#C15F3C]'
-                      : 'bg-[#1f1e1b] border-[rgba(250,249,245,0.07)] hover:border-[rgba(250,249,245,0.15)] hover:bg-[#252320]'
+                      ? 'bg-canvas-elevated border-coral'
+                      : 'bg-canvas-surface border-canvas-hairline hover:border-canvas-hairline-strong hover:bg-canvas-elevated'
                   }`}
                 >
-                  <div className="text-sm font-medium text-[#e8e4dc] capitalize mb-1">{uc}</div>
-                  <div className="text-xs text-[#6c6a64] leading-relaxed">{useCaseDescriptions[uc]}</div>
+                  <div className="text-sm font-medium text-ink-soft capitalize mb-1">{uc}</div>
+                  <div className="text-xs text-ink-faint leading-relaxed">{useCaseDescriptions[uc]}</div>
                 </button>
               );
             })}
           </div>
 
           <div className="flex justify-between">
-            <button onClick={() => setStep(1)} className="px-5 py-2.5 bg-[#252320] hover:bg-[#2a2a30] border border-[rgba(250,249,245,0.07)] text-[#e8e4dc] rounded-lg text-xs font-medium transition-colors">
+            <button onClick={() => setStep(1)} className="px-5 py-2.5 bg-canvas-elevated hover:bg-canvas-raised border border-canvas-hairline text-ink-soft rounded-lg text-xs font-medium transition-colors">
               Back
             </button>
             <button
               onClick={() => { setRecommendations([]); setSelectedModel(null); setAvailableFiles([]); setSelectedFile(null); setFilesError(null); lastAutoFetchKeyRef.current = null; setStep(3); }}
-              className="px-5 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-[#ffffff] rounded-lg text-xs font-medium transition-colors"
+              className="px-5 py-2.5 bg-coral hover:bg-coral-strong text-ink rounded-lg text-xs font-medium transition-colors"
             >
               Next
             </button>
@@ -369,14 +369,14 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
       {step === 3 && (
         <div className="space-y-5">
           <div>
-            <h3 className="font-display text-xl tracking-display text-[#e8e4dc]">Recommended models</h3>
-            <p className="text-[13px] text-[#a09d96] mt-1">Ranked for your hardware and use case</p>
+            <h3 className="font-display text-xl tracking-display text-ink-soft">Recommended models</h3>
+            <p className="text-[13px] text-ink-muted mt-1">Ranked for your hardware and use case</p>
           </div>
 
           {loadingRecs ? (
-            <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-8 flex flex-col items-center">
+            <div className="bg-canvas-surface rounded-xl border border-canvas-hairline p-8 flex flex-col items-center">
               <LoadingSpinner size="lg" color="coral" />
-              <p className="text-[13px] text-[#a09d96] mt-4">{wizardStage || 'Finding models that fit your hardware…'}</p>
+              <p className="text-[13px] text-ink-muted mt-4">{wizardStage || 'Finding models that fit your hardware…'}</p>
             </div>
           ) : recommendations.length > 0 ? (
             <div className="space-y-3">
@@ -386,23 +386,23 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
                   <button
                     key={rec.repo_id ? `${rec.repo_id}:${rec.filename}` : rec.model_id}
                     onClick={() => setSelectedModel(rec)}
-                    className={`w-full bg-[#1f1e1b] rounded-xl p-5 border text-left transition-all ${
-                      isSelected ? 'border-[#C15F3C] bg-[#252320]' : 'border-[rgba(250,249,245,0.07)] hover:border-[rgba(250,249,245,0.15)] hover:bg-[#252320]'
+                    className={`w-full bg-canvas-surface rounded-xl p-5 border text-left transition-all ${
+                      isSelected ? 'border-coral bg-canvas-elevated' : 'border-canvas-hairline hover:border-canvas-hairline-strong hover:bg-canvas-elevated'
                     }`}
                   >
                     <div className="flex justify-between items-start gap-4 mb-2">
                       <div className="min-w-0 flex-1">
-                        <h4 className="text-sm font-semibold text-[#e8e4dc] truncate">{rec.model_name}</h4>
-                        <p className="text-[11px] text-[#6c6a64] font-mono truncate mt-0.5">{rec.repo_id || rec.model_id}</p>
+                        <h4 className="text-sm font-semibold text-ink-soft truncate">{rec.model_name}</h4>
+                        <p className="text-[11px] text-ink-faint font-mono truncate mt-0.5">{rec.repo_id || rec.model_id}</p>
                       </div>
                       <div className="text-right">
-                        <div className="text-lg text-[#C15F3C] font-medium tabular-nums">{(rec.suitability_score * 100).toFixed(0)}%</div>
-                        <div className="text-[12px] font-medium text-[#6c6a64]">Match</div>
+                        <div className="text-lg text-coral font-medium tabular-nums">{(rec.suitability_score * 100).toFixed(0)}%</div>
+                        <div className="text-[12px] font-medium text-ink-faint">Match</div>
                       </div>
                     </div>
-                    <p className="text-xs text-[#a09d96] mb-3 leading-relaxed">{rec.description}</p>
-                    <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-[#6c6a64] font-mono">
-                      <span className="text-[#e8e4dc]">{rec.quantization || 'GGUF'}</span>
+                    <p className="text-xs text-ink-muted mb-3 leading-relaxed">{rec.description}</p>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-ink-faint font-mono">
+                      <span className="text-ink-soft">{rec.quantization || 'GGUF'}</span>
                       <span>{rec.estimated_memory_gb.toFixed(1)} GB</span>
                       <span>~{rec.estimated_tokens_per_sec.toFixed(0)} tok/s</span>
                       <span>{(rec.quality_rating * 100).toFixed(0)}% quality</span>
@@ -412,31 +412,31 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
               })}
             </div>
           ) : recError ? (
-            <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(193,95,60,0.32)] p-8 text-center">
-              <p className="text-sm text-[#e8e4dc] font-medium mb-2">Failed to get recommendations</p>
-              <p className="text-xs text-[#a09d96] font-mono mb-4">{recError}</p>
-              <button onClick={() => { lastAutoFetchKeyRef.current = null; void fetchRecommendations(); }} className="px-4 py-2 bg-[#C15F3C] hover:bg-[#A84E2F] text-[#ffffff] rounded-lg text-xs font-medium transition-colors">
+            <div className="bg-canvas-surface rounded-xl border border-coral-tint p-8 text-center">
+              <p className="text-sm text-ink-soft font-medium mb-2">Failed to get recommendations</p>
+              <p className="text-xs text-ink-muted font-mono mb-4">{recError}</p>
+              <button onClick={() => { lastAutoFetchKeyRef.current = null; void fetchRecommendations(); }} className="px-4 py-2 bg-coral hover:bg-coral-strong text-ink rounded-lg text-xs font-medium transition-colors">
                 Retry
               </button>
             </div>
           ) : (
-            <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-8 text-center">
-              <p className="text-sm text-[#e8e4dc] font-medium mb-2">No recommendations yet</p>
-              <p className="text-xs text-[#a09d96] font-mono mb-4">Click below to get AI-powered recommendations.</p>
-              <button onClick={() => { lastAutoFetchKeyRef.current = null; void fetchRecommendations(); }} className="px-4 py-2 bg-[#C15F3C] hover:bg-[#A84E2F] text-[#ffffff] rounded-lg text-xs font-medium transition-colors">
+            <div className="bg-canvas-surface rounded-xl border border-canvas-hairline p-8 text-center">
+              <p className="text-sm text-ink-soft font-medium mb-2">No recommendations yet</p>
+              <p className="text-xs text-ink-muted font-mono mb-4">Click below to get AI-powered recommendations.</p>
+              <button onClick={() => { lastAutoFetchKeyRef.current = null; void fetchRecommendations(); }} className="px-4 py-2 bg-coral hover:bg-coral-strong text-ink rounded-lg text-xs font-medium transition-colors">
                 Get recommendations
               </button>
             </div>
           )}
 
           <div className="flex justify-between">
-            <button onClick={() => setStep(2)} className="px-5 py-2.5 bg-[#252320] hover:bg-[#2a2a30] border border-[rgba(250,249,245,0.07)] text-[#e8e4dc] rounded-lg text-xs font-medium transition-colors">
+            <button onClick={() => setStep(2)} className="px-5 py-2.5 bg-canvas-elevated hover:bg-canvas-raised border border-canvas-hairline text-ink-soft rounded-lg text-xs font-medium transition-colors">
               Back
             </button>
             <button
               onClick={() => setStep(4)}
               disabled={!selectedModel}
-              className="px-5 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-[#ffffff] rounded-lg text-xs font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+              className="px-5 py-2.5 bg-coral hover:bg-coral-strong text-ink rounded-lg text-xs font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
             >
               Next
             </button>
@@ -448,20 +448,20 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
       {step === 4 && selectedModel && (
         <div className="space-y-5">
           <div>
-            <h3 className="font-display text-xl tracking-display text-[#e8e4dc]">Select quantization</h3>
-            <p className="text-[13px] text-[#a09d96] mt-1">Real GGUF files from Hugging Face for {selectedModel.model_name}</p>
+            <h3 className="font-display text-xl tracking-display text-ink-soft">Select quantization</h3>
+            <p className="text-[13px] text-ink-muted mt-1">Real GGUF files from Hugging Face for {selectedModel.model_name}</p>
           </div>
 
           {loadingFiles ? (
-            <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-8 flex flex-col items-center">
+            <div className="bg-canvas-surface rounded-xl border border-canvas-hairline p-8 flex flex-col items-center">
               <LoadingSpinner size="lg" color="coral" />
-              <p className="text-[13px] text-[#a09d96] mt-4">{wizardStage || 'Looking for files on Hugging Face…'}</p>
+              <p className="text-[13px] text-ink-muted mt-4">{wizardStage || 'Looking for files on Hugging Face…'}</p>
             </div>
           ) : filesError ? (
-            <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(193,95,60,0.32)] p-8 text-center">
-              <p className="text-sm text-[#e8e4dc] font-medium mb-2">Failed to load quantizations</p>
-              <p className="text-xs text-[#a09d96] font-mono mb-4">{filesError}</p>
-              <button onClick={() => setStep(3)} className="px-4 py-2 bg-[#C15F3C] hover:bg-[#A84E2F] text-[#ffffff] rounded-lg text-xs font-medium transition-colors">
+            <div className="bg-canvas-surface rounded-xl border border-coral-tint p-8 text-center">
+              <p className="text-sm text-ink-soft font-medium mb-2">Failed to load quantizations</p>
+              <p className="text-xs text-ink-muted font-mono mb-4">{filesError}</p>
+              <button onClick={() => setStep(3)} className="px-4 py-2 bg-coral hover:bg-coral-strong text-ink rounded-lg text-xs font-medium transition-colors">
                 Pick another model
               </button>
             </div>
@@ -476,43 +476,43 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
                     key={file.filename}
                     onClick={() => setSelectedFile(file)}
                     className={`w-full p-4 rounded-xl border text-left transition-all ${
-                      isSelected ? 'bg-[#252320] border-[#C15F3C]' : 'bg-[#1f1e1b] border-[rgba(250,249,245,0.07)] hover:border-[rgba(250,249,245,0.15)] hover:bg-[#252320]'
+                      isSelected ? 'bg-canvas-elevated border-coral' : 'bg-canvas-surface border-canvas-hairline hover:border-canvas-hairline-strong hover:bg-canvas-elevated'
                     }`}
                   >
                     <div className="flex justify-between items-start gap-3 mb-2">
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2 flex-wrap mb-1">
-                          <span className="text-sm font-medium text-[#e8e4dc] font-mono">{file.quantization || 'Unknown'}</span>
-                          {isRecommended && <span className="px-2 py-0.5 rounded-full bg-[rgba(95,211,179,0.12)] text-[#7ac090] text-[10px] font-medium">Recommended</span>}
-                          {!fits && <span className="px-2 py-0.5 rounded-full bg-[rgba(193,95,60,0.12)] text-[#C15F3C] text-[10px] font-medium">May not fit</span>}
+                          <span className="text-sm font-medium text-ink-soft font-mono">{file.quantization || 'Unknown'}</span>
+                          {isRecommended && <span className="px-2 py-0.5 rounded-full bg-[rgba(95,211,179,0.12)] text-signal text-[10px] font-medium">Recommended</span>}
+                          {!fits && <span className="px-2 py-0.5 rounded-full bg-coral-tint text-coral text-[10px] font-medium">May not fit</span>}
                         </div>
-                        <p className="text-[11px] text-[#6c6a64] font-mono break-all">{file.filename}</p>
+                        <p className="text-[11px] text-ink-faint font-mono break-all">{file.filename}</p>
                       </div>
                       <div className="text-right flex-shrink-0">
-                        <div className="text-sm text-[#e8e4dc] font-mono">{formatFileSizeGb(file.size)}</div>
-                        <div className="text-[12px] font-medium text-[#6c6a64]">{getQuantQualityLabel(file.quantization)}</div>
+                        <div className="text-sm text-ink-soft font-mono">{formatFileSizeGb(file.size)}</div>
+                        <div className="text-[12px] font-medium text-ink-faint">{getQuantQualityLabel(file.quantization)}</div>
                       </div>
                     </div>
-                    <p className="text-[11px] text-[#6c6a64] font-mono">Estimated RAM: {file.estimated_ram_gb.toFixed(1)} GB</p>
+                    <p className="text-[11px] text-ink-faint font-mono">Estimated RAM: {file.estimated_ram_gb.toFixed(1)} GB</p>
                   </button>
                 );
               })}
             </div>
           ) : (
-            <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-8 text-center">
-              <p className="text-sm text-[#e8e4dc] font-medium mb-2">No GGUF files found</p>
-              <p className="text-xs text-[#a09d96] font-mono">This repo does not currently expose downloadable GGUF files.</p>
+            <div className="bg-canvas-surface rounded-xl border border-canvas-hairline p-8 text-center">
+              <p className="text-sm text-ink-soft font-medium mb-2">No GGUF files found</p>
+              <p className="text-xs text-ink-muted font-mono">This repo does not currently expose downloadable GGUF files.</p>
             </div>
           )}
 
           <div className="flex justify-between">
-            <button onClick={() => setStep(3)} className="px-5 py-2.5 bg-[#252320] hover:bg-[#2a2a30] border border-[rgba(250,249,245,0.07)] text-[#e8e4dc] rounded-lg text-xs font-medium transition-colors">
+            <button onClick={() => setStep(3)} className="px-5 py-2.5 bg-canvas-elevated hover:bg-canvas-raised border border-canvas-hairline text-ink-soft rounded-lg text-xs font-medium transition-colors">
               Back
             </button>
             <button
               onClick={() => setStep(5)}
               disabled={!selectedFile || loadingFiles}
-              className="px-5 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-[#ffffff] rounded-lg text-xs font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+              className="px-5 py-2.5 bg-coral hover:bg-coral-strong text-ink rounded-lg text-xs font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
             >
               Next
             </button>
@@ -524,13 +524,13 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
       {step === 5 && selectedModel && selectedFile && (
         <div className="space-y-5">
           <div>
-            <h3 className="font-display text-xl tracking-display text-[#e8e4dc]">Download & deploy</h3>
-            <p className="text-[13px] text-[#a09d96] mt-1">Ready to download the exact file you selected</p>
+            <h3 className="font-display text-xl tracking-display text-ink-soft">Download & deploy</h3>
+            <p className="text-[13px] text-ink-muted mt-1">Ready to download the exact file you selected</p>
           </div>
 
-          <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-5">
-            <h4 className="text-sm font-medium text-[#e8e4dc] mb-4">Selected configuration</h4>
-            <div className="divide-y divide-[rgba(250,249,245,0.07)]">
+          <div className="bg-canvas-surface rounded-xl border border-canvas-hairline p-5">
+            <h4 className="text-sm font-medium text-ink-soft mb-4">Selected configuration</h4>
+            <div className="divide-y divide-canvas-hairline">
               <StatRow label="Model" value={selectedModel.model_name} />
               <StatRow label="Repository" value={selectedModel.repo_id} />
               <StatRow label="Quantization" value={selectedFile.quantization || 'Unknown'} />
@@ -541,20 +541,20 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
             </div>
 
             {downloading && downloadProgress && (
-              <div className="mt-5 pt-5 border-t border-[rgba(250,249,245,0.07)] space-y-2">
+              <div className="mt-5 pt-5 border-t border-canvas-hairline space-y-2">
                 <div className="flex justify-between text-xs">
-                  <span className={downloadProgress.status.startsWith('Error:') ? 'text-[#e07070]' : 'text-[#a09d96]'}>
+                  <span className={downloadProgress.status.startsWith('Error:') ? 'text-coral-soft' : 'text-ink-muted'}>
                     {downloadProgress.status}
                   </span>
                   {downloadProgress.completed && downloadProgress.total && (
-                    <span className="text-[#e8e4dc] font-mono">
+                    <span className="text-ink-soft font-mono">
                       {((downloadProgress.completed / downloadProgress.total) * 100).toFixed(0)}%
                     </span>
                   )}
                 </div>
-                <div className="w-full bg-[#252320] rounded-full h-1.5">
+                <div className="w-full bg-canvas-elevated rounded-full h-1.5">
                   <div
-                    className={`h-1.5 rounded-full transition-all ${downloadProgress.status.startsWith('Error:') ? 'bg-[#e07070]' : 'bg-[#C15F3C]'}`}
+                    className={`h-1.5 rounded-full transition-all ${downloadProgress.status.startsWith('Error:') ? 'bg-coral-soft' : 'bg-coral'}`}
                     style={{
                       width: downloadProgress.completed && downloadProgress.total
                         ? `${(downloadProgress.completed / downloadProgress.total) * 100}%` : '0%',
@@ -566,10 +566,10 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
           </div>
 
           <div className="flex justify-between">
-            <button onClick={() => setStep(4)} disabled={downloading} className="px-5 py-2.5 bg-[#252320] hover:bg-[#2a2a30] border border-[rgba(250,249,245,0.07)] text-[#e8e4dc] rounded-lg text-xs font-medium transition-colors disabled:opacity-40">
+            <button onClick={() => setStep(4)} disabled={downloading} className="px-5 py-2.5 bg-canvas-elevated hover:bg-canvas-raised border border-canvas-hairline text-ink-soft rounded-lg text-xs font-medium transition-colors disabled:opacity-40">
               Back
             </button>
-            <button onClick={handleDownload} disabled={downloading} className="px-5 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-[#ffffff] rounded-lg text-xs font-medium transition-colors disabled:opacity-40">
+            <button onClick={handleDownload} disabled={downloading} className="px-5 py-2.5 bg-coral hover:bg-coral-strong text-ink rounded-lg text-xs font-medium transition-colors disabled:opacity-40">
               {downloading ? 'Downloading…' : 'Download model'}
             </button>
           </div>

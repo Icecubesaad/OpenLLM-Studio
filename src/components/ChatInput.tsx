@@ -114,21 +114,21 @@ export function ChatInput({
         <img
           src={attachment.dataUrl}
           alt={name}
-          className="w-10 h-10 rounded-md object-cover flex-shrink-0 border border-[rgba(250,249,245,0.12)]"
+          className="w-10 h-10 rounded-md object-cover flex-shrink-0 border border-canvas-hairline-strong"
         />
       );
     }
     if (ext === 'pdf') {
       return (
-        <div className="w-10 h-10 rounded-md bg-[#3a3833] flex flex-col items-center justify-center flex-shrink-0">
-          <span className="text-[10px] font-semibold text-[#faf9f5] leading-none">PDF</span>
+        <div className="w-10 h-10 rounded-md bg-canvas-elevated flex flex-col items-center justify-center flex-shrink-0">
+          <span className="text-[10px] font-semibold text-ink leading-none">PDF</span>
         </div>
       );
     }
     const label = ext.toUpperCase().slice(0, 4) || 'FILE';
     return (
-      <div className="w-10 h-10 rounded-md bg-[#3a3833] flex flex-col items-center justify-center flex-shrink-0">
-        <span className="text-[10px] font-semibold text-[#faf9f5] leading-none">{label}</span>
+      <div className="w-10 h-10 rounded-md bg-canvas-elevated flex flex-col items-center justify-center flex-shrink-0">
+        <span className="text-[10px] font-semibold text-ink leading-none">{label}</span>
       </div>
     );
   };
@@ -139,25 +139,25 @@ export function ChatInput({
         <BorderBeam active={beamActive} size="md" colorVariant="sunset" strength={1} theme="dark" style={{ borderRadius: 14 }}>
           <div
             aria-busy={isGenerating}
-            className={`flex flex-col rounded-[14px] border bg-[#1f1e1b] transition-colors focus-within:border-[#C15F3C]/50 ${
+            className={`flex flex-col rounded-[14px] border bg-canvas-surface transition-colors focus-within:border-coral/50 ${
               // Reduced motion gets a still cue in place of the beam.
-              reducedMotion && isGenerating ? 'border-[#C15F3C]/40' : 'border-[rgba(250,249,245,0.12)]'
+              reducedMotion && isGenerating ? 'border-coral/40' : 'border-canvas-hairline-strong'
             }`}
           >
             <div className="px-4 pb-2.5 pt-3.5">
               {attachment && (
                 <div className="group relative mb-3 inline-block">
-                  <div className="flex max-w-[280px] items-center gap-3 rounded-lg bg-[#252320] p-2 pr-8">
+                  <div className="flex max-w-[280px] items-center gap-3 rounded-lg bg-canvas-elevated p-2 pr-8">
                     {getFilePreview(attachment.name)}
                     <div className="flex min-w-0 flex-col">
-                      <span className="truncate text-[13px] font-medium text-[#e8e4dc]">{attachment.name}</span>
-                      <span className="text-[11px] text-[#6c6a64]">Attached document</span>
+                      <span className="truncate text-[13px] font-medium text-ink-soft">{attachment.name}</span>
+                      <span className="text-[11px] text-ink-faint">Attached document</span>
                     </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => setAttachment(null)}
-                    className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-[#3a3833] text-xs leading-none text-[#e8e4dc] transition-colors hover:bg-[#4a4844] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+                    className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-canvas-elevated text-xs leading-none text-ink-soft transition-colors hover:bg-ink-dim focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                     title="Remove attachment"
                     aria-label="Remove attachment"
                   >
@@ -167,7 +167,7 @@ export function ChatInput({
               )}
 
               {attachError && (
-                <div role="alert" className="mb-3 text-[12px] text-[#e07070]">
+                <div role="alert" className="mb-3 text-[12px] text-coral-soft">
                   {attachError}
                 </div>
               )}
@@ -181,7 +181,7 @@ export function ChatInput({
                 disabled={disabled}
                 aria-label="Message"
                 placeholder={isGenerating ? 'You can write your next message while this finishes' : placeholder}
-                className="mb-3 w-full resize-none border-0 bg-transparent text-[15px] leading-relaxed text-[#faf9f5] placeholder-[#6c6a64] ring-0 focus:border-0 focus:outline-none focus:ring-0 disabled:cursor-not-allowed disabled:opacity-60"
+                className="mb-3 w-full resize-none border-0 bg-transparent text-[15px] leading-relaxed text-ink placeholder-ink-faint ring-0 focus:border-0 focus:outline-none focus:ring-0 disabled:cursor-not-allowed disabled:opacity-60"
                 rows={2}
                 style={{ minHeight: '48px', maxHeight: '150px' }}
               />
@@ -199,7 +199,7 @@ export function ChatInput({
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
                   disabled={disabled || isGenerating || attaching}
-                  className="flex h-8 w-8 items-center justify-center rounded-md text-[#a09d96] transition-colors hover:bg-[rgba(250,249,245,0.07)] hover:text-[#faf9f5] disabled:opacity-40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+                  className="flex h-8 w-8 items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-canvas-hairline hover:text-ink disabled:opacity-40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                   title={attaching ? 'Reading file…' : 'Attach a file'}
                   aria-label={attaching ? 'Reading file' : 'Attach a file'}
                 >
@@ -229,10 +229,10 @@ export function ChatInput({
                     type="button"
                     onClick={isGenerating ? onStop : handleSend}
                     disabled={disabled || (!isGenerating && !value.trim())}
-                    className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D47A5A] ${
+                    className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral-soft ${
                       isGenerating
-                        ? 'border border-[rgba(250,249,245,0.18)] bg-[#252320] text-[#C15F3C] hover:bg-[#302d29]'
-                        : 'bg-[#C15F3C] text-[#ffffff] hover:bg-[#A84E2F] disabled:bg-[#252320] disabled:text-[#4a4844]'
+                        ? 'border border-canvas-hairline-strong bg-canvas-elevated text-coral hover:bg-canvas-raised'
+                        : 'bg-coral text-ink hover:bg-coral-strong disabled:bg-canvas-elevated disabled:text-ink-dim'
                     }`}
                     title={isGenerating ? 'Stop generating' : 'Send'}
                     aria-label={isGenerating ? 'Stop generating' : 'Send'}
@@ -260,7 +260,7 @@ export function ChatInput({
                 key={action.label}
                 type="button"
                 onClick={() => handleQuickAction(action.prompt)}
-                className="rounded-md border border-[rgba(250,249,245,0.10)] px-3 py-1.5 text-[13px] text-[#a09d96] transition-colors hover:border-[rgba(250,249,245,0.2)] hover:text-[#faf9f5] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+                className="rounded-md border border-canvas-hairline-strong px-3 py-1.5 text-[13px] text-ink-muted transition-colors hover:border-hairline-strong hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
               >
                 {action.label}
               </button>
@@ -271,7 +271,7 @@ export function ChatInput({
         {(engineStrip || !compact) && (
           <div className="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-1">
             <div className="min-w-0">{engineStrip}</div>
-            {!compact && <p className="text-[11px] text-[#6c6a64]">Enter to send, Shift+Enter for a new line</p>}
+            {!compact && <p className="text-[11px] text-ink-faint">Enter to send, Shift+Enter for a new line</p>}
           </div>
         )}
       </div>

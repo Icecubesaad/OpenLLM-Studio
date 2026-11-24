@@ -210,7 +210,7 @@ export function FleetConsole() {
 
       <div className="mt-5 grid gap-5 lg:grid-cols-2">
         <div>
-          <h3 className="mb-3 text-[14px] font-semibold text-[#faf9f5]">Create a task</h3>
+          <h3 className="mb-3 text-[14px] font-semibold text-ink">Create a task</h3>
           <div className="space-y-3">
             <Field label="Title" htmlFor="fleet-title"><TextInput id="fleet-title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Summarise the work" /></Field>
             <Field label="Prompt" htmlFor="fleet-prompt"><TextArea id="fleet-prompt" value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="What should the worker do?" /></Field>
@@ -229,12 +229,12 @@ export function FleetConsole() {
         </div>
 
         <div>
-          <h3 className="mb-3 text-[14px] font-semibold text-[#faf9f5]">Claim the next task</h3>
+          <h3 className="mb-3 text-[14px] font-semibold text-ink">Claim the next task</h3>
           <div className="space-y-3">
             <Field label="Node name" htmlFor="fleet-node"><TextInput id="fleet-node" value={node} onChange={(e) => setNode(e.target.value)} placeholder="this-device" spellCheck={false} /></Field>
             <Field label="Actor" htmlFor="fleet-claim-actor"><TextInput id="fleet-claim-actor" value={claimActor} onChange={(e) => setClaimActor(e.target.value)} placeholder="you@company.com" spellCheck={false} /></Field>
             <Button onClick={() => void handleClaim()} loading={claiming} disabled={!node.trim() || !claimActor.trim()}>Claim queued task</Button>
-            <p className="max-w-[52ch] text-[12px] leading-relaxed text-[#8a877f]">
+            <p className="max-w-[52ch] text-[12px] leading-relaxed text-ink-faint">
               Claiming is atomic: the oldest queued task with remaining attempts is assigned to this node.
             </p>
           </div>
@@ -242,9 +242,9 @@ export function FleetConsole() {
       </div>
 
       <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
-        <h3 className="text-[14px] font-semibold text-[#faf9f5]">Tasks</h3>
+        <h3 className="text-[14px] font-semibold text-ink">Tasks</h3>
         <div className="flex items-center gap-2">
-          <label htmlFor="fleet-filter" className="text-[12px] text-[#a09d96]">Filter</label>
+          <label htmlFor="fleet-filter" className="text-[12px] text-ink-muted">Filter</label>
           <Select id="fleet-filter" value={filter} onChange={(e) => setFilter(e.target.value as '' | FleetTaskStatusView)}>
             <option value="">All</option>
             <option value="queued">Queued</option>
@@ -262,7 +262,7 @@ export function FleetConsole() {
         ) : tasks && tasks.length > 0 ? (
           <TableShell caption="Fleet tasks">
             <thead>
-              <tr className="border-b border-[rgba(250,249,245,0.07)]">
+              <tr className="border-b border-canvas-hairline">
                 <th className={thClass}>Task</th>
                 <th className={thClass}>Status</th>
                 <th className={thClass}>Node</th>
@@ -273,11 +273,11 @@ export function FleetConsole() {
             </thead>
             <tbody>
               {tasks.map((task) => (
-                <tr key={task.id} className="border-t border-[rgba(250,249,245,0.05)] align-top">
+                <tr key={task.id} className="border-t border-canvas-hairline align-top">
                   <td className={tdClass}>
-                    <span className="font-medium text-[#f1ede5]">{task.title}</span>
-                    <span className="mt-0.5 block max-w-[260px] truncate text-[12px] text-[#8a877f]" title={task.prompt}>{task.prompt}</span>
-                    <span className="mt-0.5 block font-mono text-[11px] text-[#6c6a64]">{shortHash(task.id, 8, 4)}</span>
+                    <span className="font-medium text-ink">{task.title}</span>
+                    <span className="mt-0.5 block max-w-[260px] truncate text-[12px] text-ink-faint" title={task.prompt}>{task.prompt}</span>
+                    <span className="mt-0.5 block font-mono text-[11px] text-ink-faint">{shortHash(task.id, 8, 4)}</span>
                   </td>
                   <td className={tdClass}><StatusPill tone={statusTone(task.status)}>{task.status}</StatusPill></td>
                   <td className={`${tdClass} max-w-[140px] truncate`}>{task.assignedNode || '—'}</td>
@@ -291,7 +291,7 @@ export function FleetConsole() {
                           value={rowValues[task.id] ?? ''}
                           onChange={(e) => setRowValues((prev) => ({ ...prev, [task.id]: e.target.value }))}
                           placeholder="Result / error note"
-                          className="h-8 w-[160px] rounded-lg border border-[rgba(250,249,245,0.1)] bg-[rgba(14,14,13,0.7)] px-2.5 text-[12px] text-[#faf9f5] placeholder:text-[#6c6a64]"
+                          className="h-8 w-[160px] rounded-lg border border-hairline-strong bg-canvas-inset px-2.5 text-[12px] text-ink placeholder:text-ink-faint"
                         />
                       )}
                       <div className="flex flex-wrap gap-1.5">
@@ -304,7 +304,7 @@ export function FleetConsole() {
                         {!TERMINAL.has(task.status) && (
                           <Button size="sm" variant="ghost" onClick={() => rowAction(task, 'cancel')} disabled={busyId === task.id}>Cancel</Button>
                         )}
-                        {TERMINAL.has(task.status) && <span className="text-[12px] text-[#8a877f]">—</span>}
+                        {TERMINAL.has(task.status) && <span className="text-[12px] text-ink-faint">—</span>}
                       </div>
                     </div>
                   </td>

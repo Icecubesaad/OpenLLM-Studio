@@ -167,7 +167,7 @@ export function AirGapSection() {
                   )}
                 </div>
               </Field>
-              {probeError && <p role="alert" className="mt-2 text-[12.5px] text-[#ec8a86]">{probeError}</p>}
+              {probeError && <p role="alert" className="mt-2 text-[12.5px] text-coral-soft">{probeError}</p>}
             </div>
           </>
         )}
@@ -392,8 +392,8 @@ export function SsoSection() {
             <Panel>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="min-w-0 flex-1 basis-[240px]">
-                  <p className="text-[14px] font-semibold text-[#faf9f5]">{session ? `Signed in as ${session.email || session.userId}` : 'Test the sign-in'}</p>
-                  <p className="mt-0.5 text-[13px] leading-relaxed text-[#a09d96]">
+                  <p className="text-[14px] font-semibold text-ink">{session ? `Signed in as ${session.email || session.userId}` : 'Test the sign-in'}</p>
+                  <p className="mt-0.5 text-[13px] leading-relaxed text-ink-muted">
                     {session
                       ? `${session.providerName || 'Your provider'} placed you on the ${PLAN_LABEL[parseTier(session.resolvedTier)]} plan${session.groups.length ? ` through ${session.groups.length === 1 ? 'the group' : 'the groups'} ${session.groups.join(', ')}` : ''}.`
                       : 'Opens your provider in the browser. Paste the code it returns to finish.'}
@@ -409,7 +409,7 @@ export function SsoSection() {
                   </Button>
                 )}
               </div>
-              {!session && !enabled && <p className="mt-2 text-[12.5px] text-[#8a877f]">Save your provider settings to turn sign-in on.</p>}
+              {!session && !enabled && <p className="mt-2 text-[12.5px] text-ink-faint">Save your provider settings to turn sign-in on.</p>}
               {!session && awaitingCode && (
                 <div className="mt-4 flex flex-wrap items-end gap-2">
                   <Field label="Authorization code" htmlFor="sso-code" className="min-w-[240px] flex-1">
@@ -420,7 +420,7 @@ export function SsoSection() {
                   </Button>
                 </div>
               )}
-              {flowBusy === 'finish' && showOrb && <p className="mt-2 text-[13px] text-[#a09d96]" role="status">Checking the code with your provider…</p>}
+              {flowBusy === 'finish' && showOrb && <p className="mt-2 text-[13px] text-ink-muted" role="status">Checking the code with your provider…</p>}
               {flowError && (
                 <div className="mt-3">
                   <Notice tone="danger">{flowError}</Notice>
@@ -557,7 +557,7 @@ export function ItAdminSection() {
 
             {update && (
               <div>
-                <h3 className="mb-3 text-[14px] font-semibold text-[#faf9f5]">Update policy</h3>
+                <h3 className="mb-3 text-[14px] font-semibold text-ink">Update policy</h3>
                 <SettingsGroup>
                   <SettingsRow title="Check for updates automatically" labelFor="upd-enabled">
                     <Toggle id="upd-enabled" label="Check for updates automatically" checked={update.enabled} onChange={(v) => setUpdate({ ...update, enabled: v })} />
@@ -582,7 +582,7 @@ export function ItAdminSection() {
                       aria-invalid={hoursInvalid ? true : undefined}
                       className="w-24 text-right font-mono tabular-nums"
                     />
-                    <span className="text-[13px] text-[#a09d96]">hours</span>
+                    <span className="text-[13px] text-ink-muted">hours</span>
                   </SettingsRow>
                   <SettingsRow title="Require admin approval" labelFor="upd-approval" description="Updates download only after an admin approves them.">
                     <Toggle id="upd-approval" label="Require admin approval" checked={update.requireAdminApproval} onChange={(v) => setUpdate({ ...update, requireAdminApproval: v })} />
@@ -598,8 +598,8 @@ export function ItAdminSection() {
             )}
 
             <div>
-              <h3 className="mb-1.5 text-[14px] font-semibold text-[#faf9f5]">Deployment config</h3>
-              <p className="mb-3 max-w-[64ch] text-[13px] leading-relaxed text-[#a09d96]">
+              <h3 className="mb-1.5 text-[14px] font-semibold text-ink">Deployment config</h3>
+              <p className="mb-3 max-w-[64ch] text-[13px] leading-relaxed text-ink-muted">
                 One JSON file that sets the license key, model folders, disabled features, SSO, proxy and air-gap rules on a machine. Load the current config to start from, edit it, then apply.
               </p>
               <TextArea
@@ -615,7 +615,7 @@ export function ItAdminSection() {
                 className="font-mono text-[12px]"
                 aria-invalid={deployError ? true : undefined}
               />
-              {deployError && <p role="alert" className="mt-1.5 text-[12.5px] text-[#ec8a86]">{deployError}</p>}
+              {deployError && <p role="alert" className="mt-1.5 text-[12.5px] text-coral-soft">{deployError}</p>}
               <div className="mt-3 flex flex-wrap items-center gap-3">
                 <Button onClick={() => void handleLoadDeploy()} loading={loadingDeploy}>
                   Load current config
@@ -628,13 +628,13 @@ export function ItAdminSection() {
             </div>
 
             <div>
-              <h3 className="mb-3 text-[14px] font-semibold text-[#faf9f5]">Proxy policy</h3>
+              <h3 className="mb-3 text-[14px] font-semibold text-ink">Proxy policy</h3>
               <SettingsGroup>
                 {proxy && (proxy.httpProxy || proxy.httpsProxy || proxy.noProxy.length > 0) ? (
                   <>
-                    <SettingsRow title="HTTP proxy"><span className="font-mono text-[12px] text-[#e8e4dc]">{proxy.httpProxy || 'None'}</span></SettingsRow>
-                    <SettingsRow title="HTTPS proxy"><span className="font-mono text-[12px] text-[#e8e4dc]">{proxy.httpsProxy || 'None'}</span></SettingsRow>
-                    <SettingsRow title="Skip the proxy for"><span className="font-mono text-[12px] text-[#e8e4dc]">{proxy.noProxy.join(', ') || 'None'}</span></SettingsRow>
+                    <SettingsRow title="HTTP proxy"><span className="font-mono text-[12px] text-ink-soft">{proxy.httpProxy || 'None'}</span></SettingsRow>
+                    <SettingsRow title="HTTPS proxy"><span className="font-mono text-[12px] text-ink-soft">{proxy.httpsProxy || 'None'}</span></SettingsRow>
+                    <SettingsRow title="Skip the proxy for"><span className="font-mono text-[12px] text-ink-soft">{proxy.noProxy.join(', ') || 'None'}</span></SettingsRow>
                   </>
                 ) : (
                   <SettingsRow title="No proxy policy" description="Set one with the deployment config above. Individual users can still set their own under General." />
@@ -643,7 +643,7 @@ export function ItAdminSection() {
             </div>
 
             <div>
-              <h3 className="mb-3 text-[14px] font-semibold text-[#faf9f5]">Exports</h3>
+              <h3 className="mb-3 text-[14px] font-semibold text-ink">Exports</h3>
               <SettingsGroup>
                 <SettingsRow title="Windows policy template" description="An ADMX file for Group Policy, so you can manage Studio settings from your domain.">
                   <Button onClick={() => void handleGpo()} loading={exporting === 'gpo'}>
@@ -657,10 +657,10 @@ export function ItAdminSection() {
                 </SettingsRow>
               </SettingsGroup>
               {report && (
-                <p className="mt-2 text-[13px] text-[#a09d96]" role="status">
-                  Report saved to your downloads: <span className="tabular-nums text-[#e8e4dc]">{report.totalSessions}</span> sessions,{' '}
-                  <span className="tabular-nums text-[#e8e4dc]">{report.totalMessages}</span> messages,{' '}
-                  <span className="tabular-nums text-[#e8e4dc]">{Math.round(report.diskUsageMb).toLocaleString()} MB</span> on disk.
+                <p className="mt-2 text-[13px] text-ink-muted" role="status">
+                  Report saved to your downloads: <span className="tabular-nums text-ink-soft">{report.totalSessions}</span> sessions,{' '}
+                  <span className="tabular-nums text-ink-soft">{report.totalMessages}</span> messages,{' '}
+                  <span className="tabular-nums text-ink-soft">{Math.round(report.diskUsageMb).toLocaleString()} MB</span> on disk.
                 </p>
               )}
               {exportError && (

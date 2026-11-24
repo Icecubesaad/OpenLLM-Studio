@@ -179,9 +179,9 @@ export function DocumentViewer({
   };
 
   return (
-    <div className="w-full h-full flex flex-col bg-[#1a1a18] text-[#e8e4dc] select-text overflow-hidden">
+    <div className="w-full h-full flex flex-col bg-canvas-raised text-ink-soft select-text overflow-hidden">
       {/* ─── Top Tabs Strip (Image 2 style) ─── */}
-      <div className="flex items-center h-9 px-1.5 bg-[#0e0e0d] border-b border-[rgba(250,249,245,0.06)] overflow-x-auto no-scrollbar gap-1 flex-shrink-0">
+      <div className="flex items-center h-9 px-1.5 bg-canvas-inset border-b border-canvas-hairline overflow-x-auto no-scrollbar gap-1 flex-shrink-0">
         <div className="flex items-center gap-1 min-w-0 flex-1 overflow-x-auto no-scrollbar">
           {/*
             `contents` keeps the tablist semantics (it owns only tab buttons)
@@ -198,8 +198,8 @@ export function DocumentViewer({
                   style={{ order: i * 2 }}
                   className={`flex items-center px-1 py-0.5 rounded-md text-[12px] transition-all duration-150 border max-w-[150px] shrink-0 ${
                     isActive
-                      ? 'bg-[#1a1a18] text-[#faf9f5] border-[rgba(250,249,245,0.08)] shadow-sm font-medium'
-                      : 'text-[#a09d96] hover:text-[#c0bdb6] hover:bg-[rgba(250,249,245,0.03)] border-transparent'
+                      ? 'bg-canvas-raised text-ink border-canvas-hairline shadow-sm font-medium'
+                      : 'text-ink-muted hover:text-ink-dim hover:bg-canvas-hairline border-transparent'
                   }`}
                 >
                   <button
@@ -212,7 +212,7 @@ export function DocumentViewer({
                     tabIndex={isActive || (!activeTabPath && i === 0) ? 0 : -1}
                     onClick={() => onSelectTab(tab.path)}
                     onKeyDown={(e) => handleTabKeyDown(e, i)}
-                    className="flex items-center gap-1.5 min-w-0 flex-1 px-1.5 py-0.5 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] rounded"
+                    className="flex items-center gap-1.5 min-w-0 flex-1 px-1.5 py-0.5 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral rounded"
                     title={tab.path}
                   >
                     <FileIcon path={tab.path} className="w-3.5 h-3.5 shrink-0 opacity-80" />
@@ -232,7 +232,7 @@ export function DocumentViewer({
               type="button"
               style={{ order: i * 2 + 1 }}
               onClick={() => onCloseTab(tab.path)}
-              className="opacity-50 hover:opacity-100 hover:text-[#e07070] rounded p-0.5 transition-opacity shrink-0 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+              className="opacity-50 hover:opacity-100 hover:text-coral-soft rounded p-0.5 transition-opacity shrink-0 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
               title={`Close ${tab.title || tab.path}`}
               aria-label={`Close ${tab.title || tab.path}`}
             >
@@ -247,7 +247,7 @@ export function DocumentViewer({
             <button
               type="button"
               onClick={() => setShowFilePicker(!showFilePicker)}
-              className="flex items-center justify-center w-6 h-6 rounded-md text-[#6c6a64] hover:text-[#e8e4dc] hover:bg-[rgba(250,249,245,0.05)] transition-colors"
+              className="flex items-center justify-center w-6 h-6 rounded-md text-ink-faint hover:text-ink-soft hover:bg-canvas-hairline transition-colors"
               title="Open document / file"
             >
               <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
@@ -258,14 +258,14 @@ export function DocumentViewer({
             {/* Quick File Picker dropdown */}
             {showFilePicker && (
               <div
-                className="absolute left-0 top-7 z-50 min-w-[200px] max-h-60 overflow-y-auto bg-[#181816] border border-[rgba(250,249,245,0.10)] rounded-lg shadow-xl py-1"
+                className="absolute left-0 top-7 z-50 min-w-[200px] max-h-60 overflow-y-auto bg-canvas-raised border border-canvas-hairline-strong rounded-lg shadow-xl py-1"
                 onClick={(e) => e.stopPropagation()}
               >
-                <div className="px-2.5 py-1 text-[11px] font-medium text-[#6c6a64] border-b border-[rgba(250,249,245,0.06)]">
+                <div className="px-2.5 py-1 text-[11px] font-medium text-ink-faint border-b border-canvas-hairline">
                   Available Documents
                 </div>
                 {availableDocs.length === 0 ? (
-                  <div className="px-3 py-2 text-[11px] text-[#6c6a64]">No docs found in project</div>
+                  <div className="px-3 py-2 text-[11px] text-ink-faint">No docs found in project</div>
                 ) : (
                   availableDocs.map((doc) => (
                     <button
@@ -274,7 +274,7 @@ export function DocumentViewer({
                         onOpenDoc(doc.path);
                         setShowFilePicker(false);
                       }}
-                      className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-[12px] text-[#a09d96] hover:bg-[rgba(250,249,245,0.06)] hover:text-[#faf9f5] transition-colors truncate"
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-[12px] text-ink-muted hover:bg-canvas-hairline hover:text-ink transition-colors truncate"
                     >
                       <FileIcon path={doc.path} className="w-3.5 h-3.5 shrink-0" />
                       <span className="truncate">{doc.path}</span>
@@ -287,14 +287,14 @@ export function DocumentViewer({
         </div>
 
         {/* Action button to switch to Inspector Pane mode (Image 1) */}
-        <div className="flex items-center gap-1 shrink-0 pl-1 border-l border-[rgba(250,249,245,0.06)]">
+        <div className="flex items-center gap-1 shrink-0 pl-1 border-l border-canvas-hairline">
           <button
             type="button"
             onClick={onOpenInspector}
-            className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-[#a09d96] hover:text-[#e8e4dc] hover:bg-[rgba(250,249,245,0.06)] transition-colors"
+            className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-ink-muted hover:text-ink-soft hover:bg-canvas-hairline transition-colors"
             title="Switch to Inspector Tools (Git, Goal, Progress)"
           >
-            <svg className="w-3.5 h-3.5 text-[#C15F3C]" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.75}>
+            <svg className="w-3.5 h-3.5 text-coral" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.75}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
             </svg>
             <span>Inspector</span>
@@ -304,16 +304,16 @@ export function DocumentViewer({
 
       {/* ─── Breadcrumb line below tabs (Image 2 style) ─── */}
       {activeTabPath && (
-        <div className="flex items-center justify-between px-3 h-7 bg-[#1a1a18] border-b border-[rgba(250,249,245,0.04)] text-[11px] text-[#6c6a64] flex-shrink-0">
+        <div className="flex items-center justify-between px-3 h-7 bg-canvas-raised border-b border-canvas-hairline text-[11px] text-ink-faint flex-shrink-0">
           <div className="flex items-center gap-1.5 min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
             {breadcrumbSegments.map((seg, idx) => (
               <React.Fragment key={idx}>
-                {idx > 0 && <span className="text-[#3c3a35]">›</span>}
+                {idx > 0 && <span className="text-canvas-raised">›</span>}
                 <span
                   className={
                     idx === breadcrumbSegments.length - 1
-                      ? 'text-[#a09d96] font-medium truncate'
-                      : 'text-[#6c6a64] truncate'
+                      ? 'text-ink-muted font-medium truncate'
+                      : 'text-ink-faint truncate'
                   }
                 >
                   {seg}
@@ -326,11 +326,11 @@ export function DocumentViewer({
             <button
               type="button"
               onClick={handleCopy}
-              className="p-1 rounded text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] transition-colors"
+              className="p-1 rounded text-ink-faint hover:text-ink-muted hover:bg-canvas-hairline transition-colors"
               title={copied ? 'Copied!' : 'Copy document content'}
             >
               {copied ? (
-                <svg className="w-3.5 h-3.5 text-[#7ac090]" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <svg className="w-3.5 h-3.5 text-signal" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                   <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
                 </svg>
               ) : (
@@ -350,42 +350,42 @@ export function DocumentViewer({
         role="tabpanel"
         aria-labelledby={activeTabIndex >= 0 ? `document-tab-${activeTabIndex}` : undefined}
         tabIndex={0}
-        className="flex-1 min-h-0 min-w-0 overflow-y-auto p-4 select-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+        className="flex-1 min-h-0 min-w-0 overflow-y-auto p-4 select-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
       >
         {loading && (
-          <div className="flex items-center justify-center h-full text-[12px] text-[#6c6a64]">
-            <div className="w-4 h-4 mr-2 border-2 border-[#C15F3C] border-t-transparent rounded-full animate-spin" />
+          <div className="flex items-center justify-center h-full text-[12px] text-ink-faint">
+            <div className="w-4 h-4 mr-2 border-2 border-coral border-t-transparent rounded-full animate-spin" />
             Loading document…
           </div>
         )}
 
         {error && (
-          <div className="p-4 rounded-lg bg-[rgba(224,112,112,0.08)] border border-[rgba(224,112,112,0.2)] text-[12px] text-[#a09d96]">
+          <div className="p-4 rounded-lg bg-accent-crail-tint border border-hairline-coral text-[12px] text-ink-muted">
             Failed to read file: {error}
           </div>
         )}
 
         {!loading && !error && !activeTabPath && (
           <div className="flex flex-col items-center justify-center h-full px-6 text-center">
-            <div className="w-12 h-12 rounded-xl bg-[rgba(250,249,245,0.03)] border border-[rgba(250,249,245,0.06)] flex items-center justify-center mb-3">
-              <svg className="w-6 h-6 text-[#6c6a64]" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+            <div className="w-12 h-12 rounded-xl bg-canvas-hairline border border-canvas-hairline flex items-center justify-center mb-3">
+              <svg className="w-6 h-6 text-ink-faint" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
               </svg>
             </div>
-            <p className="text-[13px] font-medium text-[#a09d96] mb-1">Document & Code Preview</p>
-            <p className="text-[11px] text-[#6c6a64] max-w-[240px] mb-4 leading-relaxed">
+            <p className="text-[13px] font-medium text-ink-muted mb-1">Document & Code Preview</p>
+            <p className="text-[11px] text-ink-faint max-w-[240px] mb-4 leading-relaxed">
               Open markdown docs, reports, or code files to view them side-by-side with your agent chat.
             </p>
             {availableDocs.length > 0 && (
               <div className="w-full max-w-[280px] space-y-1 text-left">
-                <div className="text-[11px] font-medium text-[#6c6a64] mb-1.5 px-1">
+                <div className="text-[11px] font-medium text-ink-faint mb-1.5 px-1">
                   Project Documents
                 </div>
                 {availableDocs.slice(0, 4).map((doc) => (
                   <button
                     key={doc.path}
                     onClick={() => onOpenDoc(doc.path)}
-                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[rgba(250,249,245,0.03)] hover:bg-[rgba(250,249,245,0.06)] text-[#a09d96] hover:text-[#faf9f5] text-[12px] transition-colors truncate"
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-canvas-hairline hover:bg-canvas-hairline text-ink-muted hover:text-ink text-[12px] transition-colors truncate"
                   >
                     <FileIcon path={doc.path} className="w-3.5 h-3.5 shrink-0" />
                     <span className="truncate">{doc.path}</span>
@@ -399,13 +399,13 @@ export function DocumentViewer({
         {!loading && !error && activeTabPath && activeContent !== null && (
           <div>
             {isMarkdown ? (
-              <div className="markdown-body prose prose-invert max-w-none text-[13px] leading-relaxed text-[#e8e4dc]">
+              <div className="markdown-body prose prose-invert max-w-none text-[13px] leading-relaxed text-ink-soft">
                 <Streamdown>
                   {activeContent}
                 </Streamdown>
               </div>
             ) : (
-              <pre className="font-mono text-[12px] leading-relaxed text-[#c0bdb6] whitespace-pre-wrap break-all select-text">
+              <pre className="font-mono text-[12px] leading-relaxed text-ink-dim whitespace-pre-wrap break-all select-text">
                 <code>{activeContent}</code>
               </pre>
             )}

@@ -52,18 +52,18 @@ export function ModelLibraryPage({ active = true }: ModelLibraryPageProps) {
     : 'Download open models and run them on this computer.';
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[#141413]">
+    <div className="flex h-full min-h-0 flex-col bg-canvas">
       <CustomTitleBar />
 
-      <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3 border-b border-[rgba(250,249,245,0.07)] bg-[#1a1a18] px-8 py-5">
+      <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3 border-b border-canvas-hairline bg-canvas-raised px-8 py-5">
         <div className="min-w-0">
-          <h1 className="font-display text-[28px] leading-none text-[#faf9f5]">Models</h1>
-          <p className="mt-2 max-w-[70ch] text-[13px] text-[#a09d96]">{machineLine}</p>
+          <h1 className="font-display text-[28px] leading-none text-ink">Models</h1>
+          <p className="mt-2 max-w-[70ch] text-[13px] text-ink-muted">{machineLine}</p>
         </div>
         <button
           type="button"
           onClick={() => setShowWizard(true)}
-          className="shrink-0 rounded-[10px] border border-[rgba(250,249,245,0.14)] px-4 py-2.5 text-[13px] font-medium text-[#faf9f5] transition-colors hover:bg-[#252320] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+          className="shrink-0 rounded-[10px] border border-canvas-hairline-strong px-4 py-2.5 text-[13px] font-medium text-ink transition-colors hover:bg-canvas-elevated focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
         >
           Recommend a model
         </button>
@@ -81,17 +81,17 @@ export function ModelLibraryPage({ active = true }: ModelLibraryPageProps) {
             aria-modal="true"
             aria-labelledby="model-wizard-title"
             tabIndex={-1}
-            className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-[14px] border border-[rgba(250,249,245,0.12)] bg-[#1a1a18] shadow-[0_24px_70px_rgba(0,0,0,0.6)] outline-none"
+            className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-[14px] border border-canvas-hairline-strong bg-canvas-raised shadow-glow-sm outline-none"
           >
-            <div className="flex items-center justify-between border-b border-[rgba(250,249,245,0.07)] px-8 py-5">
+            <div className="flex items-center justify-between border-b border-canvas-hairline px-8 py-5">
               <div>
-                <h2 id="model-wizard-title" className="font-display text-[20px] text-[#faf9f5]">Recommend a model</h2>
-                <p className="mt-0.5 text-[13px] text-[#a09d96]">Answer a few questions and we’ll suggest models that fit this computer.</p>
+                <h2 id="model-wizard-title" className="font-display text-[20px] text-ink">Recommend a model</h2>
+                <p className="mt-0.5 text-[13px] text-ink-muted">Answer a few questions and we’ll suggest models that fit this computer.</p>
               </div>
               <button
                 type="button"
                 onClick={() => setShowWizard(false)}
-                className="rounded-lg p-2 text-[#a09d96] transition-colors hover:bg-[#252320] hover:text-[#faf9f5] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+                className="rounded-lg p-2 text-ink-muted transition-colors hover:bg-canvas-elevated hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                 aria-label="Close"
               >
                 <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">

@@ -143,7 +143,7 @@ export function TeamModels() {
         {models.length > 0 && (
           <TableShell caption="Published models">
             <thead>
-              <tr className="border-b border-[rgba(250,249,245,0.07)]">
+              <tr className="border-b border-canvas-hairline">
                 <th className={thClass}>Model</th>
                 <th className={thClass}>File</th>
                 <th className={thClass}>Published</th>
@@ -152,14 +152,14 @@ export function TeamModels() {
                 </th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[rgba(250,249,245,0.06)]">
+            <tbody className="divide-y divide-canvas-hairline">
               {models.map((m) => (
                 <tr key={m.id}>
-                  <td className={`${tdClass} font-medium text-[#faf9f5]`}>{m.name}</td>
+                  <td className={`${tdClass} font-medium text-ink`}>{m.name}</td>
                   <td className={tdClass}>
-                    <code className="break-all font-mono text-[12px] text-[#a09d96]">{m.path}</code>
+                    <code className="break-all font-mono text-[12px] text-ink-muted">{m.path}</code>
                   </td>
-                  <td className={`${tdClass} tabular-nums text-[#a09d96]`}>{shortDate(m.publishedAt)}</td>
+                  <td className={`${tdClass} tabular-nums text-ink-muted`}>{shortDate(m.publishedAt)}</td>
                   <td className={`${tdClass} text-right`}>
                     <Button variant="ghost" size="sm" onClick={() => setPendingRemove(m)} aria-label={`Unpublish ${m.name}`}>
                       Unpublish

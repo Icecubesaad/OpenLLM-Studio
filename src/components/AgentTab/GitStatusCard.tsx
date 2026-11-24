@@ -287,9 +287,9 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey, onBran
 
   return (
     <div className="flex flex-col h-full bg-transparent">
-      <div className="flex items-center justify-between px-4 h-11 border-b border-[rgba(250,249,245,0.06)]">
+      <div className="flex items-center justify-between px-4 h-11 border-b border-canvas-hairline">
         <div className="flex items-center gap-3">
-          <span className="text-[13px] font-medium text-[#faf9f5]">Git</span>
+          <span className="text-[13px] font-medium text-ink">Git</span>
           {gitStatus && (
             <div className="relative">
               <button
@@ -300,7 +300,7 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey, onBran
                   }
                 }}
                 disabled={branchLoading}
-                className="flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] text-[#a09d96] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.06)] transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+                className="flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] text-ink-muted hover:text-ink hover:bg-canvas-hairline transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                 title="Switch branch"
                 aria-label="Switch branch"
               >
@@ -312,7 +312,7 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey, onBran
                   {gitStatus.branch}
                 </span>
                 {(gitStatus.ahead > 0 || gitStatus.behind > 0) && (
-                  <span className="text-[#6c6a64]">
+                  <span className="text-ink-faint">
                     {gitStatus.ahead > 0 && `+${gitStatus.ahead}`}
                     {gitStatus.ahead > 0 && gitStatus.behind > 0 && ' / '}
                     {gitStatus.behind > 0 && `-${gitStatus.behind}`}
@@ -323,7 +323,7 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey, onBran
                 </svg>
               </button>
               {branchMenuOpen && (
-                <div className="absolute left-0 top-full mt-1 z-20 min-w-[180px] max-h-[240px] overflow-y-auto bg-[#1a1a18] border border-[rgba(250,249,245,0.10)] rounded-lg shadow-xl py-1">
+                <div className="absolute left-0 top-full mt-1 z-20 min-w-[180px] max-h-[240px] overflow-y-auto bg-canvas-raised border border-canvas-hairline-strong rounded-lg shadow-xl py-1">
                   {branchCreateMode ? (
                     <div className="px-3 py-2 space-y-1.5">
                       <input
@@ -344,45 +344,45 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey, onBran
                         }}
                         placeholder="Branch name"
                         disabled={createBranchLoading}
-                        className="w-full px-2 py-1 text-[12px] bg-[#141413] border border-[rgba(250,249,245,0.08)] rounded-md text-[#faf9f5] placeholder-[#6c6a64] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] focus:border-[rgba(250,249,245,0.18)] disabled:opacity-50"
+                        className="w-full px-2 py-1 text-[12px] bg-canvas border border-canvas-hairline rounded-md text-ink placeholder-ink-faint focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral focus:border-canvas-hairline-strong disabled:opacity-50"
                       />
                       {branchError && (
-                        <div className="text-[10px] text-[#C15F3C]">{branchError}</div>
+                        <div className="text-[10px] text-coral">{branchError}</div>
                       )}
                     </div>
                   ) : (
                     <>
                       <button
                         onClick={startBranchCreation}
-                        className="w-full text-left px-3 py-1.5 text-[12px] text-[#a09d96] hover:bg-[rgba(250,249,245,0.06)] hover:text-[#faf9f5] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] flex items-center gap-1.5"
+                        className="w-full text-left px-3 py-1.5 text-[12px] text-ink-muted hover:bg-canvas-hairline hover:text-ink transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral flex items-center gap-1.5"
                       >
                         <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
                           <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
                         </svg>
                         <span>Create branch</span>
                       </button>
-                      <div className="my-1 border-t border-[rgba(250,249,245,0.08)]" />
+                      <div className="my-1 border-t border-canvas-hairline" />
                       {branchLoading ? (
-                        <div className="px-3 py-2 flex items-center gap-2 text-[11px] text-[#6c6a64]">
+                        <div className="px-3 py-2 flex items-center gap-2 text-[11px] text-ink-faint">
                           <LoadingSpinner size="sm" color="gray" />
                           Loading branches…
                         </div>
                       ) : branches.length === 0 ? (
-                        <div className="px-3 py-2 text-[11px] text-[#6c6a64]">No branches found</div>
+                        <div className="px-3 py-2 text-[11px] text-ink-faint">No branches found</div>
                       ) : (
                         branches.map((branch) => (
                           <button
                             key={branch.name}
                             onClick={() => switchBranch(branch.name)}
                             disabled={branch.current}
-                            className={`w-full text-left px-3 py-1.5 text-[12px] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] ${
+                            className={`w-full text-left px-3 py-1.5 text-[12px] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral ${
                               branch.current
-                                ? 'bg-[rgba(193,95,60,0.12)] text-[#faf9f5] cursor-default'
-                                : 'text-[#a09d96] hover:bg-[rgba(250,249,245,0.06)] hover:text-[#faf9f5]'
+                                ? 'bg-coral-tint text-ink cursor-default'
+                                : 'text-ink-muted hover:bg-canvas-hairline hover:text-ink'
                             }`}
                           >
                             <span className="font-mono">{branch.name}</span>
-                            {branch.remote && <span className="ml-2 text-[10px] text-[#6c6a64]">{branch.remote}</span>}
+                            {branch.remote && <span className="ml-2 text-[10px] text-ink-faint">{branch.remote}</span>}
                           </button>
                         ))
                       )}
@@ -398,7 +398,7 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey, onBran
             onClick={openRemote}
             disabled={remoteLoading}
             title="Open remote repository"
-            className="flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.06)] transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+            className="flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] text-ink-faint hover:text-ink hover:bg-canvas-hairline transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
           >
             <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
               <circle cx="12" cy="12" r="10" />
@@ -418,13 +418,13 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey, onBran
         )}
 
         {error && (
-          <div className="mb-4 p-3 rounded-lg bg-[#C15F3C]/10 border border-[#C15F3C]/20 text-[12px] text-[#DE7356]">
+          <div className="mb-4 p-3 rounded-lg bg-coral/10 border border-coral/20 text-[12px] text-coral-soft">
             <div className="mb-2">{error}</div>
             {isNotARepo && (
               <button
                 onClick={handleInitRepo}
                 disabled={initLoading}
-                className="px-3 py-1.5 rounded-lg bg-[#C15F3C] text-[#ffffff] text-[11px] font-medium hover:bg-[#A84E2F] disabled:opacity-50 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+                className="px-3 py-1.5 rounded-lg bg-coral text-ink text-[11px] font-medium hover:bg-coral-strong disabled:opacity-50 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
               >
                 {initLoading ? 'Initializing…' : 'Initialize Git repository'}
               </button>
@@ -434,12 +434,12 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey, onBran
 
         {gitStatus && entries.length === 0 && !loading && (
           <div className="flex flex-col items-center justify-center py-8 text-center">
-            <svg className="w-8 h-8 text-[#4a4a48] mb-2" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} viewBox="0 0 24 24">
+            <svg className="w-8 h-8 text-ink-dim mb-2" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} viewBox="0 0 24 24">
               <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
               <polyline points="14 2 14 8 20 8" />
               <path d="M9 15l2 2 4-4" />
             </svg>
-            <span className="text-[12px] text-[#6c6a64]">No changes</span>
+            <span className="text-[12px] text-ink-faint">No changes</span>
           </div>
         )}
 
@@ -452,7 +452,7 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey, onBran
                 onClick={() => entry.oldPath ? onOpenDiff?.(entry.path, entry.oldPath) : onOpenDiff?.(entry.path)}
                 disabled={!onOpenDiff}
                 className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left transition-colors ${
-                  onOpenDiff ? 'hover:bg-[rgba(250,249,245,0.05)] cursor-pointer' : 'cursor-default'
+                  onOpenDiff ? 'hover:bg-canvas-hairline cursor-pointer' : 'cursor-default'
                 }`}
                 title={onOpenDiff ? `View diff: ${entry.path}` : entry.status}
               >
@@ -462,7 +462,7 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey, onBran
                 >
                   {entry.label}
                 </span>
-                <span className="text-[11px] text-[#a09d96] truncate font-mono" title={entry.oldPath ? `${entry.oldPath} -> ${entry.path}` : entry.path}>
+                <span className="text-[11px] text-ink-muted truncate font-mono" title={entry.oldPath ? `${entry.oldPath} -> ${entry.path}` : entry.path}>
                   {entry.oldPath ? `${entry.oldPath} -> ${entry.path}` : entry.path}
                 </span>
               </button>
@@ -471,7 +471,7 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey, onBran
         )}
       </div>
 
-      <div className="p-4 border-t border-[rgba(250,249,245,0.06)] space-y-3">
+      <div className="p-4 border-t border-canvas-hairline space-y-3">
         <div className="space-y-1.5">
           <input
             type="text"
@@ -482,10 +482,10 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey, onBran
             }}
             placeholder="Commit message"
             disabled={committing || pushing}
-            className="w-full px-3 py-2 text-[12px] bg-[#141413] border border-[rgba(250,249,245,0.08)] rounded-lg text-[#faf9f5] placeholder-[#6c6a64] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] focus:border-[rgba(250,249,245,0.18)] disabled:opacity-50 transition-colors"
+            className="w-full px-3 py-2 text-[12px] bg-canvas border border-canvas-hairline rounded-lg text-ink placeholder-ink-faint focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral focus:border-canvas-hairline-strong disabled:opacity-50 transition-colors"
           />
           {inlineError && (
-            <div className="text-[11px] text-[#C15F3C]">{inlineError}</div>
+            <div className="text-[11px] text-coral">{inlineError}</div>
           )}
         </div>
 
@@ -493,7 +493,7 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey, onBran
           <button
             onClick={handleCommit}
             disabled={committing || pushing || entries.length === 0}
-            className="flex-1 px-3 py-1.5 text-[12px] font-medium rounded-lg bg-[#C15F3C] text-[#ffffff] hover:bg-[#A84E2F] disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-1.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+            className="flex-1 px-3 py-1.5 text-[12px] font-medium rounded-lg bg-coral text-ink hover:bg-coral-strong disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-1.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
           >
             {committing && <LoadingSpinner size="sm" color="dark" />}
             <span>Commit</span>
@@ -501,7 +501,7 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey, onBran
           <button
             onClick={handlePull}
             disabled={committing || pushing || pulling}
-            className="flex-1 px-3 py-1.5 text-[12px] font-medium rounded-lg bg-[rgba(250,249,245,0.06)] text-[#faf9f5] hover:bg-[rgba(250,249,245,0.10)] disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-1.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+            className="flex-1 px-3 py-1.5 text-[12px] font-medium rounded-lg bg-canvas-hairline text-ink hover:bg-canvas-hairline-strong disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-1.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
           >
             {pulling && <LoadingSpinner size="sm" color="gray" />}
             <span>Pull</span>
@@ -509,7 +509,7 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey, onBran
           <button
             onClick={handlePush}
             disabled={committing || pushing || pulling}
-            className="flex-1 px-3 py-1.5 text-[12px] font-medium rounded-lg bg-[rgba(250,249,245,0.06)] text-[#faf9f5] hover:bg-[rgba(250,249,245,0.10)] disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-1.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+            className="flex-1 px-3 py-1.5 text-[12px] font-medium rounded-lg bg-canvas-hairline text-ink hover:bg-canvas-hairline-strong disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-1.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
           >
             {pushing && <LoadingSpinner size="sm" color="gray" />}
             <span>Push</span>

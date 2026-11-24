@@ -147,7 +147,7 @@ export function TeamDashboard({ teamHostStatus, onNavigate }: { teamHostStatus: 
 
       <Section id="attention" title="Needs attention" description="Only things that are actually off appear here.">
         {attention.length === 0 ? (
-          <p className="border-y border-[rgba(250,249,245,0.07)] py-4 text-[13px] text-[#a09d96]">Nothing needs your attention.</p>
+          <p className="border-y border-canvas-hairline py-4 text-[13px] text-ink-muted">Nothing needs your attention.</p>
         ) : (
           <div className="space-y-3">
             {attention.map((a) => (
@@ -174,10 +174,10 @@ export function TeamDashboard({ teamHostStatus, onNavigate }: { teamHostStatus: 
         <SettingsGroup>
           <SettingsRow title="Plan">
             {license.loading && !license.snapshot ? (
-              <span className="text-[12px] text-[#a09d96]">Checking…</span>
+              <span className="text-[12px] text-ink-muted">Checking…</span>
             ) : (
               <>
-                <span className="text-[13px] text-[#faf9f5]">{PLAN_LABEL[license.snapshot?.tier ?? 'free']}</span>
+                <span className="text-[13px] text-ink">{PLAN_LABEL[license.snapshot?.tier ?? 'free']}</span>
                 {license.status.kind === 'active' && <StatusPill tone="ok">Active</StatusPill>}
                 {license.status.kind === 'renewal-due' && <StatusPill tone="warn">Renew soon</StatusPill>}
                 {license.status.kind === 'lapsed' && <StatusPill tone="danger">Lapsed</StatusPill>}
@@ -185,14 +185,14 @@ export function TeamDashboard({ teamHostStatus, onNavigate }: { teamHostStatus: 
             )}
           </SettingsRow>
           <SettingsRow title="Seats" description="Active members plus pending invites.">
-            <span className="font-mono text-[13px] tabular-nums text-[#faf9f5]">
+            <span className="font-mono text-[13px] tabular-nums text-ink">
               {seatsUsed ?? '—'}
               {seatLimit !== null ? (seatLimit >= UNLIMITED_SEATS ? ' · unlimited' : ` of ${seatLimit}`) : ''}
             </span>
           </SettingsRow>
           {license.snapshot?.offlineUntil != null && (
             <SettingsRow title="Valid until" description="Renew by pasting your key again before this date.">
-              <span className="font-mono text-[13px] tabular-nums text-[#faf9f5]">{formatLicenseDate(license.snapshot.offlineUntil)}</span>
+              <span className="font-mono text-[13px] tabular-nums text-ink">{formatLicenseDate(license.snapshot.offlineUntil)}</span>
             </SettingsRow>
           )}
         </SettingsGroup>
@@ -209,16 +209,16 @@ export function TeamDashboard({ teamHostStatus, onNavigate }: { teamHostStatus: 
         }
       >
         {data?.recent === null ? (
-          <p className="border-y border-[rgba(250,249,245,0.07)] py-4 text-[13px] text-[#a09d96]">The audit log couldn’t be read right now.</p>
+          <p className="border-y border-canvas-hairline py-4 text-[13px] text-ink-muted">The audit log couldn’t be read right now.</p>
         ) : !data || data.recent.length === 0 ? (
-          <p className="border-y border-[rgba(250,249,245,0.07)] py-4 text-[13px] text-[#a09d96]">
+          <p className="border-y border-canvas-hairline py-4 text-[13px] text-ink-muted">
             {loading && !data ? 'Loading…' : 'No audit events yet. They appear as people use the agent.'}
           </p>
         ) : (
           <SettingsGroup>
             {data.recent.map((e) => (
               <SettingsRow key={e.id} title={<span className="capitalize">{e.eventType.replace(/_/g, ' ')}</span>} description={e.userId || 'Local user'}>
-                <span className="text-[12px] tabular-nums text-[#a09d96]">{dateTime(e.timestamp)}</span>
+                <span className="text-[12px] tabular-nums text-ink-muted">{dateTime(e.timestamp)}</span>
               </SettingsRow>
             ))}
           </SettingsGroup>

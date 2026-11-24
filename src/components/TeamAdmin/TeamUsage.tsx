@@ -102,7 +102,7 @@ export function TeamUsage() {
         }
       >
         {data && data.period === null ? (
-          <p className="border-y border-[rgba(250,249,245,0.07)] py-4 text-[13px] text-[#a09d96]">Monthly figures aren’t available right now.</p>
+          <p className="border-y border-canvas-hairline py-4 text-[13px] text-ink-muted">Monthly figures aren’t available right now.</p>
         ) : (
           <StatStrip
             items={[
@@ -117,11 +117,11 @@ export function TeamUsage() {
 
       <Section id="by-member" title="By member">
         {data && data.byMember.length === 0 ? (
-          <p className="border-y border-[rgba(250,249,245,0.07)] py-4 text-[13px] text-[#a09d96]">No usage yet. Numbers appear after the first agent or chat run.</p>
+          <p className="border-y border-canvas-hairline py-4 text-[13px] text-ink-muted">No usage yet. Numbers appear after the first agent or chat run.</p>
         ) : (
           <TableShell caption="Usage by member">
             <thead>
-              <tr className="border-b border-[rgba(250,249,245,0.07)]">
+              <tr className="border-b border-canvas-hairline">
                 <th className={thClass}>Member</th>
                 <th className={`${thClass} text-right`}>Completions</th>
                 <th className={`${thClass} text-right`}>Tokens</th>
@@ -129,7 +129,7 @@ export function TeamUsage() {
                 <th className={`${thClass} text-right`}>Last active</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[rgba(250,249,245,0.06)]">
+            <tbody className="divide-y divide-canvas-hairline">
               {initial ? (
                 <tr>
                   <td className={tdClass} colSpan={5}>
@@ -143,7 +143,7 @@ export function TeamUsage() {
                     <td className={`${tdClass} text-right font-mono tabular-nums`}>{m.completions}</td>
                     <td className={`${tdClass} text-right font-mono tabular-nums`}>{fmtTokens(m.total_tokens)}</td>
                     <td className={`${tdClass} text-right font-mono tabular-nums`}>{fmtCost(m.total_cost_cents)}</td>
-                    <td className={`${tdClass} text-right tabular-nums text-[#a09d96]`}>{shortDate(m.last_active)}</td>
+                    <td className={`${tdClass} text-right tabular-nums text-ink-muted`}>{shortDate(m.last_active)}</td>
                   </tr>
                 ))
               )}
@@ -154,18 +154,18 @@ export function TeamUsage() {
 
       <Section id="by-model" title="By model">
         {data && data.byModel.length === 0 ? (
-          <p className="border-y border-[rgba(250,249,245,0.07)] py-4 text-[13px] text-[#a09d96]">No model usage yet.</p>
+          <p className="border-y border-canvas-hairline py-4 text-[13px] text-ink-muted">No model usage yet.</p>
         ) : (
           <TableShell caption="Usage by model">
             <thead>
-              <tr className="border-b border-[rgba(250,249,245,0.07)]">
+              <tr className="border-b border-canvas-hairline">
                 <th className={thClass}>Model</th>
                 <th className={`${thClass} text-right`}>Completions</th>
                 <th className={`${thClass} text-right`}>Tokens</th>
                 <th className={`${thClass} text-right`}>Cloud cost</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[rgba(250,249,245,0.06)]">
+            <tbody className="divide-y divide-canvas-hairline">
               {initial ? (
                 <tr>
                   <td className={tdClass} colSpan={4}>

@@ -175,7 +175,7 @@ export function HealthDashboard() {
 
       <div className="mt-5 grid gap-5 lg:grid-cols-2">
         <div>
-          <h3 className="mb-2 text-[14px] font-semibold text-[#faf9f5]">Runtime &amp; gateway</h3>
+          <h3 className="mb-2 text-[14px] font-semibold text-ink">Runtime &amp; gateway</h3>
           <SettingsGroup>
             <SettingsRow title="Loaded model" description="The model currently resident in the local runtime.">
               {loadedModel ? <StatusPill tone="ok">{loadedModel.name}</StatusPill> : <StatusPill>None</StatusPill>}
@@ -200,7 +200,7 @@ export function HealthDashboard() {
         </div>
 
         <div>
-          <h3 className="mb-2 text-[14px] font-semibold text-[#faf9f5]">Controls &amp; evidence</h3>
+          <h3 className="mb-2 text-[14px] font-semibold text-ink">Controls &amp; evidence</h3>
           <SettingsGroup>
             <SettingsRow title="Egress enforcement" description="Whether outbound requests are restricted to the allow-list.">
               <StatusPill tone={egress ? (egress.enabled ? 'ok' : 'neutral') : 'neutral'}>
@@ -230,21 +230,21 @@ export function HealthDashboard() {
               <StatusPill>Not available</StatusPill>
             </SettingsRow>
           </SettingsGroup>
-          <p className="mt-2 text-[12px] leading-relaxed text-[#8a877f]">
+          <p className="mt-2 text-[12px] leading-relaxed text-ink-faint">
             There is currently no command that exposes stored notary badges, so none are invented here. Hashing and signing commands exist, but badge state is not reported to the UI.
           </p>
         </div>
       </div>
 
       <div className="mt-5">
-        <h3 className="mb-2 text-[14px] font-semibold text-[#faf9f5]">Setup progress</h3>
+        <h3 className="mb-2 text-[14px] font-semibold text-ink">Setup progress</h3>
         {completed === steps.length ? (
           <Notice tone="ok" title="Ready to use locally">All four setup milestones are present.</Notice>
         ) : (
           <div className="grid gap-2 sm:grid-cols-2">
             {steps.map((step) => (
-              <div key={step.label} className="flex items-center justify-between gap-3 rounded-xl border border-[rgba(250,249,245,0.06)] bg-[rgba(14,14,13,0.35)] px-3.5 py-2.5">
-                <span className="text-[13px] text-[#e8e4dc]">{step.label}</span>
+              <div key={step.label} className="flex items-center justify-between gap-3 rounded-xl border border-canvas-hairline bg-canvas-inset px-3.5 py-2.5">
+                <span className="text-[13px] text-ink-soft">{step.label}</span>
                 <StatusPill tone={step.done ? 'ok' : 'neutral'}>{step.done ? 'Done' : 'Pending'}</StatusPill>
               </div>
             ))}

@@ -243,11 +243,11 @@ export function MemoryPanel({ workspaceRoot }: MemoryPanelProps) {
   }, [content, workspaceRoot]);
 
   return (
-    <div className="w-full h-full flex flex-col bg-[#1a1a18] min-w-0">
+    <div className="w-full h-full flex flex-col bg-canvas-raised min-w-0">
       {/* Header — normalized to the 40px inspector sub-panel header */}
-      <div className="flex-shrink-0 flex items-center justify-between gap-2 px-3 h-10 border-b border-[rgba(250,249,245,0.05)] min-w-0">
+      <div className="flex-shrink-0 flex items-center justify-between gap-2 px-3 h-10 border-b border-canvas-hairline min-w-0">
         <div
-          className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[rgba(250,249,245,0.03)] min-w-0"
+          className="flex items-center gap-0.5 p-0.5 rounded-lg bg-canvas-hairline min-w-0"
           role="tablist"
           aria-label="Memory sections"
         >
@@ -274,9 +274,9 @@ export function MemoryPanel({ workspaceRoot }: MemoryPanelProps) {
         </div>
         {tab === 'notes' && (
           <div className="flex items-center gap-2 flex-shrink-0">
-            {dirty && <span className="text-[10px] text-[#d4a017]">Unsaved</span>}
+            {dirty && <span className="text-[10px] text-warning">Unsaved</span>}
             {lastSavedAt && !dirty && (
-              <span className="text-[10px] text-[#6c6a64]">
+              <span className="text-[10px] text-ink-faint">
                 Saved {lastSavedAt.toLocaleTimeString()}
               </span>
             )}
@@ -284,7 +284,7 @@ export function MemoryPanel({ workspaceRoot }: MemoryPanelProps) {
               type="button"
               onClick={handleSave}
               disabled={saving || !dirty}
-              className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-[10px] bg-[#C15F3C] text-[#ffffff] hover:bg-[#A84E2F] disabled:bg-[rgba(250,249,245,0.08)] disabled:text-[#6c6a64] disabled:cursor-not-allowed transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+              className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-[10px] bg-coral text-ink hover:bg-coral-strong disabled:bg-canvas-hairline disabled:text-ink-faint disabled:cursor-not-allowed transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
             >
               {saving && (
                 <svg className="w-3 h-3 animate-spin" fill="none" viewBox="0 0 24 24" aria-hidden="true">
@@ -305,7 +305,7 @@ export function MemoryPanel({ workspaceRoot }: MemoryPanelProps) {
           role="tabpanel"
           aria-labelledby="memory-tab-recalled"
           tabIndex={0}
-          className="flex-1 min-h-0 flex flex-col min-w-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+          className="flex-1 min-h-0 flex flex-col min-w-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
         >
           {facts.length > 0 && (
             <div className="flex-shrink-0 px-3 pt-2.5">
@@ -315,41 +315,41 @@ export function MemoryPanel({ workspaceRoot }: MemoryPanelProps) {
                 onChange={(e) => setFactQuery(e.target.value)}
                 placeholder="Filter remembered facts…"
                 aria-label="Filter remembered facts"
-                className="w-full px-2.5 py-1.5 rounded-lg bg-[rgba(250,249,245,0.03)] border border-[rgba(250,249,245,0.08)] text-[12px] text-[#e8e4dc] placeholder:text-[#6c6a64] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+                className="w-full px-2.5 py-1.5 rounded-lg bg-canvas-hairline border border-canvas-hairline text-[12px] text-ink-soft placeholder:text-ink-faint focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
               />
             </div>
           )}
 
           <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1.5">
             {factsLoading && facts.length === 0 ? (
-              <div className="flex items-center justify-center h-full gap-2 text-[12px] text-[#6c6a64]">
+              <div className="flex items-center justify-center h-full gap-2 text-[12px] text-ink-faint">
                 <Spinner />
                 Loading agent memory…
               </div>
             ) : factsError ? (
-              <div className="m-1 rounded-lg border border-[rgba(224,112,112,0.2)] bg-[rgba(224,112,112,0.05)] p-3">
-                <p className="text-[12px] text-[#e07070] mb-1">Failed to load agent memory</p>
-                <p className="text-[11px] text-[#a09d96] break-words">{factsError}</p>
+              <div className="m-1 rounded-lg border border-hairline-coral bg-accent-crail-tint p-3">
+                <p className="text-[12px] text-coral-soft mb-1">Failed to load agent memory</p>
+                <p className="text-[11px] text-ink-muted break-words">{factsError}</p>
                 <button
                   type="button"
                   onClick={() => void loadFacts()}
-                  className="mt-2 px-2.5 py-1 text-[11px] font-medium rounded-md bg-[rgba(250,249,245,0.06)] text-[#a09d96] hover:text-[#faf9f5] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+                  className="mt-2 px-2.5 py-1 text-[11px] font-medium rounded-md bg-canvas-hairline text-ink-muted hover:text-ink transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                 >
                   Retry
                 </button>
               </div>
             ) : filteredFacts.length === 0 ? (
               <div className="flex flex-col items-center justify-center h-full px-6 text-center">
-                <div className="w-12 h-12 rounded-xl bg-[rgba(250,249,245,0.03)] flex items-center justify-center mb-3">
-                  <MemoryIcon className="w-5 h-5 text-[#6c6a64]" />
+                <div className="w-12 h-12 rounded-xl bg-canvas-hairline flex items-center justify-center mb-3">
+                  <MemoryIcon className="w-5 h-5 text-ink-faint" />
                 </div>
-                <p className="text-[13px] text-[#a09d96] mb-1.5">
+                <p className="text-[13px] text-ink-muted mb-1.5">
                   {facts.length === 0 ? 'Nothing remembered yet' : 'No facts match that filter'}
                 </p>
                 {facts.length === 0 && (
-                  <p className="text-[11px] text-[#6c6a64] max-w-[240px]">
+                  <p className="text-[11px] text-ink-faint max-w-[240px]">
                     When the agent calls{' '}
-                    <span className="font-mono text-[#a09d96]">memory_store</span>, the facts it
+                    <span className="font-mono text-ink-muted">memory_store</span>, the facts it
                     remembers across sessions appear here.
                   </p>
                 )}
@@ -375,20 +375,20 @@ export function MemoryPanel({ workspaceRoot }: MemoryPanelProps) {
           role="tabpanel"
           aria-labelledby="memory-tab-notes"
           tabIndex={0}
-          className="flex-1 min-h-0 flex flex-col min-w-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+          className="flex-1 min-h-0 flex flex-col min-w-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
         >
           {loading ? (
-            <div className="flex items-center justify-center h-full gap-2 text-[12px] text-[#6c6a64]">
+            <div className="flex items-center justify-center h-full gap-2 text-[12px] text-ink-faint">
               <Spinner />
               Loading memory…
             </div>
           ) : error ? (
             <div className="flex flex-col items-center justify-center h-full px-6 text-center">
-              <div className="w-12 h-12 rounded-xl bg-[rgba(224,112,112,0.06)] flex items-center justify-center mb-3">
-                <MemoryIcon className="w-5 h-5 text-[#e07070]" />
+              <div className="w-12 h-12 rounded-xl bg-accent-crail-tint flex items-center justify-center mb-3">
+                <MemoryIcon className="w-5 h-5 text-coral-soft" />
               </div>
-              <p className="text-[13px] text-[#a09d96] mb-1.5">Failed to load memory</p>
-              <p className="text-[11px] text-[#6c6a64] max-w-[220px] break-words">{error}</p>
+              <p className="text-[13px] text-ink-muted mb-1.5">Failed to load memory</p>
+              <p className="text-[11px] text-ink-faint max-w-[220px] break-words">{error}</p>
             </div>
           ) : (
             <div className="flex-1 min-h-0 p-3">
@@ -400,7 +400,7 @@ export function MemoryPanel({ workspaceRoot }: MemoryPanelProps) {
                 }}
                 aria-label="Project memory notes"
                 placeholder="Add notes, preferences, and project context the agent should remember across sessions."
-                className="w-full h-full resize-none rounded-lg bg-[rgba(250,249,245,0.02)] border border-[rgba(250,249,245,0.08)] p-3 text-[13px] leading-[1.5] text-[#a09d96] placeholder:text-[#6c6a64] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] focus:border-[rgba(122,192,144,0.35)] transition-colors"
+                className="w-full h-full resize-none rounded-lg bg-canvas-hairline border border-canvas-hairline p-3 text-[13px] leading-[1.5] text-ink-muted placeholder:text-ink-faint focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral focus:border-hairline-strong transition-colors"
                 spellCheck={false}
               />
             </div>
@@ -443,17 +443,17 @@ function TabButton({
       tabIndex={active ? 0 : -1}
       onClick={onClick}
       onKeyDown={onKeyDown}
-      className={`flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] ${
+      className={`flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral ${
         active
-          ? 'bg-[rgba(193,95,60,0.16)] text-[#e8e4dc]'
-          : 'text-[#a09d96] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.04)]'
+          ? 'bg-coral-tint text-ink-soft'
+          : 'text-ink-muted hover:text-ink hover:bg-canvas-hairline'
       }`}
     >
       <span className="truncate">{label}</span>
       {count !== undefined && count > 0 && (
-        <span className="text-[10px] font-mono tabular-nums text-[#6c6a64]">{count}</span>
+        <span className="text-[10px] font-mono tabular-nums text-ink-faint">{count}</span>
       )}
-      {dot && <span className="w-1.5 h-1.5 rounded-full bg-[#d4a017]" aria-label="unsaved changes" />}
+      {dot && <span className="w-1.5 h-1.5 rounded-full bg-warning" aria-label="unsaved changes" />}
     </button>
   );
 }
@@ -473,22 +473,22 @@ function FactRow({
   })();
 
   return (
-    <div className="group rounded-lg border border-[rgba(250,249,245,0.06)] bg-[rgba(250,249,245,0.015)] px-2.5 py-2 min-w-0">
+    <div className="group rounded-lg border border-canvas-hairline bg-canvas-hairline px-2.5 py-2 min-w-0">
       <div className="flex items-start gap-2 min-w-0">
         <div className="flex-1 min-w-0">
           <div className="flex items-baseline gap-1.5 min-w-0 flex-wrap">
-            <span className="text-[12px] font-medium text-[#e8e4dc] break-words">{fact.entity}</span>
-            <span className="text-[11px] font-mono text-[#C15F3C]">{fact.relation}</span>
+            <span className="text-[12px] font-medium text-ink-soft break-words">{fact.entity}</span>
+            <span className="text-[11px] font-mono text-coral">{fact.relation}</span>
           </div>
-          <p className="mt-0.5 text-[12px] leading-[1.45] text-[#a09d96] break-words">
+          <p className="mt-0.5 text-[12px] leading-[1.45] text-ink-muted break-words">
             {fact.observation}
           </p>
           <div className="mt-1 flex items-center gap-1.5 flex-wrap">
-            <span className="text-[10px] font-mono text-[#6c6a64]">{when}</span>
+            <span className="text-[10px] font-mono text-ink-faint">{when}</span>
             {fact.tags.map((t) => (
               <span
                 key={t}
-                className="text-[10px] px-1.5 py-0.5 rounded bg-[rgba(250,249,245,0.05)] text-[#a09d96]"
+                className="text-[10px] px-1.5 py-0.5 rounded bg-canvas-hairline text-ink-muted"
               >
                 {t}
               </span>
@@ -501,7 +501,7 @@ function FactRow({
           disabled={busy}
           aria-label={`Forget: ${fact.entity} ${fact.relation}`}
           title="Forget this fact"
-          className="flex-shrink-0 p-1 rounded-md text-[#6c6a64] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-[#e07070] hover:bg-[rgba(224,112,112,0.08)] disabled:opacity-40 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+          className="flex-shrink-0 p-1 rounded-md text-ink-faint opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-coral-soft hover:bg-accent-crail-tint disabled:opacity-40 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
         >
           {busy ? (
             <Spinner className="w-3.5 h-3.5" />

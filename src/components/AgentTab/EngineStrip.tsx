@@ -70,27 +70,27 @@ export function EngineStrip({ modelId, isLocal, usedTokens, budget, running = fa
   const identity = useMemo(() => parseModelIdentity(modelId), [modelId]);
   const tps = useRecentSpeed(modelId, running);
   const pct = budget > 0 ? Math.min(100, Math.max(0, (usedTokens / budget) * 100)) : 0;
-  const tone = pct >= 85 ? 'text-[#e07070]' : pct >= 70 ? 'text-[#d4a843]' : 'text-[#a09d96]';
-  const bar = pct >= 85 ? 'bg-[#e07070]' : pct >= 70 ? 'bg-[#d4a843]' : 'bg-[#C15F3C]';
+  const tone = pct >= 85 ? 'text-coral-soft' : pct >= 70 ? 'text-warning' : 'text-ink-muted';
+  const bar = pct >= 85 ? 'bg-coral-soft' : pct >= 70 ? 'bg-warning' : 'bg-coral';
   if (!identity.name) return null;
 
-  const chip = 'inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[rgba(250,249,245,0.05)] px-2.5 py-1';
+  const chip = 'inline-flex shrink-0 items-center gap-1.5 rounded-full bg-canvas-hairline px-2.5 py-1';
 
   return (
     <div
       data-testid="engine-strip"
-      className="flex min-w-0 items-center gap-x-1.5 overflow-hidden whitespace-nowrap text-[12px] tabular-nums text-[#a09d96]"
+      className="flex min-w-0 items-center gap-x-1.5 overflow-hidden whitespace-nowrap text-[12px] tabular-nums text-ink-muted"
     >
-      <span className="inline-flex min-w-0 items-center gap-1.5 rounded-full bg-[rgba(250,249,245,0.05)] px-2.5 py-1">
+      <span className="inline-flex min-w-0 items-center gap-1.5 rounded-full bg-canvas-hairline px-2.5 py-1">
         {isLocal && (
           <span
-            className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#7ac090] shadow-[0_0_6px_rgba(122,192,144,0.7)]"
+            className="h-1.5 w-1.5 shrink-0 rounded-full bg-signal shadow-glow-sm"
             title="Runs on this machine"
             aria-label="Runs on this machine"
             role="img"
           />
         )}
-        <span className="truncate font-mono text-[11.5px] text-[#e8e4dc]" title={modelId}>
+        <span className="truncate font-mono text-[11.5px] text-ink-soft" title={modelId}>
           {identity.name}
         </span>
       </span>
@@ -105,7 +105,7 @@ export function EngineStrip({ modelId, isLocal, usedTokens, budget, running = fa
           className={`${chip} ${tone}`}
           title={`Context: about ${usedTokens.toLocaleString()} of ${budget.toLocaleString()} tokens (estimate)`}
         >
-          <span aria-hidden="true" className="h-1 w-9 overflow-hidden rounded-full bg-[rgba(250,249,245,0.12)]">
+          <span aria-hidden="true" className="h-1 w-9 overflow-hidden rounded-full bg-canvas-hairline-strong">
             <span className={`block h-full rounded-full ${bar}`} style={{ width: `${Math.max(2, pct)}%` }} />
           </span>
           <span>
