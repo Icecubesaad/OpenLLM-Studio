@@ -59,7 +59,7 @@ export function AgentNoProject({ onOpenFolder, recentProjects, onSelectProject }
                     onClick={() => onSelectProject(project.workspace_root)}
                     className="row-soft flex w-full items-center gap-3 px-3 py-2.5 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                   >
-                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-coral-tint text-coral-soft">
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-coral-tint text-coral">
                       <FolderGlyph />
                     </span>
                     <span className="min-w-0 flex-1">

@@ -950,7 +950,7 @@ export function AgentComposer({
                     </span>
                     <button
                       type="button"
-                      className="rounded-md text-[12px] font-medium text-coral-soft hover:text-ink"
+                      className="rounded-md text-[12px] font-medium text-coral hover:text-ink"
                       onMouseDown={(e) => {
                         e.preventDefault();
                         setMcpQuery(null);
@@ -1075,7 +1075,7 @@ export function AgentComposer({
                   </span>
                 )}
                 {attachError && (
-                  <span className="text-[12px] text-coral-soft">{attachError}</span>
+                  <span className="text-[12px] text-coral">{attachError}</span>
                 )}
               </div>
             )}
@@ -1136,7 +1136,7 @@ export function AgentComposer({
                   <button
                     type="button"
                     onClick={() => setModeDropdownOpen((o) => !o)}
-                    className="flex items-center gap-1.5 rounded-full bg-canvas-hairline px-3 py-1.5 text-[12.5px] font-medium text-ink-dim hover:text-ink hover:bg-[rgba(250,249,245,0.1)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+                    className="flex items-center gap-1.5 rounded-full bg-canvas-hairline px-3 py-1.5 text-[12.5px] font-medium text-ink-dim hover:text-ink hover:bg-[rgba(248, 248, 248,0.1)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                     aria-label="Agent access mode"
                     aria-expanded={modeDropdownOpen}
                     aria-haspopup="listbox"
@@ -1205,10 +1205,7 @@ export function AgentComposer({
                       title={activePersona ? `Persona: ${activePersona.name}` : 'Agent persona'}
                     >
                       {activePersona ? (
-                        <>
-                          <span>{activePersona.emoji}</span>
-                          <span className="truncate max-w-[100px]">{activePersona.name}</span>
-                        </>
+                        <span className="truncate max-w-[100px]">{activePersona.name}</span>
                       ) : (
                         <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
                           <path strokeLinecap="round" strokeLinejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
@@ -1251,7 +1248,7 @@ export function AgentComposer({
                             aria-selected={persona.id === activePersonaId}
                           >
                             <span className="block text-[12.5px] text-ink truncate">
-                              {persona.emoji} {persona.name}
+                              {persona.name}
                             </span>
                             {persona.description && (
                               <span className="block text-[12px] text-ink-muted truncate mt-0.5">{persona.description}</span>
@@ -1282,7 +1279,7 @@ export function AgentComposer({
                   <button
                     type="button"
                     onClick={() => setModelDropdownOpen((open) => !open)}
-                    className="flex items-center gap-1.5 rounded-full bg-canvas-hairline px-3 py-1.5 text-[12.5px] font-medium text-ink-dim hover:text-ink hover:bg-[rgba(250,249,245,0.1)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+                    className="flex items-center gap-1.5 rounded-full bg-canvas-hairline px-3 py-1.5 text-[12.5px] font-medium text-ink-dim hover:text-ink hover:bg-[rgba(248, 248, 248,0.1)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                     aria-expanded={modelDropdownOpen}
                     aria-haspopup="listbox"
                     aria-label={`Model: ${selectedModelDisplayName}`}
@@ -1382,7 +1379,7 @@ export function AgentComposer({
                   <button
                     type="button"
                     onClick={onStop}
-                    className="ml-1 flex h-9 items-center gap-2 rounded-full border border-hairline-coral bg-accent-crail-tint px-4 text-[13px] font-medium text-coral-soft transition-colors hover:bg-accent-crail-tint focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+                    className="ml-1 flex h-9 items-center gap-2 rounded-full border border-hairline-coral bg-accent-crail-tint px-4 text-[13px] font-medium text-coral transition-colors hover:bg-accent-crail-tint focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                     title="Stop the agent (Esc)"
                     aria-label="Stop agent"
                   >
@@ -1398,7 +1395,7 @@ export function AgentComposer({
                     disabled={(!text.trim() && !attachment) || disabled || isRunning}
                     title="Send message (Enter)"
                     aria-label="Send message"
-                    className="ml-1 flex h-9 w-9 items-center justify-center rounded-full bg-coral text-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_8px_20px_-8px_coral-tint] transition-[filter,transform] hover:brightness-110 active:scale-95 disabled:cursor-not-allowed disabled:bg-none disabled:bg-canvas-hairline disabled:text-ink-faint disabled:shadow-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral"
+                    className="ml-1 flex h-9 w-9 items-center justify-center rounded-full bg-coral text-ink shadow-[inset_0_1px_0_rgba(255, 255, 255,0.22),0_8px_20px_-8px_coral-tint] transition-[filter,transform] hover:brightness-110 active:scale-95 disabled:cursor-not-allowed disabled:bg-none disabled:bg-canvas-hairline disabled:text-ink-faint disabled:shadow-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral"
                   >
                     <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5} aria-hidden="true">
                       <path strokeLinecap="round" strokeLinejoin="round" d="M5 10l7-7m0 0l7 7m-7-7v18" />
@@ -1443,7 +1440,7 @@ export function AgentComposer({
                   {branchLoading ? (
                     <div className="px-3 py-2 text-[12px] text-ink-muted">Loading branches…</div>
                   ) : branchError ? (
-                    <div className="px-3 py-2 text-[12px] text-coral-soft break-words">
+                    <div className="px-3 py-2 text-[12px] text-coral break-words">
                       {branchError}
                     </div>
                   ) : branches.length === 0 ? (
@@ -1522,7 +1519,7 @@ function ContextPill({
       aria-haspopup="listbox"
       aria-expanded={expanded}
       title="Switch branch"
-      className="chip !font-mono !text-[12px] transition-colors hover:!bg-[rgba(250,249,245,0.1)] hover:!text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+      className="chip !font-mono !text-[12px] transition-colors hover:!bg-[rgba(248, 248, 248,0.1)] hover:!text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
     >
       {content}
     </button>

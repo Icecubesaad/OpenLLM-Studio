@@ -238,7 +238,7 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
     // component immediately, making the entire step-5 progress UI (progress
     // bar, status text, success/error alerts below) unreachable dead code.
     // The wizard now stays open and renders live download progress; the user
-    // can still dismiss it with the header ✕ — the backend download keeps
+    // can still dismiss it with the header close button; the backend download keeps
     // running either way.
     try {
       await downloadHfModel(selectedModel.repo_id, selectedFile.filename, modelName, hfToken || undefined);
@@ -265,11 +265,15 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
           <div key={s} className="flex items-center flex-1 last:flex-none">
             <div className="flex flex-col items-start gap-1.5">
               <div className={`w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-mono transition-all ${
-                step > s ? 'bg-[rgba(95,211,179,0.12)] text-signal'
+                step > s ? 'bg-[rgba(184, 184, 184,0.12)] text-signal'
                 : step === s ? 'bg-coral text-ink shadow-[0_0_12px_coral-tint]'
                 : 'bg-canvas-elevated text-ink-faint'
               }`}>
-                {step > s ? '✓' : s}
+                {step > s ? (
+                  <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5} aria-hidden="true">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                  </svg>
+                ) : s}
               </div>
               <span className={`text-[12px] font-medium ${step >= s ? 'text-ink-muted' : 'text-ink-dim'}`}>
                 {stepLabels[s - 1]}
@@ -304,7 +308,7 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
             </div>
           ) : (
             <div className="bg-canvas-surface rounded-xl border border-coral-tint p-6 text-center">
-              <p className="text-sm text-coral-soft mb-3">Failed to detect hardware</p>
+              <p className="text-sm text-coral mb-3">Failed to detect hardware</p>
               <button onClick={redetect} disabled={isDetecting} className="px-4 py-2 bg-coral hover:bg-coral-strong text-ink rounded-lg text-xs font-medium transition-colors disabled:opacity-40">
                 {isDetecting ? 'Detecting…' : 'Retry detection'}
               </button>
@@ -483,7 +487,7 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2 flex-wrap mb-1">
                           <span className="text-sm font-medium text-ink-soft font-mono">{file.quantization || 'Unknown'}</span>
-                          {isRecommended && <span className="px-2 py-0.5 rounded-full bg-[rgba(95,211,179,0.12)] text-signal text-[10px] font-medium">Recommended</span>}
+                          {isRecommended && <span className="px-2 py-0.5 rounded-full bg-[rgba(184, 184, 184,0.12)] text-signal text-[10px] font-medium">Recommended</span>}
                           {!fits && <span className="px-2 py-0.5 rounded-full bg-coral-tint text-coral text-[10px] font-medium">May not fit</span>}
                         </div>
                         <p className="text-[11px] text-ink-faint font-mono break-all">{file.filename}</p>
@@ -543,7 +547,7 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
             {downloading && downloadProgress && (
               <div className="mt-5 pt-5 border-t border-canvas-hairline space-y-2">
                 <div className="flex justify-between text-xs">
-                  <span className={downloadProgress.status.startsWith('Error:') ? 'text-coral-soft' : 'text-ink-muted'}>
+                  <span className={downloadProgress.status.startsWith('Error:') ? 'text-coral' : 'text-ink-muted'}>
                     {downloadProgress.status}
                   </span>
                   {downloadProgress.completed && downloadProgress.total && (
@@ -554,7 +558,7 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
                 </div>
                 <div className="w-full bg-canvas-elevated rounded-full h-1.5">
                   <div
-                    className={`h-1.5 rounded-full transition-all ${downloadProgress.status.startsWith('Error:') ? 'bg-coral-soft' : 'bg-coral'}`}
+                    className={`h-1.5 rounded-full transition-all ${downloadProgress.status.startsWith('Error:') ? 'bg-coral' : 'bg-coral'}`}
                     style={{
                       width: downloadProgress.completed && downloadProgress.total
                         ? `${(downloadProgress.completed / downloadProgress.total) * 100}%` : '0%',

@@ -105,14 +105,14 @@ export function SkillsPanel({
     return (
       <div className="flex flex-col items-center justify-center h-full px-6 text-center">
         <div className="w-12 h-12 rounded-xl bg-accent-crail-tint flex items-center justify-center mb-3">
-          <SkillsIcon className="w-5 h-5 text-coral-soft" />
+          <SkillsIcon className="w-5 h-5 text-coral" />
         </div>
         <p className="text-[13px] text-ink-muted mb-1.5">Failed to load skills</p>
         <p className="text-[11px] text-ink-faint max-w-[220px] break-words">{error}</p>
         <button
           type="button"
           onClick={() => setReloadKey((key) => key + 1)}
-          className="mt-3 px-3 py-1.5 rounded-lg bg-canvas-hairline text-[11px] font-medium text-ink-muted hover:text-ink hover:bg-[rgba(250,249,245,0.1)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+          className="mt-3 px-3 py-1.5 rounded-lg bg-canvas-hairline text-[11px] font-medium text-ink-muted hover:text-ink hover:bg-[rgba(248, 248, 248,0.1)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
         >
           Retry
         </button>
@@ -182,7 +182,7 @@ export function SkillsPanel({
         </div>
       )}
       {hasLegacySkills && (
-        <div className="px-2 py-1.5 mb-1 text-[11px] text-warning bg-[rgba(224,168,95,0.08)] rounded-lg leading-[1.4]">
+        <div className="px-2 py-1.5 mb-1 text-[11px] text-warning bg-[rgba(175, 175, 175,0.08)] rounded-lg leading-[1.4]">
           Found skills in the old <span className="font-mono">.kimchi/skills</span>. Move them to{' '}
           <span className="font-mono">.openllm/skills</span> to use them.
         </div>
@@ -208,7 +208,7 @@ export function SkillsPanel({
                   <div
                     className={`w-4 h-4 rounded flex items-center justify-center border ${
                       isSelected
-                        ? 'bg-coral-soft border-coral-soft'
+                        ? 'bg-coral border-coral-soft'
                         : 'bg-signal border-signal'
                     }`}
                   >
@@ -234,13 +234,13 @@ export function SkillsPanel({
                       className={`text-[11px] px-1.5 py-0.5 rounded-full font-medium ${
                         skill.source === 'vendor'
                           ? 'bg-canvas-elevated text-signal'
-                          : 'bg-[rgba(224,168,95,0.10)] text-warning'
+                          : 'bg-[rgba(175, 175, 175,0.10)] text-warning'
                       }`}
                     >
                       {skill.source}
                     </span>
                     <span className={`text-[11px] px-1.5 py-0.5 rounded-full font-medium ${
-                      isSelected ? 'bg-accent-crail-tint text-coral-soft' : 'bg-canvas-elevated text-signal'
+                      isSelected ? 'bg-accent-crail-tint text-coral' : 'bg-canvas-elevated text-signal'
                     }`}>
                       {isSelected ? 'Off' : 'On'}
                     </span>

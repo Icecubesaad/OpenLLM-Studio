@@ -31,7 +31,7 @@ export function IntegrateStep({ intakeId, health, test, onCheckHealth, onTestCal
         <div className="rounded-2xl border border-canvas-hairline bg-canvas-inset p-4">
           <h2 className="text-[14px] font-semibold text-ink">Tagged request</h2>
           <p className="mt-2 text-[12.5px] leading-relaxed text-ink-muted">
-            Send <code className="font-mono text-coral-soft">X-OpenLLM-Intake: {intakeId || 'pending'}</code> with each request so receipts link back to this intake.
+            Send <code className="font-mono text-coral">X-OpenLLM-Intake: {intakeId || 'pending'}</code> with each request so receipts link back to this intake.
           </p>
           <Button
             className="mt-3"
@@ -74,7 +74,7 @@ export function IntegrateStep({ intakeId, health, test, onCheckHealth, onTestCal
       <p className="text-[12.5px] leading-relaxed text-ink-faint">
         Want the pass criteria before you go live?{' '}
         <a
-          className="text-coral-soft underline decoration-[rgba(212,122,90,0.4)] underline-offset-2 hover:text-coral-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+          className="text-coral underline decoration-[rgba(139, 139, 139,0.4)] underline-offset-2 hover:text-coral focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
           href="https://github.com/openllm-studio/openllm-studio/tree/main/evals"
           target="_blank"
           rel="noreferrer"

@@ -219,7 +219,7 @@ export function SubagentToolCard({
           </svg>
           <span className={cn(
             'font-medium',
-            isInProgress ? 'text-ink-muted' : isFailed ? 'text-coral-soft' : 'text-ink-muted',
+            isInProgress ? 'text-ink-muted' : isFailed ? 'text-coral' : 'text-ink-muted',
           )}>
             {isBatch
               ? `${tasks.length || 0} parallel subagent${tasks.length !== 1 ? 's' : ''}`
@@ -238,7 +238,7 @@ export function SubagentToolCard({
             </svg>
           )}
           {isFailed && (
-            <svg className="w-3.5 h-3.5 text-coral-soft flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <svg className="w-3.5 h-3.5 text-coral flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
             </svg>
           )}
@@ -259,7 +259,7 @@ export function SubagentToolCard({
                   isInProgress
                     ? 'bg-canvas-hairline text-ink-muted'
                     : isFailed
-                    ? 'bg-accent-crail-tint text-coral-soft'
+                    ? 'bg-accent-crail-tint text-coral'
                     : 'bg-canvas-hairline text-ink-muted',
                 )}>
                   {t.agent || 'agent'}
@@ -684,7 +684,7 @@ export function UnifiedToolCard({
       {lineBadge.split(' ').map((part, i) => {
         let colorClass = 'text-ink-muted';
         if (part.startsWith('+')) colorClass = 'text-signal font-medium';
-        if (part.startsWith('-')) colorClass = 'text-coral-soft font-medium';
+        if (part.startsWith('-')) colorClass = 'text-coral font-medium';
         return (
           <span key={i} className={colorClass}>
             {part}
@@ -701,7 +701,7 @@ export function UnifiedToolCard({
         aria-expanded={expanded}
         className={cn(
           'flex items-center gap-2 text-[13px] text-left w-full max-w-full rounded-xl px-3 py-2 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral',
-          isInProgress ? 'text-ink bg-coral-tint' : isFailed ? 'text-coral-soft bg-accent-crail-tint' : 'text-ink-dim bg-canvas-hairline hover:bg-canvas-hairline hover:text-ink',
+          isInProgress ? 'text-ink bg-coral-tint' : isFailed ? 'text-coral bg-accent-crail-tint' : 'text-ink-dim bg-canvas-hairline hover:bg-canvas-hairline hover:text-ink',
         )}
         onClick={() => setExpanded(!expanded)}
       >
@@ -792,7 +792,7 @@ export function UnifiedToolCard({
           <span className="w-1.5 h-1.5 rounded-full bg-ink-muted animate-pulse ml-0.5 flex-shrink-0" title="Still working…" />
         )}
         {isFailed && (
-          <svg className="w-3 h-3 text-coral-soft ml-0.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-label="Failed" role="img">
+          <svg className="w-3 h-3 text-coral ml-0.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-label="Failed" role="img">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
           </svg>
         )}
@@ -804,7 +804,7 @@ export function UnifiedToolCard({
           <span className="text-ink-muted">{displayAction}</span>
 
           {toolName === 'webfetch' && webUrl ? (
-            <span className="text-coral-soft font-mono text-[12px] min-w-0 overflow-hidden text-ellipsis whitespace-nowrap" title={webUrl}>
+            <span className="text-coral font-mono text-[12px] min-w-0 overflow-hidden text-ellipsis whitespace-nowrap" title={webUrl}>
               {truncate(webUrl, 70)}
             </span>
           ) : toolName === 'websearch' && query ? (
@@ -824,7 +824,7 @@ export function UnifiedToolCard({
           ) : handleOpen ? (
             <button
               onClick={handleOpen}
-              className="text-ink-soft underline-offset-2 hover:text-coral-soft hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral min-w-0 overflow-hidden text-ellipsis whitespace-nowrap"
+              className="text-ink-soft underline-offset-2 hover:text-coral hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral min-w-0 overflow-hidden text-ellipsis whitespace-nowrap"
               title={cleanedPath}
             >
               {fileText || cleanedPath}
@@ -990,11 +990,11 @@ export function CommandRunCard({
           : 'starting'
         : 'running';
   const statusClass = isFailed
-    ? 'text-coral-soft bg-accent-crail-tint'
+    ? 'text-coral bg-accent-crail-tint'
     : isDone
       ? 'text-signal bg-canvas-elevated'
       : isPending && isPendingApproval
-        ? 'text-coral-soft bg-coral-tint'
+        ? 'text-coral bg-coral-tint'
         : 'text-ink-muted bg-canvas-hairline';
 
   return (
@@ -1020,7 +1020,7 @@ export function CommandRunCard({
         }}
         className="group flex items-center gap-2.5 px-3.5 py-2.5 cursor-pointer hover:bg-canvas-hairline transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-coral"
       >
-        <span className="text-[12px] font-mono text-coral-soft flex-shrink-0 select-none">$</span>
+        <span className="text-[12px] font-mono text-coral flex-shrink-0 select-none">$</span>
         <span
           className="flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-[12.5px] font-mono text-ink"
           title={command}
@@ -1096,13 +1096,13 @@ export function CommandRunCard({
           <div className="text-[12px] text-ink-muted">Starting…</div>
         )}
         {isPending && isPendingApproval && !cleanOutput && (
-          <div className="text-[12px] text-coral-soft">Waiting for your approval below</div>
+          <div className="text-[12px] text-coral">Waiting for your approval below</div>
         )}
         {(cleanOutput || isFailed) && (
           <pre
             className={cn(
               'text-[12px] font-mono whitespace-pre-wrap break-words leading-[1.6] m-0',
-              isFailed ? 'text-coral-soft' : 'text-ink-dim',
+              isFailed ? 'text-coral' : 'text-ink-dim',
             )}
           >
             {displayOutput || (isFailed ? 'Command failed or was skipped' : '')}
@@ -1180,9 +1180,9 @@ export function TurnToolGroup({
           }`}
         >
           {live ? (
-            <Spinner className="h-3.5 w-3.5 text-coral-soft" />
+            <Spinner className="h-3.5 w-3.5 text-coral" />
           ) : failedCount > 0 ? (
-            <svg className="h-3.5 w-3.5 text-coral-soft" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4">
+            <svg className="h-3.5 w-3.5 text-coral" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4">
               <path d="M6 18L18 6M6 6l12 12" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           ) : (
@@ -1193,7 +1193,7 @@ export function TurnToolGroup({
         </span>
         <span className="text-[13.5px] font-medium text-ink-dim">{live ? 'Working…' : verb}</span>
         {!live && failedCount > 0 && (
-          <span className="rounded-full bg-accent-crail-tint px-2.5 py-0.5 text-[12px] font-medium text-coral-soft">{failedCount} failed</span>
+          <span className="rounded-full bg-accent-crail-tint px-2.5 py-0.5 text-[12px] font-medium text-coral">{failedCount} failed</span>
         )}
         <svg
           className={`ml-auto h-4 w-4 text-ink-muted transition-transform ${open ? 'rotate-90' : ''}`}
@@ -1275,14 +1275,14 @@ export function ToolRow({
           }`}
         >
           {isInProgress ? (
-            <Spinner className="w-3 h-3 text-coral-soft" />
+            <Spinner className="w-3 h-3 text-coral" />
           ) : isFailed ? (
-            <svg className="w-3 h-3 text-coral-soft" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.6" aria-label="Failed" role="img"><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
+            <svg className="w-3 h-3 text-coral" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.6" aria-label="Failed" role="img"><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
           ) : (
             <svg className="w-3 h-3 text-signal" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.6"><path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" /></svg>
           )}
         </span>
-        <span className={`text-[13.5px] truncate min-w-0 ${isFailed ? 'text-coral-soft' : 'text-ink-soft'} transition-colors`}>
+        <span className={`text-[13.5px] truncate min-w-0 ${isFailed ? 'text-coral' : 'text-ink-soft'} transition-colors`}>
           {argPreview || toolName.replace(/_/g, ' ')}
         </span>
         <span className="rounded-md bg-canvas-hairline px-1.5 py-0.5 font-mono text-[11.5px] text-ink-muted flex-shrink-0">{argKind}</span>

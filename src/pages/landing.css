@@ -1,0 +1,46 @@
+/* Hallmark | world: notarys-ledger | genre: modern-minimal | mode: operate | posture: restrained | surface: home | theme: dark by request */
+/* One-screen home: every CTA and the hardware receipt stay above the fold at 1440x900. */
+
+.landing {
+  overflow-x: clip;
+}
+
+/* Compact sibling of the shared icon-tile, scoped to the home screen. */
+.landing-tile {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  color: var(--ink-muted);
+  background: var(--canvas-raised);
+  border: 1px solid var(--hairline);
+}
+
+/* On a desktop screen the single home section sits centred in the viewport,
+   so the first screen reads as one deliberate frame instead of a top-heavy page.
+   margin-block:auto keeps it safe when content is taller than the window. */
+@media (min-width: 1024px) and (min-height: 760px) {
+  .landing__scroll {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .landing__scroll > .glow-hero {
+    width: 100%;
+    margin-block: auto;
+  }
+}
+
+/* Short desktop windows: tighten the receipt's own rhythm, never clip content. */
+@media (min-width: 1024px) and (max-height: 820px) {
+  .landing__machine .meter {
+    height: 6px;
+  }
+
+  .landing__specs {
+    row-gap: 6px;
+  }
+}

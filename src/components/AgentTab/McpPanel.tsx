@@ -114,7 +114,7 @@ export function McpPanel({ onOpenMcpPage, refreshKey, workspaceRoot }: McpPanelP
           </span>
         )}
         {failedCount > 0 && (
-          <span className="text-[11px] text-coral-soft flex-shrink-0">{failedCount} failed</span>
+          <span className="text-[11px] text-coral flex-shrink-0">{failedCount} failed</span>
         )}
         <div className="flex-1" />
         <button
@@ -138,7 +138,7 @@ export function McpPanel({ onOpenMcpPage, refreshKey, workspaceRoot }: McpPanelP
           </div>
         ) : error && servers.length === 0 ? (
           <div className="m-1 rounded-lg border border-hairline-coral bg-accent-crail-tint p-3">
-            <p className="text-[12px] text-coral-soft mb-1">Failed to load MCP servers</p>
+            <p className="text-[12px] text-coral mb-1">Failed to load MCP servers</p>
             <p className="text-[11px] text-ink-muted break-words">{error}</p>
             <button
               type="button"
@@ -171,7 +171,7 @@ export function McpPanel({ onOpenMcpPage, refreshKey, workspaceRoot }: McpPanelP
         ) : (
           <>
             {error && (
-              <p className="mx-1 mb-1 text-[11px] text-coral-soft break-words">{error}</p>
+              <p className="mx-1 mb-1 text-[11px] text-coral break-words">{error}</p>
             )}
             {servers.map((server) => {
               const serverTools = toolsByServer.get(server.name) ?? [];
@@ -200,7 +200,7 @@ export function McpPanel({ onOpenMcpPage, refreshKey, workspaceRoot }: McpPanelP
                           server.running
                             ? 'bg-ink-muted'
                             : server.error
-                              ? 'bg-coral-soft'
+                              ? 'bg-coral'
                               : 'bg-ink-dim'
                         }`}
                         aria-hidden="true"
@@ -240,14 +240,14 @@ export function McpPanel({ onOpenMcpPage, refreshKey, workspaceRoot }: McpPanelP
                       onClick={() => void handleToggleServer(server)}
                       disabled={busyServer === server.name}
                       aria-label={`${server.running ? 'Stop' : 'Start'} ${server.name}`}
-                      className="flex-shrink-0 px-2 py-0.5 text-[10px] font-medium rounded-md bg-canvas-hairline text-ink-muted hover:text-ink hover:bg-[rgba(250,249,245,0.1)] disabled:opacity-40 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+                      className="flex-shrink-0 px-2 py-0.5 text-[10px] font-medium rounded-md bg-canvas-hairline text-ink-muted hover:text-ink hover:bg-[rgba(248, 248, 248,0.1)] disabled:opacity-40 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                     >
                       {busyServer === server.name ? '…' : server.running ? 'Stop' : 'Start'}
                     </button>
                   </div>
 
                   {server.error && (
-                    <p className="px-2.5 pb-2 text-[11px] text-coral-soft break-words">
+                    <p className="px-2.5 pb-2 text-[11px] text-coral break-words">
                       {server.error}
                     </p>
                   )}

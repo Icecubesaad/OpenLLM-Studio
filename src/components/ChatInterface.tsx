@@ -399,7 +399,7 @@ export function ChatInterface({
             <button
               type="button"
               onClick={() => window.dispatchEvent(new CustomEvent('navigate-to-library'))}
-              className="rounded-[10px] bg-coral px-4 py-2.5 text-[13px] font-medium text-ink transition-colors hover:bg-coral-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral-soft"
+              className="rounded-[10px] bg-coral px-4 py-2.5 text-[13px] font-medium text-ink transition-colors hover:bg-coral-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral"
             >
               Add a model
             </button>

@@ -8,57 +8,68 @@ export default {
   theme: {
     extend: {
       colors: {
-        // THE NOTARY'S LEDGER — warm grey paper, ink, one oxblood signal.
+        // THE NOTARY'S LEDGER — neutral dark: ink ground, grey ink, one bright neutral fill.
         // Semantic names are preserved so existing classes migrate with the world.
         ink: {
-          DEFAULT: '#1B1A17',     // primary text on paper
-          soft: '#4A463E',        // secondary text
-          muted: '#6E685D',        // tertiary / metadata
-          faint: '#8A8275',        // captions, hints
-          dim: '#A79F90',          // disabled
+          DEFAULT: '#F5F5F5',     // primary text on dark ground
+          soft: '#D0D0D0',        // secondary text
+          muted: '#9E9E9E',       // tertiary / metadata
+          faint: '#747474',       // captions, hints
+          dim: '#747474',         // disabled
         },
         canvas: {
-          DEFAULT: '#EDEBE5',    // paper ground
-          raised: '#E2DFD7',     // sunken rails, side panels
-          surface: '#F2EFE7',    // leaf: cards, panels, chat surface
-          elevated: '#FFFDF8',   // hover / active leaf
-          inset: '#E7E3DB',      // input wells
-          hairline: '#C9C4B8',   // 1px rules
-          'hairline-strong': '#AFA899',
+          DEFAULT: '#101010',     // ground
+          raised: '#1A1A1A',      // sunken rails, side panels
+          surface: '#232323',     // leaf: cards, panels, chat surface
+          elevated: '#2E2E2E',    // hover / active leaf
+          inset: '#0A0A0A',       // input wells
+          hairline: '#363636',    // 1px rules
+          'hairline-strong': '#4D4D4D',
         },
         coral: {
-          DEFAULT: '#8E2B25',     // oxblood: proof + primary actions only
-          strong: '#6F211D',
-          soft: '#B4574E',
-          tint: '#F1E2DF',
-          glow: 'rgba(142,43,37,0.10)',
+          DEFAULT: '#EDEDED',     // bright neutral: proof + primary actions only
+          strong: '#D0D0D0',
+          soft: '#FFFFFF',
+          tint: 'rgba(255,255,255,0.09)',
+          glow: 'rgba(255,255,255,0.06)',
+        },
+        signal: {
+          DEFAULT: '#C6C6C6',     // verified / healthy
+          soft: 'rgba(255,255,255,0.08)',
+        },
+        warning: {
+          DEFAULT: '#D2D2D2',
+          soft: 'rgba(255,255,255,0.08)',
+        },
+        accent: {
+          'crail-tint': 'rgba(255,255,255,0.09)',
         },
         // Legacy aliases — remapped to the new world, no removed classes.
         dark: {
-          bg: '#EDEBE5',
-          'bg-secondary': '#E2DFD7',
-          surface: '#F7F5F0',
-          'surface-hover': '#FFFDF8',
-          border: '#C9C4B8',
-          'border-light': '#AFA899',
-          text: '#1B1A17',
-          'text-secondary': '#4A463E',
-          'text-muted': '#6E685D',
-          accent: '#8E2B25',
-          'accent-hover': '#6F211D',
-          'accent-light': '#B4574E',
-          success: '#2F6B4F',
-          'success-hover': '#245640',
-          danger: '#8E2B25',
-          'danger-hover': '#6F211D',
-          warning: '#91661C',
+          bg: '#101010',
+          'bg-secondary': '#1A1A1A',
+          surface: '#232323',
+          'surface-hover': '#2E2E2E',
+          border: '#363636',
+          'border-light': '#4D4D4D',
+          text: '#F5F5F5',
+          'text-secondary': '#D0D0D0',
+          'text-muted': '#9E9E9E',
+          accent: '#EDEDED',
+          'accent-hover': '#D0D0D0',
+          'accent-light': '#FFFFFF',
+          success: '#C6C6C6',
+          'success-hover': '#A8A8A8',
+          danger: '#F2F2F2',
+          'danger-hover': '#D0D0D0',
+          warning: '#D2D2D2',
         },
-        crail: '#8E2B25',
-        cloudy: '#6E685D',
+        crail: '#EDEDED',
+        cloudy: '#9E9E9E',
         ledger: {
-          rail: '#22211E',
-          text: '#F7F5F0',
-          soft: '#C9C4B8',
+          rail: '#0A0A0A',
+          text: '#F5F5F5',
+          soft: '#9E9E9E',
         },
       },
       fontFamily: {
@@ -79,10 +90,10 @@ export default {
       },
       boxShadow: {
         // Ledger depth is a 1px rule, never a halo. Shadows are rare and faint.
-        'glow': '0 1px 2px rgba(27,26,23,0.06)',
-        'glow-sm': '0 1px 1px rgba(27,26,23,0.05)',
-        'lift': '0 6px 18px -10px rgba(27,26,23,0.18)',
-        'inner-soft': 'inset 0 1px 0 rgba(255,253,248,0.6)',
+        'glow': '0 1px 2px rgba(0,0,0,0.35)',
+        'glow-sm': '0 1px 1px rgba(0,0,0,0.3)',
+        'lift': '0 6px 18px -10px rgba(0,0,0,0.55)',
+        'inner-soft': 'inset 0 1px 0 rgba(255,255,255,0.045)',
       },
       backdropBlur: {
         'xs': '2px',

@@ -401,12 +401,12 @@ export function McpInstalledTab({
 
       {/* Status banners */}
       {errorMsg && (
-        <div className="mx-3 mb-2 px-3 py-2 rounded-md bg-coral-tint border border-coral-strong text-[11px] text-coral-soft font-mono break-all">
+        <div className="mx-3 mb-2 px-3 py-2 rounded-md bg-coral-tint border border-coral-strong text-[11px] text-coral font-mono break-all">
           {errorMsg}
         </div>
       )}
       {infoMsg && (
-        <div className="mx-3 mb-2 px-3 py-2 rounded-md bg-[rgba(95,211,179,0.10)] border border-[rgba(95,211,179,0.3)] text-[11px] text-signal font-mono">
+        <div className="mx-3 mb-2 px-3 py-2 rounded-md bg-[rgba(184, 184, 184,0.10)] border border-[rgba(184, 184, 184,0.3)] text-[11px] text-signal font-mono">
           {infoMsg}
         </div>
       )}
@@ -455,7 +455,7 @@ export function McpInstalledTab({
               <div className="flex items-center gap-2">
                 <span
                   className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
-                    running ? 'bg-ink-muted' : errorText ? 'bg-coral-soft' : 'bg-ink-muted'
+                    running ? 'bg-ink-muted' : errorText ? 'bg-coral' : 'bg-ink-muted'
                   }`}
                   role="img"
                   aria-label={running ? 'Running' : errorText ? 'Error' : 'Stopped'}
@@ -516,7 +516,7 @@ export function McpInstalledTab({
                   <button
                     onClick={() => stopOne(cfg.name)}
                     disabled={busyServer === cfg.name}
-                    className="click-scale p-1 rounded text-ink-muted hover:text-coral-soft transition-colors disabled:opacity-40"
+                    className="click-scale p-1 rounded text-ink-muted hover:text-coral transition-colors disabled:opacity-40"
                     title="Stop"
                     aria-label={`Stop ${cfg.name}`}
                   >
@@ -539,7 +539,7 @@ export function McpInstalledTab({
                 )}
               </div>
               {errorText && (
-                <div className="mt-1 ml-3.5 text-[10px] text-coral-soft font-mono break-all">
+                <div className="mt-1 ml-3.5 text-[10px] text-coral font-mono break-all">
                   {errorText}
                 </div>
               )}

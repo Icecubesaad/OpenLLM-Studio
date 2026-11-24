@@ -237,12 +237,12 @@ export function NewSkillDialog({
             />
           </label>
           {error && (
-            <div className="px-3 py-2 rounded-md bg-coral-tint border border-coral-strong text-[11px] text-coral-soft font-mono break-words">
+            <div className="px-3 py-2 rounded-md bg-coral-tint border border-coral-strong text-[11px] text-coral font-mono break-words">
               {error}
             </div>
           )}
           {success && (
-            <div className="px-3 py-2 rounded-md bg-[rgba(95,211,179,0.10)] border border-[rgba(95,211,179,0.3)] text-[11px] text-signal break-words">
+            <div className="px-3 py-2 rounded-md bg-[rgba(184, 184, 184,0.10)] border border-[rgba(184, 184, 184,0.3)] text-[11px] text-signal break-words">
               {success}
             </div>
           )}

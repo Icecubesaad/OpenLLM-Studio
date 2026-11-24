@@ -14,7 +14,7 @@ const DEFAULT_DURATION: Record<ToastType, number> = { success: 3500, info: 4000,
 
 const STYLE: Record<ToastType, { icon: string; edge: string; path: string }> = {
   success: { icon: 'text-signal', edge: 'border-canvas-hairline-strong', path: 'M5 13l4 4L19 7' },
-  error: { icon: 'text-coral-soft', edge: 'border-coral-soft/35', path: 'M12 8v5m0 3.5h.01M12 3.5l9 16H3l9-16Z' },
+  error: { icon: 'text-coral', edge: 'border-coral-soft/35', path: 'M12 8v5m0 3.5h.01M12 3.5l9 16H3l9-16Z' },
   info: { icon: 'text-coral', edge: 'border-coral/30', path: 'M12 11v5m0-8.5h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z' },
 };
 

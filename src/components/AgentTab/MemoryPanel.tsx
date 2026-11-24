@@ -328,7 +328,7 @@ export function MemoryPanel({ workspaceRoot }: MemoryPanelProps) {
               </div>
             ) : factsError ? (
               <div className="m-1 rounded-lg border border-hairline-coral bg-accent-crail-tint p-3">
-                <p className="text-[12px] text-coral-soft mb-1">Failed to load agent memory</p>
+                <p className="text-[12px] text-coral mb-1">Failed to load agent memory</p>
                 <p className="text-[11px] text-ink-muted break-words">{factsError}</p>
                 <button
                   type="button"
@@ -385,7 +385,7 @@ export function MemoryPanel({ workspaceRoot }: MemoryPanelProps) {
           ) : error ? (
             <div className="flex flex-col items-center justify-center h-full px-6 text-center">
               <div className="w-12 h-12 rounded-xl bg-accent-crail-tint flex items-center justify-center mb-3">
-                <MemoryIcon className="w-5 h-5 text-coral-soft" />
+                <MemoryIcon className="w-5 h-5 text-coral" />
               </div>
               <p className="text-[13px] text-ink-muted mb-1.5">Failed to load memory</p>
               <p className="text-[11px] text-ink-faint max-w-[220px] break-words">{error}</p>
@@ -501,7 +501,7 @@ function FactRow({
           disabled={busy}
           aria-label={`Forget: ${fact.entity} ${fact.relation}`}
           title="Forget this fact"
-          className="flex-shrink-0 p-1 rounded-md text-ink-faint opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-coral-soft hover:bg-accent-crail-tint disabled:opacity-40 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+          className="flex-shrink-0 p-1 rounded-md text-ink-faint opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-coral hover:bg-accent-crail-tint disabled:opacity-40 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
         >
           {busy ? (
             <Spinner className="w-3.5 h-3.5" />

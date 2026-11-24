@@ -19,7 +19,7 @@ const CATEGORY_LABEL: Record<string, string> = {
 // Category dots stay on the slate-and-amber palette rather than a rainbow.
 const CATEGORY_DOT: Record<string, string> = {
   'developer-tools': 'bg-coral',
-  data: 'bg-coral-soft',
+  data: 'bg-coral',
   productivity: 'bg-ink-muted',
   search: 'bg-ink-muted',
   browser: 'bg-ink-soft',
@@ -78,7 +78,7 @@ export function McpServerCard({ entry, installed, onInstall }: McpServerCardProp
             : `${requiredEnvCount} env var${requiredEnvCount === 1 ? '' : 's'} required`}
         </div>
         {installed ? (
-          <span className="px-2.5 py-1 text-[10px] rounded bg-[rgba(95,211,179,0.10)] text-signal font-medium">
+          <span className="px-2.5 py-1 text-[10px] rounded bg-[rgba(184, 184, 184,0.10)] text-signal font-medium">
             Installed
           </span>
         ) : (

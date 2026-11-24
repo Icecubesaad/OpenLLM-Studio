@@ -56,7 +56,7 @@ export function HfSearchBar({ searchQuery, onChange, onSearch, isSearching, auto
         type="button"
         onClick={onSearch}
         disabled={isSearching || !searchQuery.trim()}
-        className="rounded-[10px] bg-coral px-5 py-2.5 text-[13px] font-medium text-ink transition-colors hover:bg-coral-strong disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral-soft"
+        className="rounded-[10px] bg-coral px-5 py-2.5 text-[13px] font-medium text-ink transition-colors hover:bg-coral-strong disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral"
       >
         Search
       </button>

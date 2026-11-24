@@ -115,14 +115,14 @@ export function PlanPanel({ workspaceRoot, planRefreshKey, plan }: PlanPanelProp
     return (
       <div className="flex flex-col items-center justify-center h-full px-6 text-center">
         <div className="w-12 h-12 rounded-xl bg-accent-crail-tint flex items-center justify-center mb-3">
-          <PlanIcon className="w-5 h-5 text-coral-soft" />
+          <PlanIcon className="w-5 h-5 text-coral" />
         </div>
         <p className="text-[13px] text-ink-muted mb-1.5">Failed to load plans</p>
         <p className="text-[11px] text-ink-faint max-w-[240px] break-words">{error}</p>
         <button
           type="button"
           onClick={() => void loadDiskPlans()}
-          className="mt-3 px-3 py-1.5 rounded-lg bg-canvas-hairline text-[11px] font-medium text-ink-muted hover:text-ink hover:bg-[rgba(250,249,245,0.1)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+          className="mt-3 px-3 py-1.5 rounded-lg bg-canvas-hairline text-[11px] font-medium text-ink-muted hover:text-ink hover:bg-[rgba(248, 248, 248,0.1)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
         >
           Retry
         </button>

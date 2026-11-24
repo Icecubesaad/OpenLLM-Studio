@@ -34,7 +34,7 @@ function HeaderToggle({
       title={label}
       className={`flex h-9 w-9 items-center justify-center rounded-xl transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral ${
         pressed
-          ? 'bg-coral-tint text-coral-soft'
+          ? 'bg-coral-tint text-coral'
           : 'text-ink-muted hover:bg-canvas-hairline hover:text-ink'
       }`}
     >
@@ -94,13 +94,13 @@ export function AgentHeader({
             role="status"
             className={`flex items-center gap-2 rounded-full px-3 py-1 text-[12.5px] font-medium ${
               status === 'error'
-                ? 'bg-accent-crail-tint text-coral-soft'
-                : 'bg-coral-tint text-coral-soft'
+                ? 'bg-accent-crail-tint text-coral'
+                : 'bg-coral-tint text-coral'
             }`}
           >
             <span
               aria-hidden="true"
-              className={`h-1.5 w-1.5 rounded-full ${status === 'error' ? 'bg-coral-soft' : 'bg-coral-soft motion-safe:animate-pulse'}`}
+              className={`h-1.5 w-1.5 rounded-full ${status === 'error' ? 'bg-coral' : 'bg-coral motion-safe:animate-pulse'}`}
             />
             {statusLabel}
           </span>

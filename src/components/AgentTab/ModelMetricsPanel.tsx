@@ -84,7 +84,7 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
   if (error) {
     return (
       <div className="p-4 text-[12px]" role="alert">
-        <p className="text-coral-soft">Couldn&apos;t load usage metrics.</p>
+        <p className="text-coral">Couldn&apos;t load usage metrics.</p>
         <p className="mt-1 break-words text-ink-faint">{error}</p>
         <button
           type="button"
@@ -108,7 +108,7 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
   if (!statsValid) {
     if (stats) {
       return (
-        <div className="p-4 text-[12px] text-coral-soft">
+        <div className="p-4 text-[12px] text-coral">
           Couldn&apos;t read usage metrics: the backend returned data in an unexpected format.
         </div>
       );
@@ -187,7 +187,7 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
       const t = Math.min(v / heatMax, 1);
       const steps = [0.25, 0.45, 0.65, 0.85, 1];
       const alpha = steps[Math.min(Math.floor(t * steps.length), steps.length - 1)];
-      return `rgba(193,95,60,${alpha})`;
+      return `rgba(113, 113, 113,${alpha})`;
     };
     const monthLabels: { left: number; label: string }[] = [];
     for (let w = 0; w < weeks; w++) {
@@ -214,7 +214,7 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
     const modelTotals = new Map<string, number>();
     for (const day of days) day.perModel.forEach((v, m) => modelTotals.set(m, (modelTotals.get(m) ?? 0) + v));
     const topModels = [...modelTotals.entries()].sort((a, b) => b[1] - a[1]).slice(0, 2).map(([m]) => m);
-    const SERIES_COLORS = ['#C15F3C', '#a09d96'];
+    const SERIES_COLORS = ['#717171', '#9c9c9c'];
     const chartMax = Math.max(...days.map((d) => d.total), 1);
     const W = 600; const H = 150;
     const x = (i: number) => (days.length <= 1 ? W / 2 : (i / (days.length - 1)) * (W - 20) + 10);

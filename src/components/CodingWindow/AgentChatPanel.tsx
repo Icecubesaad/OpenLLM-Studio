@@ -363,7 +363,7 @@ function ContextStatusBar({
   const pct = Math.min(100, Math.round((tokens / budget) * 100));
   const danger = pct >= 85;
   const warn = pct >= 70 && !danger;
-  const tokenColor = danger ? 'text-coral-soft' : warn ? 'text-warning' : 'text-ink-faint';
+  const tokenColor = danger ? 'text-coral' : warn ? 'text-warning' : 'text-ink-faint';
 
   return (
     <div className="w-full mt-1 mb-2 px-1 flex items-center gap-2">
@@ -372,7 +372,7 @@ function ContextStatusBar({
         title={`~${tokens.toLocaleString()} / ${budget.toLocaleString()} estimated tokens (chars÷4)`}
       >
         <div 
-          className={`h-full ${danger ? 'bg-coral-soft' : warn ? 'bg-warning' : 'bg-coral'}`} 
+          className={`h-full ${danger ? 'bg-coral' : warn ? 'bg-warning' : 'bg-coral'}`} 
           style={{ width: `${pct}%` }} 
         />
       </div>
@@ -427,7 +427,7 @@ function getToolDedupKey(call: { tool: string; args: Record<string, unknown> }):
  *  Covers: XML tags, fenced blocks, AND bare JSON objects that local models emit. */
 /** A fenced code block in chat with a hover-revealed copy button. */
 
-/** Collapsible "💭 Thinking" card for local reasoning-model reasoning blocks
+/** Collapsible Thinking card for local reasoning-model reasoning blocks
  *  (Qwen3 / DeepSeek-R1 <think>…</think>). Collapsed by default with a
  *  first-line preview; `live` renders the streaming "Thinking…" state with the
  *  in-progress text visible. */
@@ -576,7 +576,7 @@ function ChatCodeBlock({ language, children }: { language?: string; children: Re
 
 export function MarkdownContent({ content }: { content: string }) {
   return (
-    <div className="prose-invert break-words select-text text-ink-soft text-[15px] leading-[1.7] [&_:not(pre)>code]:text-coral-soft [&_:not(pre)>code]:text-[13px] [&_:not(pre)>code]:bg-canvas-hairline [&_:not(pre)>code]:border [&_:not(pre)>code]:border-canvas-hairline [&_:not(pre)>code]:px-1.5 [&_:not(pre)>code]:py-0.5 [&_:not(pre)>code]:rounded-md [&_:not(pre)>code]:before:content-[''] [&_:not(pre)>code]:after:content-[''] [&_p]:my-2.5 [&_ul]:my-2.5 [&_ul]:list-disc [&_ul]:pl-6 [&_ul]:marker:text-coral [&_ol]:my-2.5 [&_ol]:list-decimal [&_ol]:pl-6 [&_ol]:marker:text-coral-soft [&_li]:my-1 [&_li]:pl-0.5 [&_h1]:font-display [&_h1]:text-[24px] [&_h1]:font-semibold [&_h1]:mt-5 [&_h1]:mb-2 [&_h2]:font-display [&_h2]:text-[20px] [&_h2]:font-semibold [&_h2]:mt-4 [&_h2]:mb-1.5 [&_h3]:text-[15.5px] [&_h3]:font-semibold [&_h3]:mt-3.5 [&_h3]:mb-1 [&_strong]:text-ink [&_strong]:font-semibold [&_a]:text-coral-soft [&_a]:underline [&_a]:underline-offset-2 [&_a]:decoration-[rgba(212,122,90,0.4)] [&_a]:hover:text-coral-soft [&_blockquote]:border-l-2 [&_blockquote]:border-coral-tint [&_blockquote]:pl-4 [&_blockquote]:text-ink-muted [&_blockquote]:italic [&_table]:text-[13px] [&_table]:w-full [&_table]:my-3 [&_th]:bg-canvas-hairline [&_th]:px-3 [&_th]:py-1.5 [&_th]:text-left [&_th]:font-semibold [&_td]:px-3 [&_td]:py-1.5 [&_td]:border [&_td]:border-canvas-hairline [&_th]:border [&_th]:border-canvas-hairline">
+    <div className="prose-invert break-words select-text text-ink-soft text-[15px] leading-[1.7] [&_:not(pre)>code]:text-coral [&_:not(pre)>code]:text-[13px] [&_:not(pre)>code]:bg-canvas-hairline [&_:not(pre)>code]:border [&_:not(pre)>code]:border-canvas-hairline [&_:not(pre)>code]:px-1.5 [&_:not(pre)>code]:py-0.5 [&_:not(pre)>code]:rounded-md [&_:not(pre)>code]:before:content-[''] [&_:not(pre)>code]:after:content-[''] [&_p]:my-2.5 [&_ul]:my-2.5 [&_ul]:list-disc [&_ul]:pl-6 [&_ul]:marker:text-coral [&_ol]:my-2.5 [&_ol]:list-decimal [&_ol]:pl-6 [&_ol]:marker:text-coral [&_li]:my-1 [&_li]:pl-0.5 [&_h1]:font-display [&_h1]:text-[24px] [&_h1]:font-semibold [&_h1]:mt-5 [&_h1]:mb-2 [&_h2]:font-display [&_h2]:text-[20px] [&_h2]:font-semibold [&_h2]:mt-4 [&_h2]:mb-1.5 [&_h3]:text-[15.5px] [&_h3]:font-semibold [&_h3]:mt-3.5 [&_h3]:mb-1 [&_strong]:text-ink [&_strong]:font-semibold [&_a]:text-coral [&_a]:underline [&_a]:underline-offset-2 [&_a]:decoration-[rgba(139, 139, 139,0.4)] [&_a]:hover:text-coral [&_blockquote]:border-l-2 [&_blockquote]:border-coral-tint [&_blockquote]:pl-4 [&_blockquote]:text-ink-muted [&_blockquote]:italic [&_table]:text-[13px] [&_table]:w-full [&_table]:my-3 [&_th]:bg-canvas-hairline [&_th]:px-3 [&_th]:py-1.5 [&_th]:text-left [&_th]:font-semibold [&_td]:px-3 [&_td]:py-1.5 [&_td]:border [&_td]:border-canvas-hairline [&_th]:border [&_th]:border-canvas-hairline">
       <Streamdown
         components={{
           // Intercept <pre> tags (which wrap block-level code in react-markdown)
@@ -653,7 +653,7 @@ function FileEditSummaryCard({
       <div className="flex items-center justify-between gap-3 px-4 py-3">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="w-8 h-8 rounded-[10px] bg-coral-tint flex items-center justify-center flex-shrink-0">
-            <svg className="w-4 h-4 text-coral-soft" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
+            <svg className="w-4 h-4 text-coral" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
             </svg>
           </div>
@@ -662,7 +662,7 @@ function FileEditSummaryCard({
             <span className="text-[12.5px] font-mono ml-2">
               <span className="text-signal">+{totalAdded}</span>
               {' '}
-              <span className="text-coral-soft">-{totalRemoved}</span>
+              <span className="text-coral">-{totalRemoved}</span>
             </span>
           </div>
         </div>
@@ -701,7 +701,7 @@ function FileEditSummaryCard({
           const fileRow = (
             <>
               <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
-                <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold bg-coral-tint text-coral-soft shrink-0">
+                <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold bg-coral-tint text-coral shrink-0">
                   {ext}
                 </span>
                 <span className="text-ink-soft font-medium truncate font-mono">{fileName}</span>
@@ -709,7 +709,7 @@ function FileEditSummaryCard({
               </div>
               <span className="text-[12px] font-mono flex-shrink-0 tabular-nums">
                 {edit.added > 0 && <span className="text-signal">+{edit.added}</span>}
-                {edit.removed > 0 && <span className="text-coral-soft ml-1">-{edit.removed}</span>}
+                {edit.removed > 0 && <span className="text-coral ml-1">-{edit.removed}</span>}
               </span>
             </>
           );
@@ -4138,15 +4138,15 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         if (lcCmd === '/lsp' || lcCmd === '/lint') {
           if (arg === 'on') {
             newState = true;
-            feedbackText = '✅ LSP/linter diagnostics enabled. Errors and warnings will appear after every edit.';
+            feedbackText = 'LSP checks on. Errors and warnings appear after each edit.';
           } else if (arg === 'off') {
             newState = false;
-            feedbackText = '⛔ LSP/linter diagnostics disabled. Tool results will no longer include lint output.';
+            feedbackText = 'LSP checks off. Tool results no longer include lint output.';
           } else if (arg === 'status') {
-            feedbackText = `LSP/linter diagnostics are currently ${lspEnabled ? 'enabled' : 'disabled'}. Use /lsp on or /lsp off to change.`;
+            feedbackText = `LSP checks ${lspEnabled ? 'on' : 'off'}. Use /lsp on or /lsp off to change.`;
           } else if (!arg) {
             newState = !lspEnabled;
-            feedbackText = `🔁 LSP/linter diagnostics ${newState ? 'enabled' : 'disabled'} (toggled).`;
+            feedbackText = `LSP checks ${newState ? 'on' : 'off'}.`;
           } else {
             feedbackText = `Unknown /lsp argument: "${arg}". Usage: /lsp [on|off|status]`;
           }
@@ -5518,7 +5518,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         <div className="flex items-center gap-2 px-3 py-1.5 border-b border-canvas-hairline bg-canvas">
           <span
             className={`text-[11px] ${
-              rewindNotice.tone === 'ok' ? 'text-signal' : 'text-coral-soft'
+              rewindNotice.tone === 'ok' ? 'text-signal' : 'text-coral'
             }`}
           >
             {rewindNotice.text}
@@ -5557,7 +5557,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         {sessionLoadError ? (
           <div className="flex-1 flex items-center justify-center min-h-[200px]">
             <div className="flex flex-col items-center gap-3 text-center max-w-sm px-4">
-              <div className="w-10 h-10 rounded-full bg-accent-crail-tint flex items-center justify-center text-coral-soft">
+              <div className="w-10 h-10 rounded-full bg-accent-crail-tint flex items-center justify-center text-coral">
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v4m0 4h.01M10.29 3.86l-8.48 14.7A1 1 0 002.71 20h18.58a1 1 0 00.86-1.44l-8.48-14.7a1 1 0 00-1.74 0z" />
                 </svg>
@@ -5668,7 +5668,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                           const w = window.open();
                           if (w) {
                             w.document.write(
-                              `<title>${attachmentLabel || 'Image'}</title><body style="margin:0;background:#1a1a18;display:flex;align-items:center;justify-content:center;min-height:100vh"><img src="${attachedImageDataUrl}" style="max-width:100%;max-height:100vh" /></body>`,
+                              `<title>${attachmentLabel || 'Image'}</title><body style="margin:0;background:#191919;display:flex;align-items:center;justify-content:center;min-height:100vh"><img src="${attachedImageDataUrl}" style="max-width:100%;max-height:100vh" /></body>`,
                             );
                             w.document.close();
                           }
@@ -5726,7 +5726,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                       const linkBtn = 'click-scale px-3.5 py-1.5 text-[12.5px] font-medium rounded-full border border-canvas-hairline-strong text-ink-soft hover:bg-canvas-hairline transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral';
                       return (
                       <div className="mt-3 flex flex-wrap items-center gap-2.5 rounded-2xl border border-hairline-coral bg-accent-crail-tint px-4 py-3" role="alert">
-                        <span className="text-[13px] text-coral-soft">{hint}</span>
+                        <span className="text-[13px] text-coral">{hint}</span>
                         {authIssue && (
                           <button type="button" className={linkBtn} onClick={() => window.dispatchEvent(new CustomEvent('navigate-to-settings'))}>
                             Open settings
@@ -6081,7 +6081,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
               className="click-scale pointer-events-auto inline-flex items-center gap-2 px-4 py-2 rounded-full bg-canvas-surface/95  border border-coral/40 text-[12.5px] font-medium text-ink hover:border-coral hover:bg-canvas-elevated transition-all shadow-lg shadow-black/50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
               title="Jump to latest"
             >
-              <svg className="w-3.5 h-3.5 text-coral-soft" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <svg className="w-3.5 h-3.5 text-coral" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 14l-7 7m0 0l-7-7m7 7V3" />
               </svg>
               <span>Jump to latest</span>
@@ -6178,14 +6178,14 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
 
         {/* A3: @-mention picker dropdown */}
         {mentionQuery !== null && mentionResults.length > 0 && (
-          <div className="mb-2 max-h-[180px] overflow-y-auto rounded-lg border border-canvas-elevated bg-[#11161D] shadow-lg">
+          <div className="mb-2 max-h-[180px] overflow-y-auto rounded-lg border border-canvas-elevated bg-[#171717] shadow-lg">
             {mentionResults.map((suggestion, idx) => (
               <button
                 key={`${suggestion.type}:${suggestion.value}`}
                 type="button"
                 onMouseDown={(e) => { e.preventDefault(); insertMentionAtCaret(suggestion.value); }}
                 className={`click-scale w-full text-left px-3 py-1.5 text-[12px] font-mono truncate transition-colors ${
-                  idx === mentionIndex ? 'bg-canvas-elevated text-[#F2D7CB]' : 'text-ink-dim hover:bg-[#1A2028]'
+                  idx === mentionIndex ? 'bg-canvas-elevated text-[#dcdcdc]' : 'text-ink-dim hover:bg-[#212121]'
                 }`}
               >
                 <span className="text-coral">@</span>
@@ -6210,7 +6210,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                   <span className="text-[9px] text-ink-faint font-mono">#{idx + 1}</span>
                   <button
                     onClick={() => setQueuedMessages((prev) => prev.filter((_, i) => i !== idx))}
-                    className="text-ink-faint hover:text-coral-soft transition-colors flex-shrink-0"
+                    className="text-ink-faint hover:text-coral transition-colors flex-shrink-0"
                     title="Remove from queue"
                   >
                     <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -6272,7 +6272,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
             </div>
           )}
           {attachError && (
-            <div className="mb-2 px-1 text-[11px] text-coral-soft">
+            <div className="mb-2 px-1 text-[11px] text-coral">
               {attachError}
             </div>
           )}
@@ -6484,7 +6484,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                 >
                   Approval required
                 </span>
-                <div className="w-[1px] h-3 bg-[rgba(250,249,245,0.1)] mx-0.5" />
+                <div className="w-[1px] h-3 bg-[rgba(248, 248, 248,0.1)] mx-0.5" />
                 <input
                   ref={fileInputRef}
                   type="file"

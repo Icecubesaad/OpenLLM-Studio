@@ -112,7 +112,7 @@ export function CustomTitleBar({ center, overlay = false, sidebarToggle = true }
       <div className="flex items-center pl-1">
         <WindowButton label="Minimize" hoverClass="group-hover/win:bg-warning" onClick={handleMinimize} />
         <WindowButton label="Maximize" hoverClass="group-hover/win:bg-signal" onClick={handleMaximize} />
-        <WindowButton label="Close" hoverClass="group-hover/win:bg-coral-soft" onClick={handleClose} />
+        <WindowButton label="Close" hoverClass="group-hover/win:bg-coral" onClick={handleClose} />
       </div>
     </div>
   );

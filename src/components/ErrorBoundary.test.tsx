@@ -54,7 +54,7 @@ describe('ErrorBoundary crash-report button', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText('Report sent ✓')).toBeInTheDocument();
+      expect(screen.getByText('Report sent')).toBeInTheDocument();
     });
   });
 

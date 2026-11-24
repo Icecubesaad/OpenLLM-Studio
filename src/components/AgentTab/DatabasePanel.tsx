@@ -58,7 +58,7 @@ export function DatabasePanel({
 
   if (error) {
     return (
-      <div className="p-3 text-[12px] text-coral-soft">
+      <div className="p-3 text-[12px] text-coral">
         DB read failed: {error}
         <button onClick={() => void refresh()} className="ml-2 underline">
           Retry

@@ -266,22 +266,22 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey, onBran
 
   if (gitStatus) {
     for (const path of gitStatus.added) {
-      entries.push({ path, status: 'added', label: 'A', color: '#7ac090' });
+      entries.push({ path, status: 'added', label: 'A', color: '#aeaeae' });
     }
     for (const path of gitStatus.modified) {
-      entries.push({ path, status: 'modified', label: 'M', color: '#E0A85F' });
+      entries.push({ path, status: 'modified', label: 'M', color: '#afafaf' });
     }
     for (const path of gitStatus.deleted) {
-      entries.push({ path, status: 'deleted', label: 'D', color: '#C15F3C' });
+      entries.push({ path, status: 'deleted', label: 'D', color: '#717171' });
     }
     for (const entry of gitStatus.renamed) {
-      entries.push({ path: entry.newPath, oldPath: entry.oldPath, status: 'renamed', label: 'R', color: '#6FA8D3' });
+      entries.push({ path: entry.newPath, oldPath: entry.oldPath, status: 'renamed', label: 'R', color: '#9f9f9f' });
     }
     for (const path of gitStatus.conflicted) {
-      entries.push({ path, status: 'conflicted', label: 'C', color: '#D96C6C' });
+      entries.push({ path, status: 'conflicted', label: 'C', color: '#838383' });
     }
     for (const path of gitStatus.untracked) {
-      entries.push({ path, status: 'untracked', label: '?', color: '#a09d96' });
+      entries.push({ path, status: 'untracked', label: '?', color: '#9c9c9c' });
     }
   }
 
@@ -418,7 +418,7 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey, onBran
         )}
 
         {error && (
-          <div className="mb-4 p-3 rounded-lg bg-coral/10 border border-coral/20 text-[12px] text-coral-soft">
+          <div className="mb-4 p-3 rounded-lg bg-coral/10 border border-coral/20 text-[12px] text-coral">
             <div className="mb-2">{error}</div>
             {isNotARepo && (
               <button

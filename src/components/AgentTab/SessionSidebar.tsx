@@ -349,8 +349,8 @@ export const SessionSidebar = memo(function SessionSidebar({
             </div>
           ) : (
           <div className="panel-quiet mt-1 px-4 py-6 text-center">
-            <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-xl bg-coral-tint text-coral-soft">
-              <FolderIcon className="w-5 h-5 text-coral-soft" />
+            <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-xl bg-coral-tint text-coral">
+              <FolderIcon className="w-5 h-5 text-coral" />
             </div>
             <p className="mb-1 text-[13px] font-medium text-ink-soft">No folder open</p>
             <p className="mb-4 text-[12px] leading-relaxed text-ink-muted">Pick a project folder to start a task.</p>
@@ -403,7 +403,7 @@ export const SessionSidebar = memo(function SessionSidebar({
                         }`}
                         title={`${project.name} — click to ${isCollapsed ? 'expand' : 'collapse'} tasks`}
                       >
-                        <FolderIcon className="w-4 h-4 text-ink-muted group-hover:text-coral-soft flex-shrink-0" />
+                        <FolderIcon className="w-4 h-4 text-ink-muted group-hover:text-coral flex-shrink-0" />
                         <span className="text-[13px] font-medium text-ink truncate">
                           {project.name}
                         </span>
@@ -479,7 +479,7 @@ export const SessionSidebar = memo(function SessionSidebar({
                     className="flex-1 flex items-center gap-2.5 px-2.5 py-2 pr-16 rounded-xl min-w-0 text-left bg-canvas-hairline text-ink hover:bg-canvas-hairline transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                     title={`${currentProjectName} — click to ${collapsedProjects.has(normalizedWorkspaceRoot) ? 'expand' : 'collapse'} tasks`}
                   >
-                    <FolderIcon className="w-4 h-4 text-ink-muted group-hover:text-coral-soft flex-shrink-0" />
+                    <FolderIcon className="w-4 h-4 text-ink-muted group-hover:text-coral flex-shrink-0" />
                     <span className="text-[13px] font-medium text-ink truncate">
                       {currentProjectName}
                     </span>
@@ -573,7 +573,7 @@ export const SessionSidebar = memo(function SessionSidebar({
           {onDeleteSession && (
             <button
               onClick={() => handleDelete(contextMenu.sessionId)}
-              className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] text-coral-soft hover:bg-accent-crail-tint transition-colors"
+              className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] text-coral hover:bg-accent-crail-tint transition-colors"
             >
               <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6M1 7h22M9 7V4a1 1 0 011-1h4a1 1 0 011 1v3" />
@@ -619,7 +619,7 @@ export const SessionSidebar = memo(function SessionSidebar({
           {onDeleteProject && (
             <button
               onClick={() => handleDeleteProjectClick(projectMenu.root)}
-              className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] text-coral-soft hover:bg-accent-crail-tint transition-colors"
+              className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] text-coral hover:bg-accent-crail-tint transition-colors"
             >
               <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6M1 7h22M9 7V4a1 1 0 011-1h4a1 1 0 011 1v3" />
@@ -694,7 +694,7 @@ function SessionList({
               {/* Only a running agent gets a dot; the open task is the tinted pill. */}
               <span
                 className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
-                  isRunningHere ? 'bg-coral-soft shadow-glow-sm motion-safe:animate-pulse' : 'bg-transparent'
+                  isRunningHere ? 'bg-coral shadow-glow-sm motion-safe:animate-pulse' : 'bg-transparent'
                 }`}
                 aria-hidden
               />
@@ -736,7 +736,7 @@ function SessionList({
                       e.stopPropagation();
                       onStopRunningSession();
                     }}
-                    className="click-scale flex h-6 w-6 items-center justify-center rounded-lg text-coral-soft hover:bg-coral-tint transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+                    className="click-scale flex h-6 w-6 items-center justify-center rounded-lg text-coral hover:bg-coral-tint transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                     title="Stop agent"
                     aria-label="Stop agent"
                     data-testid={`session-stop-${thread.id}`}
@@ -758,7 +758,7 @@ function SessionList({
                 >
                   <MoreIcon />
                 </button>
-                <span className={`text-[11.5px] tabular-nums ${isRunningHere ? 'text-coral-soft' : 'text-ink-faint'}`}>
+                <span className={`text-[11.5px] tabular-nums ${isRunningHere ? 'text-coral' : 'text-ink-faint'}`}>
                   {isRunningHere ? 'Running' : formatRelativeTime(thread.updatedAt ?? thread.lastActiveAt)}
                 </span>
               </span>
@@ -812,7 +812,7 @@ function ProjectEmptyRow({
         <button
           type="button"
           onClick={onNewSession}
-          className="rounded-md text-[12px] font-medium text-coral-soft hover:text-ink transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+          className="rounded-md text-[12px] font-medium text-coral hover:text-ink transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
         >
           Start one
         </button>
@@ -848,7 +848,7 @@ function SidebarRow({
     >
       <span
         className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors ${
-          primary ? 'bg-coral text-white shadow-[0_4px_12px_-4px_coral-tint]' : 'bg-canvas-hairline text-ink-muted group-hover:text-coral-soft'
+          primary ? 'bg-coral text-white shadow-[0_4px_12px_-4px_coral-tint]' : 'bg-canvas-hairline text-ink-muted group-hover:text-coral'
         }`}
       >
         {icon}

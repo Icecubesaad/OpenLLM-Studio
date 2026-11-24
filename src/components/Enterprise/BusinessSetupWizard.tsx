@@ -237,7 +237,7 @@ export function BusinessSetupWizard() {
                       className={cx(
                         'rounded-full border px-3 py-1.5 text-[12.5px] transition-colors',
                         choice?.kind === 'installed' && choice.name === model.name
-                          ? 'border-coral-tint bg-coral-tint text-coral-soft'
+                          ? 'border-coral-tint bg-coral-tint text-coral'
                           : 'border-hairline-strong bg-canvas-hairline text-ink-dim hover:text-ink',
                       )}
                     >
@@ -402,7 +402,7 @@ export function BusinessSetupWizard() {
                   <StatusPill tone="ok">Key created</StatusPill>
                   <Button size="sm" onClick={() => void copy(createdKey.key, 'Client key')}>Copy key</Button>
                 </div>
-                <code className="mt-3 block break-all rounded-lg bg-[rgba(0,0,0,0.3)] px-3 py-2 font-mono text-[12.5px] text-coral-soft">{createdKey.key}</code>
+                <code className="mt-3 block break-all rounded-lg bg-[rgba(0, 0, 0,0.3)] px-3 py-2 font-mono text-[12.5px] text-coral">{createdKey.key}</code>
                 <p className="mt-2 text-[12px] leading-relaxed text-ink-muted">
                   Shown once only · {createdKey.scopes.join(', ')} · fingerprint {shortHash(createdKey.id, 8, 4)}
                 </p>
@@ -476,7 +476,7 @@ export function BusinessSetupWizard() {
               className={cx(
                 'rounded-full border px-3 py-1.5 text-[12px] transition-colors',
                 step === i
-                  ? 'border-coral-tint bg-coral-tint text-coral-soft'
+                  ? 'border-coral-tint bg-coral-tint text-coral'
                   : complete[i]
                     ? 'border-hairline-strong bg-canvas-elevated text-signal'
                     : 'border-canvas-hairline bg-canvas-hairline text-ink-muted',

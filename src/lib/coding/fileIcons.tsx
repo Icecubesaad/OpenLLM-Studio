@@ -8,68 +8,68 @@ import type { CSSProperties } from 'react';
 type ExtMeta = { color: string; label: string };
 
 const EXT_META: Record<string, ExtMeta> = {
-  ts:   { color: '#3178C6', label: 'TS' },
-  tsx:  { color: '#3178C6', label: 'TSX' },
-  js:   { color: '#F0DB4F', label: 'JS' },
-  jsx:  { color: '#61DAFB', label: 'JSX' },
-  mjs:  { color: '#F0DB4F', label: 'JS' },
-  cjs:  { color: '#F0DB4F', label: 'JS' },
-  py:   { color: '#3776AB', label: 'PY' },
-  pyi:  { color: '#3776AB', label: 'PY' },
-  rs:   { color: '#DEA584', label: 'RS' },
-  go:   { color: '#00ADD8', label: 'GO' },
-  java: { color: '#E76F00', label: 'JV' },
-  kt:   { color: '#7F52FF', label: 'KT' },
-  cpp:  { color: '#00599C', label: 'C+' },
-  cc:   { color: '#00599C', label: 'C+' },
-  cxx:  { color: '#00599C', label: 'C+' },
-  c:    { color: '#A8B9CC', label: 'C' },
-  h:    { color: '#A8B9CC', label: 'H' },
-  hpp:  { color: '#00599C', label: 'H+' },
-  cs:   { color: '#178600', label: 'C#' },
-  rb:   { color: '#CC342D', label: 'RB' },
-  php:  { color: '#777BB4', label: 'PHP' },
-  swift:{ color: '#F05138', label: 'SW' },
-  dart: { color: '#00B4AB', label: 'DT' },
-  lua:  { color: '#000080', label: 'LUA' },
-  html: { color: '#E34C26', label: 'HTM' },
-  htm:  { color: '#E34C26', label: 'HTM' },
-  css:  { color: '#2965F1', label: 'CSS' },
-  scss: { color: '#CC6699', label: 'SCS' },
-  sass: { color: '#CC6699', label: 'SAS' },
-  less: { color: '#1D365D', label: 'LES' },
-  vue:  { color: '#41B883', label: 'VUE' },
-  svelte:{color: '#FF3E00', label: 'SV' },
-  astro:{ color: '#FF5D01', label: 'AST' },
-  json: { color: '#CBCB41', label: '{}' },
-  jsonc:{ color: '#CBCB41', label: '{}' },
-  yaml: { color: '#CB171E', label: 'YML' },
-  yml:  { color: '#CB171E', label: 'YML' },
-  toml: { color: '#9C4121', label: 'TOM' },
-  xml:  { color: '#0050B2', label: 'XML' },
-  md:   { color: '#519ABA', label: 'MD' },
-  mdx:  { color: '#519ABA', label: 'MDX' },
+  ts:   { color: '#6f6f6f', label: 'TS' },
+  tsx:  { color: '#6f6f6f', label: 'TSX' },
+  js:   { color: '#d5d5d5', label: 'JS' },
+  jsx:  { color: '#c3c3c3', label: 'JSX' },
+  mjs:  { color: '#d5d5d5', label: 'JS' },
+  cjs:  { color: '#d5d5d5', label: 'JS' },
+  py:   { color: '#6c6c6c', label: 'PY' },
+  pyi:  { color: '#6c6c6c', label: 'PY' },
+  rs:   { color: '#afafaf', label: 'RS' },
+  go:   { color: '#8b8b8b', label: 'GO' },
+  java: { color: '#808080', label: 'JV' },
+  kt:   { color: '#686868', label: 'KT' },
+  cpp:  { color: '#555555', label: 'C+' },
+  cc:   { color: '#555555', label: 'C+' },
+  cxx:  { color: '#555555', label: 'C+' },
+  c:    { color: '#b7b7b7', label: 'C' },
+  h:    { color: '#b7b7b7', label: 'H' },
+  hpp:  { color: '#555555', label: 'H+' },
+  cs:   { color: '#656565', label: 'C#' },
+  rb:   { color: '#555555', label: 'RB' },
+  php:  { color: '#7e7e7e', label: 'PHP' },
+  swift:{ color: '#717171', label: 'SW' },
+  dart: { color: '#8d8d8d', label: 'DT' },
+  lua:  { color: '#555555', label: 'LUA' },
+  html: { color: '#696969', label: 'HTM' },
+  htm:  { color: '#696969', label: 'HTM' },
+  css:  { color: '#626262', label: 'CSS' },
+  scss: { color: '#7f7f7f', label: 'SCS' },
+  sass: { color: '#7f7f7f', label: 'SAS' },
+  less: { color: '#555555', label: 'LES' },
+  vue:  { color: '#9b9b9b', label: 'VUE' },
+  svelte:{color: '#636363', label: 'SV' },
+  astro:{ color: '#797979', label: 'AST' },
+  json: { color: '#c1c1c1', label: '{}' },
+  jsonc:{ color: '#c1c1c1', label: '{}' },
+  yaml: { color: '#555555', label: 'YML' },
+  yml:  { color: '#555555', label: 'YML' },
+  toml: { color: '#555555', label: 'TOM' },
+  xml:  { color: '#555555', label: 'XML' },
+  md:   { color: '#8d8d8d', label: 'MD' },
+  mdx:  { color: '#8d8d8d', label: 'MDX' },
   txt:  { color: '#8a8a8a', label: 'TXT' },
-  sql:  { color: '#F29111', label: 'SQL' },
-  sh:   { color: '#89E051', label: 'SH' },
-  bash: { color: '#89E051', label: 'SH' },
-  zsh:  { color: '#89E051', label: 'SH' },
-  ps1:  { color: '#012456', label: 'PS' },
-  env:  { color: '#FFCB2D', label: 'ENV' },
-  gitignore: { color: '#F05032', label: 'GIT' },
-  gitattributes: { color: '#F05032', label: 'GIT' },
-  dockerignore: { color: '#2496ED', label: 'DKR' },
-  dockerfile:{ color: '#2496ED', label: 'DKR' },
+  sql:  { color: '#9c9c9c', label: 'SQL' },
+  sh:   { color: '#c3c3c3', label: 'SH' },
+  bash: { color: '#c3c3c3', label: 'SH' },
+  zsh:  { color: '#c3c3c3', label: 'SH' },
+  ps1:  { color: '#555555', label: 'PS' },
+  env:  { color: '#cbcbcb', label: 'ENV' },
+  gitignore: { color: '#707070', label: 'GIT' },
+  gitattributes: { color: '#707070', label: 'GIT' },
+  dockerignore: { color: '#848484', label: 'DKR' },
+  dockerfile:{ color: '#848484', label: 'DKR' },
   lock: { color: '#8a8a8a', label: 'LCK' },
   log:  { color: '#8a8a8a', label: 'LOG' },
-  png:  { color: '#A074C4', label: 'PNG' },
-  jpg:  { color: '#A074C4', label: 'JPG' },
-  jpeg: { color: '#A074C4', label: 'JPG' },
-  gif:  { color: '#A074C4', label: 'GIF' },
-  webp: { color: '#A074C4', label: 'WBP' },
-  svg:  { color: '#FFB13B', label: 'SVG' },
-  ico:  { color: '#A074C4', label: 'ICO' },
-  pdf:  { color: '#E74C3C', label: 'PDF' },
+  png:  { color: '#838383', label: 'PNG' },
+  jpg:  { color: '#838383', label: 'JPG' },
+  jpeg: { color: '#838383', label: 'JPG' },
+  gif:  { color: '#838383', label: 'GIF' },
+  webp: { color: '#838383', label: 'WBP' },
+  svg:  { color: '#b9b9b9', label: 'SVG' },
+  ico:  { color: '#838383', label: 'ICO' },
+  pdf:  { color: '#6c6c6c', label: 'PDF' },
   zip:  { color: '#8a8a8a', label: 'ZIP' },
   tar:  { color: '#8a8a8a', label: 'TAR' },
   gz:   { color: '#8a8a8a', label: 'GZ' },
@@ -77,29 +77,29 @@ const EXT_META: Record<string, ExtMeta> = {
   woff2:{ color: '#8a8a8a', label: 'FNT' },
   ttf:  { color: '#8a8a8a', label: 'FNT' },
   otf:  { color: '#8a8a8a', label: 'FNT' },
-  prisma:{ color: '#5A67D8', label: 'PRI' },
-  graphql:{ color: '#E10098', label: 'GQL' },
-  gql:  { color: '#E10098', label: 'GQL' },
+  prisma:{ color: '#6c6c6c', label: 'PRI' },
+  graphql:{ color: '#555555', label: 'GQL' },
+  gql:  { color: '#555555', label: 'GQL' },
 };
 
 // Special filenames (no extension or override by whole name)
 const FILENAME_META: Record<string, ExtMeta> = {
-  'package.json':      { color: '#8CC84B', label: 'NPM' },
-  'package-lock.json': { color: '#8CC84B', label: 'LCK' },
-  'tsconfig.json':     { color: '#3178C6', label: 'TS' },
-  'vite.config.ts':    { color: '#646CFF', label: 'VIT' },
-  'vite.config.js':    { color: '#646CFF', label: 'VIT' },
-  'cargo.toml':        { color: '#DEA584', label: 'CRG' },
-  'cargo.lock':        { color: '#DEA584', label: 'LCK' },
-  'readme.md':         { color: '#519ABA', label: 'MD' },
+  'package.json':      { color: '#b2b2b2', label: 'NPM' },
+  'package-lock.json': { color: '#b2b2b2', label: 'LCK' },
+  'tsconfig.json':     { color: '#6f6f6f', label: 'TS' },
+  'vite.config.ts':    { color: '#757575', label: 'VIT' },
+  'vite.config.js':    { color: '#757575', label: 'VIT' },
+  'cargo.toml':        { color: '#afafaf', label: 'CRG' },
+  'cargo.lock':        { color: '#afafaf', label: 'LCK' },
+  'readme.md':         { color: '#8d8d8d', label: 'MD' },
   'license':           { color: '#8a8a8a', label: 'LIC' },
-  'dockerfile':        { color: '#2496ED', label: 'DKR' },
-  '.env':              { color: '#FFCB2D', label: 'ENV' },
-  '.gitignore':        { color: '#F05032', label: 'GIT' },
-  '.eslintrc':         { color: '#4B32C3', label: 'ESL' },
-  '.prettierrc':       { color: '#56B3B4', label: 'PRT' },
-  'tailwind.config.js':{ color: '#38BDF8', label: 'TW' },
-  'tailwind.config.ts':{ color: '#38BDF8', label: 'TW' },
+  'dockerfile':        { color: '#848484', label: 'DKR' },
+  '.env':              { color: '#cbcbcb', label: 'ENV' },
+  '.gitignore':        { color: '#707070', label: 'GIT' },
+  '.eslintrc':         { color: '#555555', label: 'ESL' },
+  '.prettierrc':       { color: '#9f9f9f', label: 'PRT' },
+  'tailwind.config.js':{ color: '#a5a5a5', label: 'TW' },
+  'tailwind.config.ts':{ color: '#a5a5a5', label: 'TW' },
 };
 
 function getMeta(name: string | null | undefined): ExtMeta {
@@ -127,19 +127,19 @@ export function FileIcon({ name, path, size = 16, className = '', style }: FileI
   
   if (lower.endsWith('.html') || lower.endsWith('.htm')) {
     finalLabel = '</>';
-    finalColor = '#E34C26';
+    finalColor = '#696969';
     fontSize = size * 0.65;
   } else if (lower.endsWith('.css')) {
     finalLabel = '#';
-    finalColor = '#00E5FF';
+    finalColor = '#b6b6b6';
     fontSize = size * 0.8;
   } else if (lower.endsWith('.js') || lower.endsWith('.jsx')) {
     finalLabel = 'JS';
-    finalColor = '#F7DF1E';
+    finalColor = '#d6d6d6';
     fontSize = size * 0.65;
   } else if (lower.endsWith('.ts') || lower.endsWith('.tsx')) {
     finalLabel = 'TS';
-    finalColor = '#3178C6';
+    finalColor = '#6f6f6f';
     fontSize = size * 0.65;
   }
 
@@ -174,7 +174,7 @@ export function FolderIcon({ open = false, size = 16, className = '' }: { open?:
     >
       <path 
         d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z" 
-        fill={open ? "#e8e4dc" : "#888888"} 
+        fill={open ? "#e3e3e3" : "#888888"} 
       />
     </svg>
   );

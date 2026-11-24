@@ -1,9 +1,16 @@
 import { useEffect, useState } from 'react';
 import {
-  PERSONA_EMOJI_CHOICES,
   newPersonaId,
   type AgentPersona,
 } from '../../lib/coding/personas';
+
+function PersonaMark() {
+  return (
+    <svg className="w-4 h-4 shrink-0 text-coral" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75} aria-hidden="true">
+      <path strokeLinecap="round" strokeLinejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+    </svg>
+  );
+}
 
 interface PersonasDialogProps {
   open: boolean;
@@ -18,7 +25,7 @@ interface PersonasDialogProps {
  *
  * Edits happen on a draft copy; "Done" commits via onSave (the parent
  * persists through the save_personas command). Kept visually consistent
- * with the app's dark theme (#C15F3C accent).
+ * with the app's dark theme (#717171 accent).
  */
 export function PersonasDialog({ open, personas, onSave, onClose }: PersonasDialogProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -47,7 +54,6 @@ export function PersonasDialog({ open, personas, onSave, onClose }: PersonasDial
     setDraft({
       id: newPersonaId(),
       name: '',
-      emoji: '🤖',
       description: '',
       systemPromptExtra: '',
       createdAt: Date.now(),
@@ -120,7 +126,7 @@ export function PersonasDialog({ open, personas, onSave, onClose }: PersonasDial
                   key={persona.id}
                   className="flex items-center gap-3 px-3 py-2 rounded-xl border border-canvas-hairline hover:border-canvas-hairline-strong transition-colors"
                 >
-                  <span className="text-[16px]" aria-hidden>{persona.emoji}</span>
+                  <PersonaMark />
                   <div className="flex-1 min-w-0">
                     <div className="text-[13px] text-ink-soft truncate">{persona.name}</div>
                     {persona.description && (
@@ -137,7 +143,7 @@ export function PersonasDialog({ open, personas, onSave, onClose }: PersonasDial
                   <button
                     type="button"
                     onClick={() => remove(persona.id)}
-                    className="px-2 py-1 text-[11px] text-coral-soft hover:text-white rounded-lg hover:bg-accent-crail-tint transition-colors"
+                    className="px-2 py-1 text-[11px] text-coral hover:text-white rounded-lg hover:bg-accent-crail-tint transition-colors"
                     aria-label={`Delete persona ${persona.name}`}
                   >
                     Delete
@@ -156,29 +162,6 @@ export function PersonasDialog({ open, personas, onSave, onClose }: PersonasDial
         ) : (
           draft && (
             <div className="p-5 space-y-4">
-              {/* Emoji picker */}
-              <div>
-                <label className="block text-[11px] font-medium text-ink-muted mb-1.5">Icon</label>
-                <div className="flex flex-wrap gap-1">
-                  {PERSONA_EMOJI_CHOICES.map((emoji) => (
-                    <button
-                      key={emoji}
-                      type="button"
-                      onClick={() => setDraft({ ...draft, emoji })}
-                      aria-label={`Choose icon ${emoji}`}
-                      aria-pressed={draft.emoji === emoji}
-                      className={`w-8 h-8 flex items-center justify-center rounded-lg text-[16px] transition-colors ${
-                        draft.emoji === emoji
-                          ? 'bg-coral-tint ring-1 ring-coral'
-                          : 'hover:bg-canvas-hairline'
-                      }`}
-                    >
-                      {emoji}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
               <div>
                 <label htmlFor="persona-name" className="block text-[11px] font-medium text-ink-muted mb-1">Name</label>
                 <input

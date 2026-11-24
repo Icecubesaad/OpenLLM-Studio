@@ -325,7 +325,7 @@ export function McpServerForm({
               <div key={v.key} className="flex flex-col gap-0.5">
                 <label className="text-[10px] text-ink-muted flex items-center gap-1.5">
                   <span className="font-mono">{v.key}</span>
-                  {v.required && <span className="text-coral-soft">required</span>}
+                  {v.required && <span className="text-coral">required</span>}
                   {v.helpUrl && (
                     <a
                       href={v.helpUrl}
@@ -366,7 +366,7 @@ export function McpServerForm({
         )}
 
         {error && (
-          <div role="alert" className="text-[11px] text-coral-soft font-mono">{error}</div>
+          <div role="alert" className="text-[11px] text-coral font-mono">{error}</div>
         )}
 
         <div className="flex items-center gap-2 mt-1">
@@ -383,7 +383,7 @@ export function McpServerForm({
               type="button"
               onClick={handleDelete}
               disabled={busy}
-              className="click-scale px-3 py-1 bg-transparent border border-coral-strong text-[#ff9999] hover:bg-coral-tint rounded text-[11px] font-medium transition-colors disabled:opacity-50"
+              className="click-scale px-3 py-1 bg-transparent border border-coral-strong text-[#afafaf] hover:bg-coral-tint rounded text-[11px] font-medium transition-colors disabled:opacity-50"
             >
               Delete
             </button>

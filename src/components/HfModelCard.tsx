@@ -24,7 +24,7 @@ export function HfModelCard({ model, onSelect, isSelected, hardware }: HfModelCa
       ? { label: 'Fits this computer', cls: 'text-signal' }
       : needGb <= (hardware?.ram_gb ?? 0) * 0.8
         ? { label: 'Runs on CPU, slower', cls: 'text-warning' }
-        : { label: 'Too large for this computer', cls: 'text-coral-soft' }
+        : { label: 'Too large for this computer', cls: 'text-coral' }
     : null;
 
   return (

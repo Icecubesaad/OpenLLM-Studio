@@ -30,7 +30,7 @@ function JsonNode({ value, depth = 0 }: { value: unknown; depth?: number }): Rea
   if (value === null || value === undefined) return <span className="text-ink-faint">—</span>;
   if (typeof value === 'string') return <span className="break-words text-ink-soft">{value}</span>;
   if (typeof value === 'number' || typeof value === 'boolean') {
-    return <span className="font-mono tabular-nums text-coral-soft">{String(value)}</span>;
+    return <span className="font-mono tabular-nums text-coral">{String(value)}</span>;
   }
   if (depth > 4) return <span className="font-mono text-[12px] text-ink-faint">[nested value]</span>;
   if (Array.isArray(value)) {

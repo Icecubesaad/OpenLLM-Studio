@@ -79,10 +79,10 @@ export function RiskTierStep({ intake, artifact, status, error, onRun }: Props) 
         </p>
         {record.review_json && (
           <details className="mt-3">
-            <summary className="cursor-pointer text-[12.5px] text-coral-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral">
+            <summary className="cursor-pointer text-[12.5px] text-coral focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral">
               View recorded decision
             </summary>
-            <pre className="mt-2 max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-[rgba(0,0,0,0.3)] p-3 font-mono text-[12px] text-ink-muted">
+            <pre className="mt-2 max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-[rgba(0, 0, 0,0.3)] p-3 font-mono text-[12px] text-ink-muted">
               {record.review_json}
             </pre>
           </details>

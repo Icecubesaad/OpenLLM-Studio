@@ -248,13 +248,13 @@ export function SettingsPage() {
                 onKeyDown={(e) => handleTabKeyDown(e, i)}
                 className={cx(
                   'row-soft flex shrink-0 items-center gap-3 whitespace-nowrap px-2.5 py-2 text-[14px] transition-colors focus-visible:rounded-xl motion-reduce:transition-none min-[1100px]:w-full',
-                  active ? 'font-medium text-ink shadow-[inset_0_0_0_1px_coral-tint]' : 'text-ink-dim hover:text-ink',
+                  active ? 'font-medium text-ink' : 'text-ink-dim hover:text-ink',
                 )}
               >
                 <span
                   className={cx(
                     'flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] transition-colors',
-                    active ? 'bg-coral-tint text-coral-soft' : 'bg-canvas-hairline text-ink-muted',
+                    active ? 'border-l-2 border-coral bg-canvas-surface font-medium text-ink' : 'text-ink-muted hover:bg-canvas-hairline hover:text-ink',
                   )}
                 >
                   <svg className="h-[18px] w-[18px]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8} aria-hidden="true">
@@ -415,8 +415,8 @@ export function SettingsPage() {
                         className={cx(
                           'rounded-full border px-3.5 py-1.5 text-[12.5px] transition-colors focus-visible:rounded-full motion-reduce:transition-none',
                           active
-                            ? 'border-coral-tint bg-coral-tint text-coral-soft'
-                            : 'border-canvas-hairline bg-canvas-hairline text-ink-muted hover:text-ink',
+                            ? 'border-coral bg-canvas-surface font-medium text-ink'
+                            : 'border-canvas-hairline bg-canvas-raised text-ink-muted hover:text-ink',
                         )}
                       >
                         {section.label}

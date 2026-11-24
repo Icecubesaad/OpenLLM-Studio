@@ -6,8 +6,8 @@ interface ErrorBannerProps {
 
 export function ErrorBanner({ message, onDismiss, onRetry }: ErrorBannerProps) {
   return (
-    <div role="alert" className="flex items-start gap-3 rounded-[10px] border border-coral-soft/30 bg-coral-soft/[0.07] px-4 py-3">
-      <svg className="mt-0.5 h-[18px] w-[18px] shrink-0 text-coral-soft" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <div role="alert" className="flex items-start gap-3 rounded-[10px] border border-coral-soft/30 bg-coral/[0.07] px-4 py-3">
+      <svg className="mt-0.5 h-[18px] w-[18px] shrink-0 text-coral" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <path d="M12 8v5m0 3.5h.01M12 3.5l9 16H3l9-16Z" />
       </svg>
       <p className="min-w-0 flex-1 break-words text-[13px] leading-relaxed text-ink">{message}</p>

@@ -53,14 +53,14 @@ export function ModelCard({ model, isInstalled, downloadProgress, onDownload, on
               <button
                 type="button"
                 onClick={() => onDelete(model.name)}
-                className="flex-1 rounded-md border border-canvas-hairline-strong px-4 py-2 text-[13px] text-ink-soft transition-colors hover:text-coral-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+                className="flex-1 rounded-md border border-canvas-hairline-strong px-4 py-2 text-[13px] text-ink-soft transition-colors hover:text-coral focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
               >
                 Delete
               </button>
               <button
                 type="button"
                 onClick={handleUseInChat}
-                className="rounded-md bg-coral px-4 py-2 text-[13px] font-medium text-ink transition-colors hover:bg-coral-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral-soft"
+                className="rounded-md bg-coral px-4 py-2 text-[13px] font-medium text-ink transition-colors hover:bg-coral-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral"
                 title="Use in chat"
                 aria-label="Use in chat"
               >
@@ -71,7 +71,7 @@ export function ModelCard({ model, isInstalled, downloadProgress, onDownload, on
             <button
               type="button"
               onClick={() => onDownload(model.name)}
-              className="w-full rounded-md bg-coral px-4 py-2 text-[13px] font-medium text-ink transition-colors hover:bg-coral-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral-soft"
+              className="w-full rounded-md bg-coral px-4 py-2 text-[13px] font-medium text-ink transition-colors hover:bg-coral-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral"
             >
               Download
             </button>

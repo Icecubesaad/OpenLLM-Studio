@@ -25,7 +25,6 @@ vi.mock('../tauriInvoke', () => ({
 const makePersona = (overrides: Partial<AgentPersona> = {}): AgentPersona => ({
   id: 'p1',
   name: 'Reviewer',
-  emoji: '🔍',
   description: 'Code review mode',
   systemPromptExtra: 'You are a meticulous code reviewer.',
   createdAt: Date.now(),

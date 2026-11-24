@@ -142,7 +142,7 @@ export function ClusterOverviewPanel({ workers, enabled, loading, onToggleEnable
                         </span>
                       </div>
                       <div
-                        className="h-1.5 overflow-hidden rounded-full bg-[rgba(250,249,245,0.1)]"
+                        className="h-1.5 overflow-hidden rounded-full bg-[rgba(248, 248, 248,0.1)]"
                         role="meter"
                         aria-label="Free VRAM"
                         aria-valuemin={0}

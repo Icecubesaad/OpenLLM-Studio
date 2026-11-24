@@ -77,9 +77,9 @@ export function IconTile({
   const icon = size === "lg" ? 26 : size === "sm" ? 17 : 21;
   const look =
     tone === "coral"
-      ? "bg-[linear-gradient(180deg,rgba(193,95,60,0.26),rgba(193,95,60,0.1))] text-[#e9a58b] shadow-[inset_0_1px_0_rgba(255,255,255,0.1),0_8px_18px_-10px_rgba(193,95,60,0.7)] ring-1 ring-inset ring-coral/25"
+      ? "bg-white/[0.10] text-ink ring-1 ring-inset ring-white/20"
       : tone === "ok"
-        ? "bg-[linear-gradient(180deg,rgba(122,192,144,0.2),rgba(122,192,144,0.08))] text-signal ring-1 ring-inset ring-signal/25"
+        ? "bg-white/[0.06] text-ink-soft ring-1 ring-inset ring-white/[0.12]"
         : "bg-white/[0.06] text-ink-soft ring-1 ring-inset ring-white/[0.07]";
   return (
     <span className={cx("flex flex-none items-center justify-center", box, look, className)}>

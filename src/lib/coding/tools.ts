@@ -503,7 +503,7 @@ export const CODING_TOOLS: ToolDefinition[] = [
       'Return the symbols that call the given symbol. Useful for impact analysis and finding usages.',
     systemMessageDescription: {
       prefix: 'To find who calls a function, use get_callers with the symbol ID or name returned by find_symbol.',
-      exampleArgs: [['symbol_id', 'src/utils.ts#add@3:16'], ['name', 'add']],
+      exampleArgs: [['symbol_id', 'src/utils.ts#d2d2d2@3:16'], ['name', 'add']],
     },
     parameters: {
       symbol_id: {
@@ -566,7 +566,7 @@ export const CODING_TOOLS: ToolDefinition[] = [
       'Compute the blast radius around one or more symbols: all symbols reachable via calls, imports, inheritance, and containment up to a depth limit.',
     systemMessageDescription: {
       prefix: 'To assess the impact of changing a symbol, use blast_radius with symbol IDs or names.',
-      exampleArgs: [['symbol_ids', 'src/utils.ts#add@3:16'], ['depth', '2']],
+      exampleArgs: [['symbol_ids', 'src/utils.ts#d2d2d2@3:16'], ['depth', '2']],
     },
     parameters: {
       symbol_ids: {

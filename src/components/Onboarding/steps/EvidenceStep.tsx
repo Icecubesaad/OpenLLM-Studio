@@ -59,7 +59,7 @@ export function EvidenceStep({
         <dl className="mt-3 grid gap-2 sm:grid-cols-2">
           <div>
             <dt className="text-[12px] text-ink-muted">Signature</dt>
-            <dd className="mt-1 font-mono text-[12.5px] text-coral-soft" data-testid="pas-receipt-signature">
+            <dd className="mt-1 font-mono text-[12.5px] text-coral" data-testid="pas-receipt-signature">
               {shortHash(receipt.signature, 12, 8)}
             </dd>
           </div>

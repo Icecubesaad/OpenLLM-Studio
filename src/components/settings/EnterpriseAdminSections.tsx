@@ -167,7 +167,7 @@ export function AirGapSection() {
                   )}
                 </div>
               </Field>
-              {probeError && <p role="alert" className="mt-2 text-[12.5px] text-coral-soft">{probeError}</p>}
+              {probeError && <p role="alert" className="mt-2 text-[12.5px] text-coral">{probeError}</p>}
             </div>
           </>
         )}
@@ -615,7 +615,7 @@ export function ItAdminSection() {
                 className="font-mono text-[12px]"
                 aria-invalid={deployError ? true : undefined}
               />
-              {deployError && <p role="alert" className="mt-1.5 text-[12.5px] text-coral-soft">{deployError}</p>}
+              {deployError && <p role="alert" className="mt-1.5 text-[12.5px] text-coral">{deployError}</p>}
               <div className="mt-3 flex flex-wrap items-center gap-3">
                 <Button onClick={() => void handleLoadDeploy()} loading={loadingDeploy}>
                   Load current config

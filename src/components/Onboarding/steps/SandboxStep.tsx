@@ -53,7 +53,7 @@ export function SandboxStep({ createdKey, status, error, onCreate, onCopy }: Pro
             Shown once only. Copy it before you leave this step.
           </p>
           <code
-            className="mt-3 block break-all rounded-lg bg-[rgba(0,0,0,0.3)] px-3 py-2 font-mono text-[12.5px] text-coral-soft"
+            className="mt-3 block break-all rounded-lg bg-[rgba(0, 0, 0,0.3)] px-3 py-2 font-mono text-[12.5px] text-coral"
             data-testid="pas-sandbox-key"
           >
             {createdKey.key}

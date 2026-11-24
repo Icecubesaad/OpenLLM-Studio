@@ -743,7 +743,7 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
                         Loading diff…
                       </div>
                     ) : resolvedDiffError ? (
-                      <div className="p-4 text-[12px] text-coral-soft">
+                      <div className="p-4 text-[12px] text-coral">
                         Failed to load diff: {resolvedDiffError}
                       </div>
                     ) : activeEdit ? (
@@ -759,7 +759,7 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
                               if ('editId' in view && onRejectEdit) onRejectEdit(view.editId);
                               else void onUndoAll();
                             }}
-                            className="w-full px-3 py-1.5 text-[12px] font-medium rounded-lg bg-canvas-hairline text-ink-muted hover:text-ink hover:bg-[rgba(250,249,245,0.1)] border border-canvas-hairline transition-colors"
+                            className="w-full px-3 py-1.5 text-[12px] font-medium rounded-lg bg-canvas-hairline text-ink-muted hover:text-ink hover:bg-[rgba(248, 248, 248,0.1)] border border-canvas-hairline transition-colors"
                           >
                             {'editId' in view && onRejectEdit ? 'Undo this file' : 'Undo all changes'}
                           </button>
@@ -943,7 +943,7 @@ function AgentInspectorCards({
             </div>
             <span className="text-[11px] font-mono tabular-nums">
               <span className="text-signal">+{totalAdded.toLocaleString()}</span>{' '}
-              <span className="text-coral-soft">-{totalRemoved.toLocaleString()}</span>
+              <span className="text-coral">-{totalRemoved.toLocaleString()}</span>
             </span>
           </button>
 
@@ -1016,7 +1016,7 @@ function AgentInspectorCards({
           </button>
 
           {branchError && (
-            <p role="alert" className="px-2.5 py-1.5 text-[11px] text-coral-soft leading-relaxed">
+            <p role="alert" className="px-2.5 py-1.5 text-[11px] text-coral leading-relaxed">
               {branchError}
             </p>
           )}
@@ -1282,7 +1282,7 @@ function SourcesPanel({
               <button
                 type="button"
                 onClick={() => onRemoveContextFile?.(path)}
-                className="shrink-0 p-1 rounded-md text-ink-faint hover:text-coral-soft hover:bg-accent-crail-tint transition-colors"
+                className="shrink-0 p-1 rounded-md text-ink-faint hover:text-coral hover:bg-accent-crail-tint transition-colors"
                 title={`Remove ${path}`}
               >
                 <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
@@ -1322,7 +1322,7 @@ function ReviewPanel({
         <span className="text-[11px] text-ink-muted">Changes</span>
         <span className="text-[11px] font-mono tabular-nums">
           <span className="text-signal">+{totalAdded.toLocaleString()}</span>{' '}
-          <span className="text-coral-soft">-{totalRemoved.toLocaleString()}</span>
+          <span className="text-coral">-{totalRemoved.toLocaleString()}</span>
         </span>
       </div>
 
@@ -1331,7 +1331,7 @@ function ReviewPanel({
           type="button"
           disabled={pendingEdits.length === 0}
           onClick={() => void onUndoAll?.()}
-          className="flex-1 px-2.5 py-1.5 text-[11px] font-medium rounded-lg bg-canvas-hairline text-ink-muted hover:text-ink hover:bg-[rgba(250,249,245,0.1)] border border-canvas-hairline disabled:opacity-40 transition-colors"
+          className="flex-1 px-2.5 py-1.5 text-[11px] font-medium rounded-lg bg-canvas-hairline text-ink-muted hover:text-ink hover:bg-[rgba(248, 248, 248,0.1)] border border-canvas-hairline disabled:opacity-40 transition-colors"
         >
           Undo all
         </button>
@@ -1389,7 +1389,7 @@ function ReviewPanel({
               </div>
               <span className="text-[10px] font-mono tabular-nums shrink-0">
                 <span className="text-signal">+{edit.addedLines}</span>{' '}
-                <span className="text-coral-soft">-{edit.removedLines}</span>
+                <span className="text-coral">-{edit.removedLines}</span>
               </span>
             </button>
           );

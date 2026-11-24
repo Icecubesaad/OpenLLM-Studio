@@ -138,7 +138,7 @@ export function ClusterModelPicker({
 
           {error && (
             <div className="rounded-xl border border-coral-tint bg-coral-tint p-4">
-              <p className="text-xs text-coral-soft">{error}</p>
+              <p className="text-xs text-coral">{error}</p>
             </div>
           )}
 
@@ -155,7 +155,7 @@ export function ClusterModelPicker({
                   </span>
                   <span
                     className={`text-sm font-semibold ${
-                      hasEnoughVram ? 'text-signal' : 'text-coral-soft'
+                      hasEnoughVram ? 'text-signal' : 'text-coral'
                     }`}
                   >
                     {formatVramGb(totalFreeVramGb)}
@@ -164,7 +164,7 @@ export function ClusterModelPicker({
                 <div className="mt-2 h-1.5 w-full rounded-full bg-canvas-raised overflow-hidden">
                   <div
                     className={`h-full rounded-full transition-all ${
-                      hasEnoughVram ? 'bg-signal' : 'bg-coral-soft'
+                      hasEnoughVram ? 'bg-signal' : 'bg-coral'
                     }`}
                     style={{
                       width: `${Math.min(

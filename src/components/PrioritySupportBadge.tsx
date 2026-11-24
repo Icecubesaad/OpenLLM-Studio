@@ -14,7 +14,7 @@ export function PrioritySupportBadge() {
     <button
       type="button"
       onClick={() => openExternalUrl(`mailto:${SUPPORT_EMAIL}?subject=${subject}`)}
-      className="chip cursor-pointer transition-colors hover:bg-[rgba(250,249,245,0.1)] hover:text-ink focus-visible:rounded-full"
+      className="chip cursor-pointer transition-colors hover:bg-[rgba(248, 248, 248,0.1)] hover:text-ink focus-visible:rounded-full"
     >
       Priority support
     </button>

@@ -309,7 +309,7 @@ export function AddWorkerModal({ isOpen, onClose, onAdded }: AddWorkerModalProps
       {phase === 'connected' && addedWorker && (
         <div className="space-y-4 rounded-xl border border-canvas-hairline bg-canvas-raised p-5">
           <div className="flex items-start gap-3">
-            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[rgba(95,211,179,0.12)] text-signal">
+            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[rgba(184, 184, 184,0.12)] text-signal">
               <svg
                 className="h-4 w-4"
                 viewBox="0 0 24 24"
@@ -512,7 +512,7 @@ export function AddWorkerModal({ isOpen, onClose, onAdded }: AddWorkerModalProps
               </div>
 
               {manualError && (
-                <p className="text-xs text-coral-soft">{manualError}</p>
+                <p className="text-xs text-coral">{manualError}</p>
               )}
 
               <button

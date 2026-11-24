@@ -317,7 +317,7 @@ export function EvidenceTemplatesPanel() {
                       </button>
                       <button
                         type="button"
-                        className="mt-2 text-[12px] text-coral-soft underline underline-offset-2"
+                        className="mt-2 text-[12px] text-coral underline underline-offset-2"
                         data-testid="evidence-template-edit"
                         onClick={() => startEdit(template)}
                       >
@@ -448,7 +448,7 @@ export function EvidenceTemplatesPanel() {
                         </div>
                         <pre
                           data-testid="evidence-template-section-data"
-                          className="mt-2 max-h-64 overflow-auto rounded-xl bg-[rgba(0,0,0,0.3)] p-3 font-mono text-[12px] leading-relaxed text-ink-soft"
+                          className="mt-2 max-h-64 overflow-auto rounded-xl bg-[rgba(0, 0, 0,0.3)] p-3 font-mono text-[12px] leading-relaxed text-ink-soft"
                         >
                           {JSON.stringify(section.data, null, 2)}
                         </pre>

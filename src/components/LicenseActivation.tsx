@@ -342,7 +342,7 @@ export function LicenseActivation() {
                   <ul className="mt-2 grid gap-x-5 gap-y-1.5 sm:grid-cols-2">
                     {PLAN_INCLUDES[plan].slice(0, 6).map((line) => (
                       <li key={line} className="flex items-start gap-2 text-[13px] leading-snug text-ink-dim">
-                        <CheckIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-coral-soft" />
+                        <CheckIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-coral" />
                         {line}
                       </li>
                     ))}

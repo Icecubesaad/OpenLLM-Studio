@@ -70,8 +70,8 @@ export function EngineStrip({ modelId, isLocal, usedTokens, budget, running = fa
   const identity = useMemo(() => parseModelIdentity(modelId), [modelId]);
   const tps = useRecentSpeed(modelId, running);
   const pct = budget > 0 ? Math.min(100, Math.max(0, (usedTokens / budget) * 100)) : 0;
-  const tone = pct >= 85 ? 'text-coral-soft' : pct >= 70 ? 'text-warning' : 'text-ink-muted';
-  const bar = pct >= 85 ? 'bg-coral-soft' : pct >= 70 ? 'bg-warning' : 'bg-coral';
+  const tone = pct >= 85 ? 'text-coral' : pct >= 70 ? 'text-warning' : 'text-ink-muted';
+  const bar = pct >= 85 ? 'bg-coral' : pct >= 70 ? 'bg-warning' : 'bg-coral';
   if (!identity.name) return null;
 
   const chip = 'inline-flex shrink-0 items-center gap-1.5 rounded-full bg-canvas-hairline px-2.5 py-1';

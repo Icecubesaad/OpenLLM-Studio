@@ -92,7 +92,7 @@ export function PlanTodoCard({ items, rawArgs, status, resultContent, planStatus
       } : undefined}
     >
       <div className="flex items-center gap-2.5 px-4 py-3">
-        <svg className="w-4 h-4 text-coral-soft" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg className="w-4 h-4 text-coral" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
         </svg>
         <span className="text-[13.5px] font-semibold text-ink">
@@ -115,7 +115,7 @@ export function PlanTodoCard({ items, rawArgs, status, resultContent, planStatus
           </svg>
         )}
         {isFailed && (
-          <svg className="w-3 h-3 text-coral-soft ml-auto" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <svg className="w-3 h-3 text-coral ml-auto" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
           </svg>
         )}
@@ -130,11 +130,17 @@ export function PlanTodoCard({ items, rawArgs, status, resultContent, planStatus
                 ? 'bg-coral-tint text-coral'
                 : 'border border-canvas-hairline-strong text-transparent'
             }`}>
-              {item.done ? '✓' : item.inProgress ? '•' : ''}
+              {item.done ? (
+                <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5} aria-hidden="true">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                </svg>
+              ) : item.inProgress ? (
+                <span className="h-1.5 w-1.5 rounded-full bg-current" />
+              ) : null}
             </span>
             <span className={`text-[13.5px] leading-relaxed ${
               item.done
-                ? 'text-ink-muted line-through decoration-[rgba(160,157,150,0.5)]'
+                ? 'text-ink-muted line-through decoration-[rgba(156, 156, 156,0.5)]'
                 : item.inProgress
                 ? 'text-ink-soft font-medium'
                 : 'text-ink-muted'

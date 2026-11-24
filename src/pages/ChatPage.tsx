@@ -268,7 +268,7 @@ export function ChatPage({ dbPath }: ChatPageProps) {
                             <button
                               type="button"
                               onClick={() => void handleDeleteConversation(conversation.id)}
-                              className="rounded px-2 py-1 text-[12px] font-medium text-coral-soft hover:bg-accent-crail-tint focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral-soft"
+                              className="rounded px-2 py-1 text-[12px] font-medium text-coral hover:bg-accent-crail-tint focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                               autoFocus
                             >
                               Delete
@@ -301,7 +301,7 @@ export function ChatPage({ dbPath }: ChatPageProps) {
                             title="Delete chat"
                             aria-label={`Delete ${conversation.title}`}
                             onClick={() => setPendingDeleteId(conversation.id)}
-                            className="absolute right-1 flex h-6 w-6 items-center justify-center rounded text-ink-faint opacity-0 transition-opacity hover:bg-accent-crail-tint hover:text-coral-soft focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral group-hover:opacity-100"
+                            className="absolute right-1 flex h-6 w-6 items-center justify-center rounded text-ink-faint opacity-0 transition-opacity hover:bg-accent-crail-tint hover:text-coral focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral group-hover:opacity-100"
                           >
                             <svg className="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8} aria-hidden="true">
                               <path strokeLinecap="round" strokeLinejoin="round" d="M4 7h16M10 11v6m4-6v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3" />

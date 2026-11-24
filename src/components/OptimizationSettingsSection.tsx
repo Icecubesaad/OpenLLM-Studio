@@ -250,7 +250,7 @@ export function OptimizationSettingsSection({ settings: rawSettings, hardwareInf
                     'h-8 rounded-full px-3.5 font-mono text-[12px] tabular-nums transition-colors focus-visible:rounded-full motion-reduce:transition-none disabled:opacity-50',
                     settings.num_ctx === n
                       ? 'bg-coral-tint text-ink shadow-[inset_0_0_0_1px_coral-tint]'
-                      : 'bg-canvas-hairline text-ink-dim hover:bg-[rgba(250,249,245,0.1)] hover:text-ink',
+                      : 'bg-canvas-hairline text-ink-dim hover:bg-[rgba(248, 248, 248,0.1)] hover:text-ink',
                   )}
                 >
                   {formatTokens(n)}

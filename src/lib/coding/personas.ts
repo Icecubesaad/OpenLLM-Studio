@@ -17,8 +17,8 @@ import { invoke } from '../tauriInvoke';
 export interface AgentPersona {
   id: string;
   name: string;
-  /** Single emoji shown next to the persona name in the picker. */
-  emoji: string;
+  /** Legacy stored value. No longer set or shown by the persona UI. */
+  emoji?: string;
   description: string;
   /** Extra instructions appended to the assembled system prompt. */
   systemPromptExtra: string;
@@ -28,12 +28,6 @@ export interface AgentPersona {
   disabledSkillIds?: string[];
   createdAt: number;
 }
-
-/** Static emoji set offered by the manage dialog's picker. */
-export const PERSONA_EMOJI_CHOICES = [
-  '🤖', '🧠', '⚡', '🎯', '🐛', '📚', '🎨', '🔧',
-  '🚀', '🛡️', '📊', '🧪', '💡', '🗂️', '🦉', '🐙',
-] as const;
 
 /**
  * Append a persona's extra instructions to a base system prompt.

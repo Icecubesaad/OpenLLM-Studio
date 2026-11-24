@@ -164,7 +164,7 @@ export function SemanticSearchPanel({ dbPath, workspacePath: initialWorkspacePat
         </div>
 
         {error && (
-          <div className="text-sm text-coral bg-[rgba(239,68,68,0.08)] px-3 py-2 rounded-lg" data-testid="semantic-search-error">
+          <div className="text-sm text-coral bg-[rgba(104, 104, 104,0.08)] px-3 py-2 rounded-lg" data-testid="semantic-search-error">
             {error}
           </div>
         )}

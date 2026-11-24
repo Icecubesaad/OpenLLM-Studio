@@ -165,7 +165,7 @@ describe('Fix 3: File tree cache', () => {
     let callCount = 0;
     const { result, cache } = getOrBuildFileTree(null, '/project', () => {
       callCount++;
-      return '📁 src\n  📄 index.ts';
+      return 'D src\n  F index.ts';
     });
     expect(callCount).toBe(1);
     expect(result).toContain('src');
@@ -174,13 +174,13 @@ describe('Fix 3: File tree cache', () => {
 
   it('returns cached value on second access without calling buildFn', () => {
     let callCount = 0;
-    const buildFn = () => { callCount++; return '📁 src'; };
+    const buildFn = () => { callCount++; return 'D src'; };
 
     const { cache: cache1 } = getOrBuildFileTree(null, '/project', buildFn);
     const { result: result2 } = getOrBuildFileTree(cache1, '/project', buildFn);
 
     expect(callCount).toBe(1); // only called once
-    expect(result2).toBe('📁 src');
+    expect(result2).toBe('D src');
   });
 
   it('rebuilds when workspace root changes', () => {

@@ -32,7 +32,7 @@ function statusMeta(status: SubagentActivity['status']) {
     case 'completed':
       return { label: 'Completed', dot: 'bg-signal', text: 'text-signal', tint: 'border-canvas-hairline bg-canvas-hairline' };
     default:
-      return { label: 'Failed', dot: 'bg-coral-soft', text: 'text-coral-soft', tint: 'border-hairline-coral bg-accent-crail-tint' };
+      return { label: 'Failed', dot: 'bg-coral', text: 'text-coral', tint: 'border-hairline-coral bg-accent-crail-tint' };
   }
 }
 
@@ -49,11 +49,11 @@ function ToolCallRow({ call }: { call: SubagentToolCall }) {
       {running ? (
         <Spinner className="w-3 h-3 text-ink-muted flex-shrink-0" />
       ) : failed ? (
-        <svg className="w-3 h-3 text-coral-soft flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2} aria-hidden="true"><path strokeLinecap="round" d="m6 6 12 12M18 6 6 18" /></svg>
+        <svg className="w-3 h-3 text-coral flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2} aria-hidden="true"><path strokeLinecap="round" d="m6 6 12 12M18 6 6 18" /></svg>
       ) : (
         <svg className="w-3 h-3 text-signal flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2} aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" d="m5 13 4 4L19 7" /></svg>
       )}
-      <span className={cn('flex-shrink-0', failed ? 'text-coral-soft' : running ? 'text-ink-muted' : 'text-ink-muted')}>{call.name}</span>
+      <span className={cn('flex-shrink-0', failed ? 'text-coral' : running ? 'text-ink-muted' : 'text-ink-muted')}>{call.name}</span>
       {call.summary && <span className="text-ink-faint truncate min-w-0" title={call.summary}>{call.summary}</span>}
     </div>
   );
@@ -64,7 +64,7 @@ function reviewMeta(review: SubagentWorktreeReview) {
     case 'pending':
       return { label: 'Pending review', text: 'text-ink-muted', border: 'border-canvas-hairline-strong', background: 'bg-canvas-hairline' };
     case 'blocked':
-      return { label: 'Blocked', text: 'text-coral-soft', border: 'border-hairline-coral', background: 'bg-accent-crail-tint' };
+      return { label: 'Blocked', text: 'text-coral', border: 'border-hairline-coral', background: 'bg-accent-crail-tint' };
     case 'merged':
       return { label: 'Merged', text: 'text-signal', border: 'border-hairline-strong', background: 'bg-canvas-elevated' };
     case 'discarded':
@@ -162,8 +162,8 @@ function SubagentCard({ activity, onOpenFile }: { activity: SubagentActivity; on
           <div className="flex items-center gap-1.5 text-[11px] text-ink-faint"><ClockIcon /><span>{formatElapsed(activity.startedAt, activity.endedAt)}</span></div>
           {activity.resultPreview && (
             <div className={cn('rounded-cta p-2 border', activity.status === 'failed' ? 'border-hairline-coral bg-accent-crail-tint' : 'border-canvas-hairline bg-canvas-hairline')}>
-              <p className={cn('text-[11px] mb-1', activity.status === 'failed' ? 'text-coral-soft' : 'text-ink-faint')}>{activity.status === 'failed' ? 'Error' : 'Result'}</p>
-              <p className={cn('text-[12px] whitespace-pre-wrap break-words line-clamp-6', activity.status === 'failed' ? 'text-coral-soft' : 'text-ink-soft')}>{activity.resultPreview}</p>
+              <p className={cn('text-[11px] mb-1', activity.status === 'failed' ? 'text-coral' : 'text-ink-faint')}>{activity.status === 'failed' ? 'Error' : 'Result'}</p>
+              <p className={cn('text-[12px] whitespace-pre-wrap break-words line-clamp-6', activity.status === 'failed' ? 'text-coral' : 'text-ink-soft')}>{activity.resultPreview}</p>
             </div>
           )}
           {review && reviewStyle && (
@@ -199,7 +199,7 @@ function SubagentCard({ activity, onOpenFile }: { activity: SubagentActivity; on
                 <p className="text-[11px] text-ink-muted">No safe file list is available; changes remain isolated.</p>
               )}
               {review.reason && review.status !== 'pending' && (
-                <p className={cn('text-[11px] break-words', review.status === 'blocked' ? 'text-coral-soft' : 'text-ink-faint')}>
+                <p className={cn('text-[11px] break-words', review.status === 'blocked' ? 'text-coral' : 'text-ink-faint')}>
                   {review.reason}
                 </p>
               )}
@@ -219,13 +219,13 @@ function SubagentCard({ activity, onOpenFile }: { activity: SubagentActivity; on
                     onClick={() => void runReviewAction('discard')}
                     disabled={reviewAction !== null}
                     aria-busy={reviewAction === 'discard'}
-                    className="rounded-cta border border-hairline-coral px-2 py-1 text-[11px] text-coral-soft hover:bg-accent-crail-tint disabled:opacity-50"
+                    className="rounded-cta border border-hairline-coral px-2 py-1 text-[11px] text-coral hover:bg-accent-crail-tint disabled:opacity-50"
                   >
                     {reviewAction === 'discard' ? 'Discarding…' : 'Discard'}
                   </button>
                 </div>
               )}
-              {reviewError && <p className="text-[11px] text-coral-soft break-words">{reviewError}</p>}
+              {reviewError && <p className="text-[11px] text-coral break-words">{reviewError}</p>}
             </section>
           )}
         </div>
@@ -292,7 +292,7 @@ export function SubagentsPanel({ sessionId, onOpenFile }: SubagentsPanelProps) {
           <div className="flex items-center gap-3 min-w-0 text-[12px]" aria-live="polite">
             {running > 0 && <span className="text-ink-soft flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-coral motion-safe:animate-pulse" />{running} running</span>}
             {completed > 0 && <span className="text-ink-muted">{completed} done</span>}
-            {failed > 0 && <span className="text-coral-soft">{failed} failed</span>}
+            {failed > 0 && <span className="text-coral">{failed} failed</span>}
           </div>
         </header>
       )}

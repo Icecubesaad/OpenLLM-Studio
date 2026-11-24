@@ -38,14 +38,14 @@ export function PendingEditsList({
         <div className="flex items-center gap-1">
           <button
             onClick={onRejectAll}
-            className="click-scale text-[12px] px-3 py-1.5 rounded-full text-ink-dim hover:text-coral-soft hover:bg-accent-crail-tint transition-colors"
+            className="click-scale text-[12px] px-3 py-1.5 rounded-full text-ink-dim hover:text-coral hover:bg-accent-crail-tint transition-colors"
             title="Reject all pending edits"
           >
             Reject all
           </button>
           <button
             onClick={onAcceptAll}
-            className="click-scale text-[12px] font-medium px-3 py-1.5 rounded-full bg-coral/15 text-coral-soft hover:bg-coral/25 border border-coral/30 transition-colors"
+            className="click-scale text-[12px] font-medium px-3 py-1.5 rounded-full bg-coral/15 text-coral hover:bg-coral/25 border border-coral/30 transition-colors"
             title="Accept all pending edits"
           >
             Accept all
@@ -84,7 +84,7 @@ export function PendingEditsList({
               <div className="flex items-center gap-0.5 flex-shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" onClick={(e) => e.stopPropagation()}>
                 <button
                   onClick={() => onReject(edit.id)}
-                  className="flex h-7 w-7 items-center justify-center rounded-lg text-ink-muted hover:text-coral-soft hover:bg-accent-crail-tint transition-colors"
+                  className="flex h-7 w-7 items-center justify-center rounded-lg text-ink-muted hover:text-coral hover:bg-accent-crail-tint transition-colors"
                   title="Reject"
                 >
                   <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -93,7 +93,7 @@ export function PendingEditsList({
                 </button>
                 <button
                   onClick={() => onAccept(edit.id)}
-                  className="flex h-7 w-7 items-center justify-center rounded-lg text-ink-muted hover:text-coral-soft hover:bg-coral/15 transition-colors"
+                  className="flex h-7 w-7 items-center justify-center rounded-lg text-ink-muted hover:text-coral hover:bg-coral/15 transition-colors"
                   title="Accept"
                 >
                   <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">

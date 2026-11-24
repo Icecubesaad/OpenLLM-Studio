@@ -36,8 +36,8 @@ export const OPENLLM_DIFF_DARK_THEME = 'openllm-diff-dark';
 
 export function registerOpenLlmThemes(target: typeof monaco) {
   // Shared vibrant syntax rules — VS Code Dark+ inspired, tuned for the
-  // OpenLLM dark background (#0A0A0A) and orange accent (#C15F3C).
-  // Warm orange/amber theme — matches the file-exporer background (#1a1a18).
+  // OpenLLM dark background (#0a0a0a) and orange accent (#717171).
+  // Warm orange/amber theme — matches the file-exporer background (#191919).
   // No white or blue tokens — everything in the orange/amber/gray spectrum.
   const rules: monaco.editor.ITokenThemeRule[] = [
     { token: '', foreground: 'd4c8b0' },
@@ -85,15 +85,15 @@ export function registerOpenLlmThemes(target: typeof monaco) {
   ];
 
   const baseColors: monaco.editor.IColors = {
-    'editor.background': '#0A0A0A',
-    'editor.foreground': '#d4c8b0',
+    'editor.background': '#0a0a0a',
+    'editor.foreground': '#c9c9c9',
     'editor.lineHighlightBackground': '#141414',
     'editor.lineHighlightBorder': '#141414',
     'editorLineNumber.foreground': '#4a4a4a',
     'editorLineNumber.activeForeground': '#a0a0a0',
     'editorIndentGuide.background': '#1c1c1c',
     'editorIndentGuide.activeBackground': '#4a4a4a',
-    'editorCursor.foreground': '#ff8c42',
+    'editorCursor.foreground': '#9f9f9f',
     'editor.selectionBackground': '#C15F3C35',
     'editor.inactiveSelectionBackground': '#2a2a2a',
     'editor.wordHighlightBackground': '#3a3a3a',
@@ -101,10 +101,10 @@ export function registerOpenLlmThemes(target: typeof monaco) {
     'editor.findMatchBackground': '#C15F3C50',
     'editor.findMatchHighlightBackground': '#C15F3C20',
     'editorBracketMatch.background': '#1c1c1c',
-    'editorBracketMatch.border': '#C15F3C',
+    'editorBracketMatch.border': '#717171',
     'editorSuggestWidget.background': '#111111',
     'editorSuggestWidget.border': '#2a2a2a',
-    'editorSuggestWidget.highlightForeground': '#ff8c42',
+    'editorSuggestWidget.highlightForeground': '#9f9f9f',
     'editorHoverWidget.background': '#111111',
     'editorHoverWidget.border': '#2a2a2a',
   };
@@ -122,7 +122,7 @@ export function registerOpenLlmThemes(target: typeof monaco) {
     rules,
     colors: {
       ...baseColors,
-      'editor.lineHighlightBackground': '#1C1C1C',
+      'editor.lineHighlightBackground': '#1c1c1c',
       'editorLineNumber.foreground': '#858585',
     },
   });

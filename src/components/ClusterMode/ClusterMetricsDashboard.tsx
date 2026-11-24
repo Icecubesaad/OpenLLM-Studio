@@ -18,10 +18,10 @@ interface ClusterMetricsDashboardProps {
   data?: ClusterMetrics[];
 }
 
-const strokeTokens = '#C15F3C';
-const strokeVramTotal = '#a09d96';
-const strokeVramFree = '#7ac090';
-const strokeQueue = '#d4a843';
+const strokeTokens = '#717171';
+const strokeVramTotal = '#9c9c9c';
+const strokeVramFree = '#aeaeae';
+const strokeQueue = '#aaaaaa';
 
 function formatTime(iso: string): string {
   const date = new Date(iso);
@@ -96,7 +96,7 @@ export function ClusterMetricsDashboard({ data: externalData }: ClusterMetricsDa
       </div>
 
       {error && (
-        <div className="rounded-[10px] border border-hairline-coral bg-accent-crail-tint px-3 py-2 text-xs text-coral-soft">
+        <div className="rounded-[10px] border border-hairline-coral bg-accent-crail-tint px-3 py-2 text-xs text-coral">
           {error}
         </div>
       )}
@@ -117,25 +117,25 @@ export function ClusterMetricsDashboard({ data: externalData }: ClusterMetricsDa
                     <XAxis
                       dataKey="timestamp"
                       tickFormatter={formatTime}
-                      stroke="#6c6a64"
-                      tick={{ fill: '#6c6a64', fontSize: 10 }}
-                      axisLine={{ stroke: 'rgba(250,249,245,0.1)' }}
+                      stroke="#696969"
+                      tick={{ fill: '#696969', fontSize: 10 }}
+                      axisLine={{ stroke: 'rgba(248, 248, 248,0.1)' }}
                       tickLine={false}
                     />
                     <YAxis
-                      stroke="#6c6a64"
-                      tick={{ fill: '#6c6a64', fontSize: 10 }}
+                      stroke="#696969"
+                      tick={{ fill: '#696969', fontSize: 10 }}
                       axisLine={false}
                       tickLine={false}
                     />
                     <Tooltip
                       contentStyle={{
-                        backgroundColor: '#1f1e1b',
-                        border: '1px solid rgba(250,249,245,0.1)',
+                        backgroundColor: '#1d1d1d',
+                        border: '1px solid rgba(248, 248, 248,0.1)',
                         borderRadius: '0.5rem',
                       }}
-                      labelStyle={{ color: '#a09d96', fontSize: 11 }}
-                      itemStyle={{ color: '#e8e4dc', fontSize: 11 }}
+                      labelStyle={{ color: '#9c9c9c', fontSize: 11 }}
+                      itemStyle={{ color: '#e3e3e3', fontSize: 11 }}
                       labelFormatter={(label) => formatTime(label as string)}
                     />
                     <Line
@@ -175,28 +175,28 @@ export function ClusterMetricsDashboard({ data: externalData }: ClusterMetricsDa
                     <XAxis
                       dataKey="timestamp"
                       tickFormatter={formatTime}
-                      stroke="#6c6a64"
-                      tick={{ fill: '#6c6a64', fontSize: 10 }}
-                      axisLine={{ stroke: 'rgba(250,249,245,0.1)' }}
+                      stroke="#696969"
+                      tick={{ fill: '#696969', fontSize: 10 }}
+                      axisLine={{ stroke: 'rgba(248, 248, 248,0.1)' }}
                       tickLine={false}
                     />
                     <YAxis
-                      stroke="#6c6a64"
-                      tick={{ fill: '#6c6a64', fontSize: 10 }}
+                      stroke="#696969"
+                      tick={{ fill: '#696969', fontSize: 10 }}
                       axisLine={false}
                       tickLine={false}
                     />
                     <Tooltip
                       contentStyle={{
-                        backgroundColor: '#1f1e1b',
-                        border: '1px solid rgba(250,249,245,0.1)',
+                        backgroundColor: '#1d1d1d',
+                        border: '1px solid rgba(248, 248, 248,0.1)',
                         borderRadius: '0.5rem',
                       }}
-                      labelStyle={{ color: '#a09d96', fontSize: 11 }}
-                      itemStyle={{ color: '#e8e4dc', fontSize: 11 }}
+                      labelStyle={{ color: '#9c9c9c', fontSize: 11 }}
+                      itemStyle={{ color: '#e3e3e3', fontSize: 11 }}
                       labelFormatter={(label) => formatTime(label as string)}
                     />
-                    <Legend wrapperStyle={{ fontSize: 10, color: '#a09d96' }} />
+                    <Legend wrapperStyle={{ fontSize: 10, color: '#9c9c9c' }} />
                     <Area
                       type="monotone"
                       dataKey="vramTotalGb"
@@ -233,26 +233,26 @@ export function ClusterMetricsDashboard({ data: externalData }: ClusterMetricsDa
                     <XAxis
                       dataKey="timestamp"
                       tickFormatter={formatTime}
-                      stroke="#6c6a64"
-                      tick={{ fill: '#6c6a64', fontSize: 10 }}
-                      axisLine={{ stroke: 'rgba(250,249,245,0.1)' }}
+                      stroke="#696969"
+                      tick={{ fill: '#696969', fontSize: 10 }}
+                      axisLine={{ stroke: 'rgba(248, 248, 248,0.1)' }}
                       tickLine={false}
                     />
                     <YAxis
                       allowDecimals={false}
-                      stroke="#6c6a64"
-                      tick={{ fill: '#6c6a64', fontSize: 10 }}
+                      stroke="#696969"
+                      tick={{ fill: '#696969', fontSize: 10 }}
                       axisLine={false}
                       tickLine={false}
                     />
                     <Tooltip
                       contentStyle={{
-                        backgroundColor: '#1f1e1b',
-                        border: '1px solid rgba(250,249,245,0.1)',
+                        backgroundColor: '#1d1d1d',
+                        border: '1px solid rgba(248, 248, 248,0.1)',
                         borderRadius: '0.5rem',
                       }}
-                      labelStyle={{ color: '#a09d96', fontSize: 11 }}
-                      itemStyle={{ color: '#e8e4dc', fontSize: 11 }}
+                      labelStyle={{ color: '#9c9c9c', fontSize: 11 }}
+                      itemStyle={{ color: '#e3e3e3', fontSize: 11 }}
                       labelFormatter={(label) => formatTime(label as string)}
                     />
                     <Line

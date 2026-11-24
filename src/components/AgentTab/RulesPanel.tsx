@@ -228,7 +228,7 @@ Guidelines:
         </button>
       </form>
       {generateError && (
-        <p className="text-[10px] text-coral-soft mt-1.5 px-0.5">{generateError}</p>
+        <p className="text-[10px] text-coral mt-1.5 px-0.5">{generateError}</p>
       )}
     </div>
   );
@@ -255,14 +255,14 @@ Guidelines:
       <div className="flex flex-col h-full">
         <div className="flex-1 flex flex-col items-center justify-center px-6 text-center">
           <div className="w-12 h-12 rounded-xl bg-accent-crail-tint flex items-center justify-center mb-3">
-            <RulesIcon className="w-5 h-5 text-coral-soft" />
+            <RulesIcon className="w-5 h-5 text-coral" />
           </div>
           <p className="text-[13px] text-ink-muted mb-1.5">Failed to load rules</p>
           <p className="text-[11px] text-ink-faint max-w-[220px] break-words">{error}</p>
           <button
             type="button"
             onClick={() => setRefreshKey((key) => key + 1)}
-            className="mt-3 px-3 py-1.5 rounded-lg bg-canvas-hairline text-[11px] font-medium text-ink-muted hover:text-ink hover:bg-[rgba(250,249,245,0.1)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+            className="mt-3 px-3 py-1.5 rounded-lg bg-canvas-hairline text-[11px] font-medium text-ink-muted hover:text-ink hover:bg-[rgba(248, 248, 248,0.1)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
           >
             Retry
           </button>
@@ -294,7 +294,7 @@ Guidelines:
                 console.error('Failed to create AGENTS.md', err);
               }
             }}
-            className="px-3 py-1.5 text-[12px] font-medium rounded-lg bg-canvas-hairline text-ink-soft hover:bg-[rgba(250,249,245,0.1)] transition-colors border border-canvas-hairline"
+            className="px-3 py-1.5 text-[12px] font-medium rounded-lg bg-canvas-hairline text-ink-soft hover:bg-[rgba(248, 248, 248,0.1)] transition-colors border border-canvas-hairline"
           >
             Create AGENTS.md
           </button>

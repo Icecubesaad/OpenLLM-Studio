@@ -94,7 +94,7 @@ export function ScimPanel() {
         </p>
       )}
       {status?.lastError && (
-        <p className="mt-1 text-[12px] text-coral-soft" data-testid="scim-last-error">{status.lastError}</p>
+        <p className="mt-1 text-[12px] text-coral" data-testid="scim-last-error">{status.lastError}</p>
       )}
     </Section>
   );

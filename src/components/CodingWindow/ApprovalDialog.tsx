@@ -85,7 +85,7 @@ const TIER_INFO: Record<ApprovalTier, TierInfo> = {
   network: {
     label: 'Network',
     consequence: 'Sends or fetches data over the internet. Data leaves this machine.',
-    chip: 'bg-coral-tint text-coral-soft',
+    chip: 'bg-coral-tint text-coral',
     frame: 'border-coral-tint',
     icon: (
       <svg {...ICON_PROPS}>
@@ -96,7 +96,7 @@ const TIER_INFO: Record<ApprovalTier, TierInfo> = {
   dangerous: {
     label: 'Dangerous',
     consequence: 'Could delete data or change your system. Read the command before you allow it.',
-    chip: 'bg-accent-crail-tint text-coral-soft',
+    chip: 'bg-accent-crail-tint text-coral',
     frame: 'border-hairline-coral',
     icon: (
       <svg {...ICON_PROPS}>
@@ -197,7 +197,7 @@ export function ApprovalDialog({ request, onResolve }: ApprovalDialogProps): Rea
         </span>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <span className={`text-[12.5px] font-medium ${dangerous ? 'text-coral-soft' : 'text-coral-soft'}`}>Approval needed</span>
+            <span className={`text-[12.5px] font-medium ${dangerous ? 'text-coral' : 'text-coral'}`}>Approval needed</span>
             <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12px] font-medium ${info.chip}`}>
               {info.label}
             </span>
@@ -219,7 +219,7 @@ export function ApprovalDialog({ request, onResolve }: ApprovalDialogProps): Rea
             </div>
             {preview.kind === 'replacement' ? (
               <div className="max-h-52 overflow-auto font-mono text-[12.5px] leading-relaxed">
-                <pre className="m-0 whitespace-pre-wrap break-words bg-accent-crail-tint px-3.5 py-2 text-coral-soft">
+                <pre className="m-0 whitespace-pre-wrap break-words bg-accent-crail-tint px-3.5 py-2 text-coral">
                   {preview.before ? `- ${preview.before}` : '- (empty)'}
                 </pre>
                 <pre className="m-0 whitespace-pre-wrap break-words bg-canvas-elevated px-3.5 py-2 text-signal">
@@ -233,7 +233,7 @@ export function ApprovalDialog({ request, onResolve }: ApprovalDialogProps): Rea
             )}
           </div>
         )}
-        <p className={`pt-0.5 text-[13px] ${dangerous ? 'text-coral-soft' : 'text-ink-muted'}`}>{info.consequence}</p>
+        <p className={`pt-0.5 text-[13px] ${dangerous ? 'text-coral' : 'text-ink-muted'}`}>{info.consequence}</p>
       </div>
       <div className="flex flex-wrap items-center gap-2.5 border-t border-canvas-hairline bg-canvas-inset px-5 py-3.5">
         <button
@@ -243,7 +243,7 @@ export function ApprovalDialog({ request, onResolve }: ApprovalDialogProps): Rea
           title={dangerous ? 'Run this once' : `Run this once (${IS_MAC ? '⌘' : 'Ctrl'}+Enter)`}
           className={`click-scale flex items-center gap-2.5 rounded-xl px-5 py-2.5 text-[14px] font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral ${
             dangerous
-              ? 'border border-hairline-coral bg-accent-crail-tint text-coral-soft hover:bg-accent-crail-tint'
+              ? 'border border-hairline-coral bg-accent-crail-tint text-coral hover:bg-accent-crail-tint'
               : 'btn-primary !px-5 !py-2.5 !text-[14px]'
           }`}
         >
@@ -256,7 +256,7 @@ export function ApprovalDialog({ request, onResolve }: ApprovalDialogProps): Rea
           aria-label="Deny"
           title="Reject. The agent will try a different approach (Esc)"
           className={`click-scale btn-secondary !px-5 !py-2.5 !text-[14px] !font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral ${
-            dangerous ? '!bg-[rgba(250,249,245,0.1)]' : ''
+            dangerous ? '!bg-[rgba(248, 248, 248,0.1)]' : ''
           }`}
         >
           Deny

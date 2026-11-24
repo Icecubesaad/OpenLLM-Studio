@@ -28,7 +28,7 @@ function fitFor(model: Model, hardware: HardwareInfo | null): Fit | null {
 const TONE_CLASS: Record<Fit['tone'], string> = {
   good: 'text-signal',
   warn: 'text-warning',
-  bad: 'text-coral-soft',
+  bad: 'text-coral',
 };
 
 export function MyLibrary({ active = true }: { active?: boolean }) {
@@ -83,16 +83,16 @@ export function MyLibrary({ active = true }: { active?: boolean }) {
       )}
 
       {installedModels.length === 0 ? (
-        <div className="py-12">
+        <div className="flex min-h-[48vh] flex-col items-center justify-center py-10 text-center">
           <h2 className="font-display text-[24px] leading-tight text-ink">No models on this computer yet</h2>
           <p className="mt-3 max-w-[52ch] text-[14px] leading-relaxed text-ink-muted">
             Download an open model and it runs here, offline. Not sure which one? We’ll suggest models that fit your hardware.
           </p>
-          <div className="mt-6 flex flex-wrap items-center gap-3">
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
             <button
               type="button"
               onClick={() => window.dispatchEvent(new CustomEvent('openllm:show-model-wizard'))}
-              className="rounded-[10px] bg-coral px-4 py-2.5 text-[13px] font-medium text-ink transition-colors hover:bg-coral-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral-soft"
+              className="rounded-[10px] bg-coral px-4 py-2.5 text-[13px] font-medium text-ink transition-colors hover:bg-coral-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral"
             >
               Recommend a model
             </button>
@@ -140,7 +140,7 @@ export function MyLibrary({ active = true }: { active?: boolean }) {
                         <button
                           type="button"
                           onClick={() => { setPendingDelete(null); void deleteModel(model.name); }}
-                          className="rounded-md px-2.5 py-1.5 text-[12px] font-medium text-coral-soft transition-colors hover:bg-accent-crail-tint focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral-soft"
+                          className="rounded-md px-2.5 py-1.5 text-[12px] font-medium text-coral transition-colors hover:bg-accent-crail-tint focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                           autoFocus
                         >
                           Delete file
@@ -160,7 +160,7 @@ export function MyLibrary({ active = true }: { active?: boolean }) {
                             type="button"
                             onClick={() => setPendingDelete(model.name)}
                             aria-label={`Delete ${model.name}`}
-                            className="rounded-md px-2.5 py-1.5 text-[12px] text-ink-muted transition-colors hover:bg-canvas-hairline hover:text-coral-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+                            className="rounded-md px-2.5 py-1.5 text-[12px] text-ink-muted transition-colors hover:bg-canvas-hairline hover:text-coral focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                           >
                             Delete
                           </button>
@@ -168,7 +168,7 @@ export function MyLibrary({ active = true }: { active?: boolean }) {
                         <button
                           type="button"
                           onClick={() => handleUseInChat(model.name)}
-                          className="rounded-md bg-coral px-3 py-1.5 text-[12px] font-medium text-ink transition-colors hover:bg-coral-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral-soft"
+                          className="rounded-md bg-coral px-3 py-1.5 text-[12px] font-medium text-ink transition-colors hover:bg-coral-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral"
                         >
                           Use in chat
                         </button>

@@ -2625,7 +2625,7 @@ export class ToolExecutor {
       const isRoot = !rel || rel === '.' || rel === '';
       const formatted = nodes
         .filter((n) => !(isRoot && (n.name === '.openllm' || n.name === '.git')))
-        .map((n) => `${n.type === 'directory' ? '📁' : '📄'} ${n.name}`)
+        .map((n) => `${n.type === 'directory' ? 'D' : 'F'} ${n.name}`)
         .join('\n');
       return { result: formatted || 'Empty directory' };
     } catch (err) {

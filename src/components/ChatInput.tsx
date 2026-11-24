@@ -167,7 +167,7 @@ export function ChatInput({
               )}
 
               {attachError && (
-                <div role="alert" className="mb-3 text-[12px] text-coral-soft">
+                <div role="alert" className="mb-3 text-[12px] text-coral">
                   {attachError}
                 </div>
               )}
@@ -229,7 +229,7 @@ export function ChatInput({
                     type="button"
                     onClick={isGenerating ? onStop : handleSend}
                     disabled={disabled || (!isGenerating && !value.trim())}
-                    className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral-soft ${
+                    className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral ${
                       isGenerating
                         ? 'border border-canvas-hairline-strong bg-canvas-elevated text-coral hover:bg-canvas-raised'
                         : 'bg-coral text-ink hover:bg-coral-strong disabled:bg-canvas-elevated disabled:text-ink-dim'

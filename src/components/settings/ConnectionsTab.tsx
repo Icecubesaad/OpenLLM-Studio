@@ -287,7 +287,7 @@ export function ConnectionsTab(props: ConnectionsTabProps) {
                   aria-invalid={endpointError ? true : undefined}
                 />
                 {endpointError && (
-                  <p role="alert" className="mt-1.5 text-[12.5px] text-coral-soft">
+                  <p role="alert" className="mt-1.5 text-[12.5px] text-coral">
                     {endpointError}
                   </p>
                 )}

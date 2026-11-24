@@ -21,7 +21,7 @@ export interface DiffViewerProps {
  */
 function highlightCodeLine(line: string, tone: 'added' | 'removed' | 'unchanged'): ReactNode {
   const base =
-    tone === 'added' ? 'text-signal' : tone === 'removed' ? 'text-coral-soft' : 'text-ink-muted';
+    tone === 'added' ? 'text-signal' : tone === 'removed' ? 'text-coral' : 'text-ink-muted';
   // Tokenize roughly: strings, comments, keywords, numbers, rest
   const parts: Array<{ text: string; className: string }> = [];
   const re =
@@ -37,12 +37,12 @@ function highlightCodeLine(line: string, tone: 'added' | 'removed' | 'unchanged'
     if (tok.startsWith('//') || tok.startsWith('#') || tok.startsWith('/*')) {
       cls = tone === 'unchanged' ? 'text-ink-faint' : 'text-ink-faint';
     } else if (tok.startsWith('"') || tok.startsWith("'") || tok.startsWith('`')) {
-      cls = tone === 'added' ? 'text-signal' : tone === 'removed' ? 'text-[#F0AFAF]' : 'text-[#D4A07A]';
+      cls = tone === 'added' ? 'text-signal' : tone === 'removed' ? 'text-[#bdbdbd]' : 'text-[#a8a8a8]';
     } else if (/^\d/.test(tok)) {
-      cls = tone === 'added' ? 'text-signal' : tone === 'removed' ? 'text-[#F5C8C8]' : 'text-[#D8B98A]';
+      cls = tone === 'added' ? 'text-signal' : tone === 'removed' ? 'text-[#d2d2d2]' : 'text-[#bcbcbc]';
     } else if (/^[a-z]/.test(tok)) {
       // keyword
-      cls = tone === 'added' ? 'text-signal' : tone === 'removed' ? 'text-[#E88A8A]' : 'text-coral-soft';
+      cls = tone === 'added' ? 'text-signal' : tone === 'removed' ? 'text-[#9e9e9e]' : 'text-coral';
     }
     parts.push({ text: tok, className: cls });
     last = m.index + tok.length;
@@ -370,7 +370,7 @@ export function DiffViewer({ oldText, newText, contextLines = 3 }: DiffViewerPro
                 </span>
                 <span
                   className={`flex-shrink-0 w-4 text-center py-0.5 select-none ${
-                    isAdded ? 'text-signal' : isRemoved ? 'text-coral-soft' : 'text-transparent'
+                    isAdded ? 'text-signal' : isRemoved ? 'text-coral' : 'text-transparent'
                   }`}
                 >
                   {isAdded ? '+' : isRemoved ? '−' : ' '}

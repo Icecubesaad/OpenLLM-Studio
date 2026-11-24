@@ -186,28 +186,28 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
       fontSize: 13,
       fontFamily: "'JetBrains Mono', 'Cascadia Code', 'Fira Code', 'Consolas', monospace",
       theme: {
-        background: '#1a1a18',
-        foreground: '#C8C8C8',
-        cursor: '#C15F3C',
-        cursorAccent: '#1a1a18',
+        background: '#191919',
+        foreground: '#c8c8c8',
+        cursor: '#717171',
+        cursorAccent: '#191919',
         selectionBackground: 'coral-tint',
-        selectionForeground: '#FFFFFF',
+        selectionForeground: '#ffffff',
         black: '#222222',
-        red: '#D4786A',
-        green: '#8AB89A',
-        yellow: '#C8A96A',
-        blue: '#7A9AB8',
-        magenta: '#B88AB8',
-        cyan: '#7AB8AA',
-        white: '#C8C8C8',
+        red: '#8b8b8b',
+        green: '#acacac',
+        yellow: '#ababab',
+        blue: '#959595',
+        magenta: '#979797',
+        cyan: '#aaaaaa',
+        white: '#c8c8c8',
         brightBlack: '#555555',
-        brightRed: '#E88A7A',
-        brightGreen: '#9AC8AA',
-        brightYellow: '#D8B87A',
-        brightBlue: '#8AAAC8',
-        brightMagenta: '#C89AC8',
-        brightCyan: '#8AC8BA',
-        brightWhite: '#E8E8E8',
+        brightRed: '#9d9d9d',
+        brightGreen: '#bcbcbc',
+        brightYellow: '#bababa',
+        brightBlue: '#a5a5a5',
+        brightMagenta: '#a7a7a7',
+        brightCyan: '#bababa',
+        brightWhite: '#e8e8e8',
       },
       allowProposedApi: true,
     });
@@ -333,7 +333,7 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
                 e.stopPropagation();
                 closeTab(tab.id);
               }}
-              className="click-scale ml-0.5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-coral-soft transition-all focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral rounded"
+              className="click-scale ml-0.5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-coral transition-all focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral rounded"
               aria-label={`Close ${tab.title} terminal`}
               title="Close terminal"
             >

@@ -232,7 +232,7 @@ export function DocumentViewer({
               type="button"
               style={{ order: i * 2 + 1 }}
               onClick={() => onCloseTab(tab.path)}
-              className="opacity-50 hover:opacity-100 hover:text-coral-soft rounded p-0.5 transition-opacity shrink-0 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+              className="opacity-50 hover:opacity-100 hover:text-coral rounded p-0.5 transition-opacity shrink-0 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
               title={`Close ${tab.title || tab.path}`}
               aria-label={`Close ${tab.title || tab.path}`}
             >

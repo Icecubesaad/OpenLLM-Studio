@@ -246,7 +246,7 @@ export function GpuPoolPanel() {
                       {drift[node.id] && (
                         <span
                           data-testid={`gpu-sync-drift-${node.id}`}
-                          className={`text-[11px] ${drift[node.id]!.length === 0 ? 'text-signal' : 'text-[#f0a08a]'}`}
+                          className={`text-[11px] ${drift[node.id]!.length === 0 ? 'text-signal' : 'text-[#afafaf]'}`}
                         >
                           {drift[node.id]!.length === 0
                             ? 'In sync'

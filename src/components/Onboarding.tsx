@@ -78,7 +78,7 @@ async function checkProviderKey(provider: ProviderId, key: string): Promise<KeyC
 }
 
 const PRIMARY_BTN =
-  'btn-primary px-5 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral-soft';
+  'btn-primary px-5 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral';
 const QUIET_BTN =
   'btn-ghost px-3.5 py-2.5 text-[13.5px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral';
 const H1_BASE = 'font-display text-ink outline-none focus-visible:shadow-none';
@@ -198,10 +198,10 @@ export function Onboarding({ onFinished, hasProviderKey }: OnboardingProps) {
       role="dialog"
       aria-modal="true"
       aria-labelledby="onboarding-heading"
-      // Keep clear of the window chrome: top-10 leaves the title bar draggable,
-      // the 8px inset leaves the undecorated-window resize borders reachable.
-      className="glow-hero fixed top-10 left-2 right-2 bottom-2 z-[100] flex flex-col overflow-hidden rounded-2xl border border-canvas-hairline bg-canvas text-ink-soft"
+      className="fixed inset-0 z-[100] overflow-y-auto bg-[var(--scrim)]"
     >
+      <div className="flex min-h-full items-center justify-center p-4 sm:p-6">
+        <div className="flex max-h-[calc(100vh-48px)] w-full max-w-[720px] flex-col overflow-hidden rounded-2xl border border-hairline-strong bg-canvas-surface text-ink-soft shadow-glow">
       <header className="relative z-10 flex items-center justify-between px-8 py-5">
         <div className="flex items-center gap-2.5">
           <BrandMark size={22} />
@@ -310,7 +310,7 @@ export function Onboarding({ onFinished, hasProviderKey }: OnboardingProps) {
                         {checking ? 'Checking…' : 'Save key'}
                       </button>
                     </div>
-                    {error && <p id="onboarding-key-error" role="alert" className="mt-2.5 text-[13px] leading-relaxed text-coral-soft">{error}</p>}
+                    {error && <p id="onboarding-key-error" role="alert" className="mt-2.5 text-[13px] leading-relaxed text-coral">{error}</p>}
                     {notice && <p role="status" className="mt-2.5 text-[13px] leading-relaxed text-warning">{notice}</p>}
                     {!error && !notice && saved[provider] === 'verified' && (
                       <p role="status" className="mt-2.5 text-[13px] text-signal">{currentProvider.name} key verified and saved.</p>
@@ -375,6 +375,8 @@ export function Onboarding({ onFinished, hasProviderKey }: OnboardingProps) {
           </div>
         </div>
       </main>
+        </div>
+      </div>
     </div>
   );
 }

@@ -223,8 +223,8 @@ export function ClassificationPanel() {
             label="Allow cloud providers for confidential data"
           />
           <div>
-            <p className="text-[13px] font-medium text-coral-soft">Allow cloud for confidential data</p>
-            <p className="mt-1 text-[12px] leading-relaxed text-coral-soft">
+            <p className="text-[13px] font-medium text-coral">Allow cloud for confidential data</p>
+            <p className="mt-1 text-[12px] leading-relaxed text-coral">
               <strong>PHI warning:</strong> enabling this permits protected health information and other
               confidential data to leave this device to third-party cloud providers. You may be responsible
               for HIPAA / GDPR obligations, business-associate agreements and breach notification. Prefer

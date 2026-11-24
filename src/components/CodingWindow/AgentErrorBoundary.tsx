@@ -78,7 +78,7 @@ export class AgentErrorBoundary extends React.Component<AgentErrorBoundaryProps,
                 {this.state.reportStatus === 'sending'
                   ? 'Sending…'
                   : this.state.reportStatus === 'sent'
-                    ? 'Report sent ✓'
+                    ? 'Report sent'
                     : this.state.reportStatus === 'failed'
                       ? 'Report failed — retry'
                       : 'Send report'}

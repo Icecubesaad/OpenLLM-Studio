@@ -80,7 +80,7 @@ export function AgentWelcome({ projectName, hasModels, modelsLoading, onPickProm
                   onClick={() => onPickPrompt(prompt)}
                   className="panel-quiet group flex w-full items-center gap-3 px-3.5 py-3 text-left text-[14px] text-ink-dim transition-colors hover:border-coral-tint hover:bg-coral-tint hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                 >
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] bg-canvas-hairline text-coral-soft transition-colors group-hover:bg-coral-tint">
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] bg-canvas-hairline text-coral transition-colors group-hover:bg-coral-tint">
                     <SparkIcon />
                   </span>
                   <span className="min-w-0 flex-1">{prompt}</span>

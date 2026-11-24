@@ -288,7 +288,7 @@ export function TeamHostControl({
             <Toggle id="host-autostart" label="Start the host with Studio" checked={autoStart} onChange={(v) => void handleAutoStart(v)} />
           </SettingsRow>
         </SettingsGroup>
-        {autoStartError && <p role="alert" className="mt-2 text-[12px] text-coral-soft">{autoStartError}</p>}
+        {autoStartError && <p role="alert" className="mt-2 text-[12px] text-coral">{autoStartError}</p>}
 
         {teamHostStatus.running && (
           <div className="mt-4">
@@ -301,7 +301,7 @@ export function TeamHostControl({
               {token ? (
                 <div className="mt-3">
                   <div className="flex flex-wrap items-center gap-2">
-                    <code className="min-w-0 flex-1 break-all rounded-md bg-canvas-inset px-3 py-2 font-mono text-[12px] text-coral-soft select-all">{token}</code>
+                    <code className="min-w-0 flex-1 break-all rounded-md bg-canvas-inset px-3 py-2 font-mono text-[12px] text-coral select-all">{token}</code>
                     <Button size="sm" onClick={() => void copyToken()}>
                       {copied ? 'Copied' : 'Copy token'}
                     </Button>
@@ -360,7 +360,7 @@ export function TeamHostControl({
                   <TextInput id="ep-health" value={form.health_url ?? ''} onChange={(e) => setField('health_url', e.target.value)} placeholder="http://gpu-1:8000/v1/models" spellCheck={false} />
                 </Field>
               </div>
-              {formError && <p role="alert" className="mt-3 text-[12px] text-coral-soft">{formError}</p>}
+              {formError && <p role="alert" className="mt-3 text-[12px] text-coral">{formError}</p>}
               <div className="mt-4 flex gap-2">
                 <Button variant="primary" onClick={() => void handleSaveEndpoint()} loading={savingEndpoint}>
                   {form.id ? 'Save changes' : 'Add endpoint'}

@@ -24,9 +24,9 @@ let toastSeq = 0;
 /**
  * Full-page MCP Servers surface.
  *
- * Design mirrors the right-hand AgentInspector: same #141413 canvas, same
+ * Design mirrors the right-hand AgentInspector: same #141414 canvas, same
  * 40px header bar with the small muted title, same card language (rounded-lg
- * bordered cards on rgba(250,249,245,x) fills), same segmented pill tabs —
+ * bordered cards on rgba(248, 248, 248,x) fills), same segmented pill tabs —
  * so the page reads as an expansion of the inspector rather than a separate
  * screen.
  */
@@ -108,7 +108,7 @@ export function McpPage({ onClose, initialTab = 'installed' }: McpPageProps) {
                 aria-pressed={tab === t}
                 className={`click-scale px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors ${
                   tab === t
-                    ? 'bg-coral-tint text-coral-soft'
+                    ? 'bg-coral-tint text-coral'
                     : 'text-ink-muted hover:text-ink hover:bg-canvas-hairline'
                 }`}
               >
@@ -154,7 +154,7 @@ export function McpPage({ onClose, initialTab = 'installed' }: McpPageProps) {
         <div
           className={`absolute bottom-5 left-1/2 -translate-x-1/2 px-4 py-2 rounded-[10px] shadow-glow-sm border text-[12px] z-50 animate-fade-in-soft ${
             toast.kind === 'error'
-              ? 'bg-canvas-surface border-hairline-coral text-coral-soft'
+              ? 'bg-canvas-surface border-hairline-coral text-coral'
               : 'bg-canvas-surface border-coral-tint text-ink'
           }`}
           role="status"

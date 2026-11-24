@@ -217,7 +217,7 @@ export function StarterKitsPanel() {
                     </Button>
                   </div>
                   {detailsError && (
-                    <p className="mt-2 text-[12px] text-coral-soft" role="alert">{detailsError}</p>
+                    <p className="mt-2 text-[12px] text-coral" role="alert">{detailsError}</p>
                   )}
                   {details && (
                     <div className="mt-3 space-y-3" data-testid="kit-details">

@@ -29,7 +29,7 @@ export function BootScreen({ status, error, actions, details }: BootScreenProps)
           <p
             className={`mt-4 inline-flex items-center gap-2 rounded-full border px-4 py-1.5 text-[13px] ${
               error
-                ? 'border-hairline-coral bg-accent-crail-tint text-coral-soft'
+                ? 'border-hairline-coral bg-accent-crail-tint text-coral'
                 : 'border-canvas-hairline bg-canvas-hairline text-ink-dim'
             }`}
             role="status"
@@ -40,7 +40,7 @@ export function BootScreen({ status, error, actions, details }: BootScreenProps)
           {error && (
             <p
               role="alert"
-              className="mt-5 max-w-full break-words rounded-2xl border border-hairline-coral bg-accent-crail-tint px-4 py-3 text-[13px] leading-relaxed text-coral-soft"
+              className="mt-5 max-w-full break-words rounded-2xl border border-hairline-coral bg-accent-crail-tint px-4 py-3 text-[13px] leading-relaxed text-coral"
             >
               {error}
             </p>
@@ -85,7 +85,7 @@ export function BootButton({
     <button
       type="button"
       onClick={onClick}
-      className={`${variant === 'primary' ? 'btn-primary' : 'btn-secondary'} focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral-soft`}
+      className={`${variant === 'primary' ? 'btn-primary' : 'btn-secondary'} focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral`}
     >
       {children}
     </button>

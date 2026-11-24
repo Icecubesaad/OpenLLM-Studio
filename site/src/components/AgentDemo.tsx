@@ -92,7 +92,7 @@ function PlanCard({ done }: { done: number }) {
         </span>
       </div>
       <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-white/[0.08]" aria-hidden="true">
-        <div className="h-full rounded-full bg-gradient-to-r from-coral to-coral-soft transition-[width] duration-500" style={{ width: `${(done / PLAN_STEPS.length) * 100}%` }} />
+        <div className="h-full rounded-full bg-ink" style={{ width: `${(done / PLAN_STEPS.length) * 100}%` }} />
       </div>
       <ul className="mt-4 space-y-3">
         {PLAN_STEPS.map((step, index) => {
@@ -135,8 +135,8 @@ function DiffCard() {
           <span className="min-w-0 truncate font-mono text-[12.5px] text-ink-soft">src/billing/retry.ts</span>
         </span>
         <span className="num flex flex-none gap-2 font-mono text-[12.5px]">
-          <span className="text-[#a8d8b8]">+6</span>
-          <span className="text-[#e7aaaa]">−2</span>
+          <span className="text-ink-soft">+6</span>
+          <span className="text-ink-muted">−2</span>
         </span>
       </div>
       <pre className="scroll-quiet m-0 overflow-x-auto py-2 font-mono text-[12.5px] leading-[1.7]">
@@ -145,8 +145,8 @@ function DiffCard() {
             key={index}
             className={cx(
               "flex min-w-max px-4",
-              line.kind === "add" && "bg-[rgba(122,192,144,0.1)] text-[#a8d8b8]",
-              line.kind === "del" && "bg-[rgba(224,112,112,0.1)] text-[#e7aaaa]",
+              line.kind === "add" && "bg-white/[0.08] text-ink-soft",
+              line.kind === "del" && "bg-white/[0.04] text-ink-muted",
               line.kind === "ctx" && "text-ink-muted",
             )}
           >
@@ -166,7 +166,7 @@ function ApprovalCard({ allowed, onAllow }: { allowed: boolean; onAllow: () => v
     <div
       className={cx(
         "demo-event rounded-2xl p-4 ring-1 ring-inset transition-colors",
-        allowed ? "bg-white/[0.045] ring-white/[0.07]" : "bg-[linear-gradient(135deg,rgba(193,95,60,0.16),rgba(193,95,60,0.05))] ring-coral/40",
+        allowed ? "bg-white/[0.045] ring-white/[0.07]" : "bg-white/[0.08] ring-white/20",
       )}
     >
       <div className="flex flex-wrap items-center gap-2.5">
@@ -211,8 +211,8 @@ function TestOutput() {
     <div className="demo-event rounded-2xl bg-canvas-inset/80 p-4 font-mono text-[12.5px] leading-[1.75] ring-1 ring-inset ring-white/[0.07]">
       {rows.map((row) => (
         <div key={row} className="flex gap-2.5 text-ink-muted">
-          <span className="text-signal" aria-hidden="true">
-            ✓
+          <span className="mt-0.5 text-signal" aria-hidden="true">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
           </span>
           <span className="sr-only">Passed:</span>
           <span className="min-w-0">{row}</span>
@@ -239,7 +239,7 @@ function EngineStrip({ tokS, ctx, running }: { tokS: number; ctx: number; runnin
       <span className={cx(chip, "num min-w-[10ch] justify-center")}>{running ? `${tokS.toFixed(1)} tok/s` : "idle"}</span>
       <span className={cx(chip, "num")}>
         <span className="relative h-1.5 w-9 overflow-hidden rounded-full bg-white/[0.1]" aria-hidden="true">
-          <span className="absolute inset-y-0 left-0 rounded-full bg-gradient-to-r from-coral to-coral-soft transition-[width] duration-500" style={{ width: `${fill}%` }} />
+          <span className="absolute inset-y-0 left-0 rounded-full bg-ink" style={{ width: `${fill}%` }} />
         </span>
         ctx {ctx.toFixed(1)}k/{MODEL.ctxMax}k
       </span>
@@ -302,13 +302,9 @@ export function AgentDemo() {
   return (
     <div ref={rootRef} className="relative isolate">
       <div
-        aria-hidden="true"
-        className="pointer-events-none absolute -inset-x-10 -inset-y-12 -z-10 bg-[radial-gradient(60%_55%_at_50%_45%,rgba(193,95,60,0.3),transparent_72%)]"
-      />
-      <div
         role="region"
         aria-label="Scripted preview of the OpenLLM Studio agent"
-        className="flex h-[640px] w-full flex-col overflow-hidden rounded-[26px] border border-white/[0.1] bg-[linear-gradient(180deg,rgba(41,38,34,0.96)_0%,rgba(28,27,25,0.98)_100%)] shadow-[inset_0_1px_0_rgba(250,249,245,0.08),0_50px_100px_-40px_rgba(0,0,0,0.9),0_30px_90px_-50px_rgba(193,95,60,0.55)] sm:h-[700px]"
+        className="flex h-[640px] w-full flex-col overflow-hidden rounded-[26px] border border-white/10 bg-canvas-raised sm:h-[700px]"
       >
         <div className="flex h-[60px] flex-none items-center justify-between gap-3 px-5">
           <div className="flex min-w-0 items-center gap-3">
@@ -388,7 +384,7 @@ export function AgentDemo() {
           <BorderBeam active={running && !reduced} size="md" colorVariant="sunset" strength={0.85} theme="dark" borderRadius={20}>
             <div
               className={cx(
-                "rounded-[20px] border bg-canvas-surface px-4 py-3.5 shadow-[inset_0_1px_0_rgba(250,249,245,0.05)]",
+                "rounded-[20px] border bg-canvas-surface px-4 py-3.5 shadow-[inset_0_1px_0_rgba(248, 248, 248,0.05)]",
                 running && reduced ? "border-coral/50" : "border-white/[0.1]",
               )}
             >

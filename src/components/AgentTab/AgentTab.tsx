@@ -1828,7 +1828,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
                   }
                 }}
               >
-                <div className="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-0.5 mt-0.5 bg-canvas-hairline group-hover:bg-[rgba(250,249,245,0.2)] transition-colors rounded-full" />
+                <div className="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-0.5 mt-0.5 bg-canvas-hairline group-hover:bg-[rgba(248, 248, 248,0.2)] transition-colors rounded-full" />
               </div>
               <TerminalPanel workspaceRoot={workspaceRoot ?? ''} visible={showTerminal} />
             </div>

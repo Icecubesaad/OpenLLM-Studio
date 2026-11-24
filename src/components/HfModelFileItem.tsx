@@ -14,7 +14,7 @@ interface HfModelFileItemProps {
 const FIT = {
   compatible: { label: 'Fits in GPU memory', cls: 'text-signal' },
   marginal: { label: 'Runs on CPU, slower', cls: 'text-warning' },
-  incompatible: { label: 'Too large for this computer', cls: 'text-coral-soft' },
+  incompatible: { label: 'Too large for this computer', cls: 'text-coral' },
 } as const;
 
 export function HfModelFileItem({ file, hardwareInfo, onDownload, downloadProgress, isInstalled = false, recommended = false }: HfModelFileItemProps) {
@@ -29,7 +29,7 @@ export function HfModelFileItem({ file, hardwareInfo, onDownload, downloadProgre
         <p className="truncate font-mono text-[13px] text-ink" title={file.filename}>{file.filename}</p>
         <p className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-0.5 text-[12px] text-ink-faint">
           <span className="font-mono tabular-nums text-ink-soft">{formatBytes(file.size)}</span>
-          {file.quantization && <span className="font-mono text-coral-soft">{file.quantization}</span>}
+          {file.quantization && <span className="font-mono text-coral">{file.quantization}</span>}
           <span className="font-mono tabular-nums">About {file.estimated_ram_gb.toFixed(1)} GB of memory</span>
           {fit && <span className={fit.cls}>{fit.label}</span>}
           {recommended && !isInstalled && <span className="text-coral">Recommended for your hardware</span>}
@@ -59,7 +59,7 @@ export function HfModelFileItem({ file, hardwareInfo, onDownload, downloadProgre
               <button
                 type="button"
                 onClick={onDownload}
-                className="rounded-md px-2 py-1 text-[12px] text-ink-muted transition-colors hover:bg-accent-crail-tint hover:text-coral-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+                className="rounded-md px-2 py-1 text-[12px] text-ink-muted transition-colors hover:bg-accent-crail-tint hover:text-coral focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                 aria-label={`Cancel download of ${file.filename}`}
               >
                 Cancel
@@ -77,7 +77,7 @@ export function HfModelFileItem({ file, hardwareInfo, onDownload, downloadProgre
             onClick={onDownload}
             className={`rounded-md px-3.5 py-1.5 text-[13px] font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 md:float-right ${
               recommended
-                ? 'bg-coral text-ink hover:bg-coral-strong focus-visible:outline-coral-soft'
+                ? 'bg-coral text-ink hover:bg-coral-strong focus-visible:outline-coral'
                 : 'border border-canvas-hairline-strong text-ink hover:bg-canvas-elevated focus-visible:outline-coral'
             }`}
             aria-label={`Download ${file.filename}`}

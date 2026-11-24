@@ -11,6 +11,7 @@ import { BrandMark } from '../components/brand/BrandMark';
 import { fitRungs, formatGb, largestFit, memoryBudget } from '../lib/machineFit';
 import { formatBytes } from '../lib/utils';
 import type { HardwareInfo } from '../lib/types';
+import './landing.css';
 
 interface LandingPageProps {
   onNavigate: (page: 'library' | 'chat' | 'coding' | 'settings') => void;
@@ -192,31 +193,31 @@ export function LandingPage({ onNavigate, resume }: LandingPageProps) {
   ) : null;
 
   return (
-    <div className="flex h-full flex-col bg-canvas">
+    <div className="landing flex h-full flex-col bg-canvas">
       <CustomTitleBar sidebarToggle={false} />
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="landing__scroll min-h-0 flex-1 overflow-y-auto overflow-x-clip">
         <div className="glow-hero relative">
-          <div className="relative z-10 mx-auto w-full max-w-[1080px] px-8 pb-14 pt-12 lg:px-10 lg:pt-16">
-            <div className="grid gap-x-12 gap-y-10 lg:grid-cols-[minmax(0,1fr)_400px]">
+          <div className="landing__inner relative z-10 mx-auto w-full max-w-[1120px] px-6 pb-6 pt-6 lg:px-8 lg:pt-8">
+            <div className="grid gap-x-8 gap-y-5 lg:grid-cols-[minmax(0,1fr)_380px]">
               <section aria-labelledby="home-heading" className="min-w-0">
-                <span className="flex h-14 w-14 items-center justify-center rounded-2xl border border-coral-tint bg-canvas-surface shadow-[inset_0_1px_0_canvas-hairline,0_14px_30px_-14px_coral-tint]">
-                  <BrandMark size={34} />
+                <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-coral-tint bg-canvas-surface">
+                  <BrandMark size={26} />
                 </span>
-                <h1 id="home-heading" className="mt-6 font-display text-[46px] leading-[1.04] text-ink">
+                <h1 id="home-heading" className="mt-3 font-display text-[40px] leading-[1.05] text-ink">
                   {greeting}.
                 </h1>
-                <p className="mt-3 max-w-[46ch] text-[16px] leading-relaxed text-ink-muted">
+                <p className="mt-2 max-w-[46ch] text-[15px] leading-relaxed text-ink-muted">
                   Open a project folder and the agent works inside it. Your code stays on this computer.
                 </p>
 
-                <div className="mt-7 flex flex-wrap items-center gap-3">
+                <div className="mt-4 flex flex-wrap items-center gap-2.5">
                   <button
                     type="button"
                     onClick={() => void handleOpenFolder()}
                     disabled={opening}
-                    className="btn-primary h-12 rounded-2xl px-6 text-[14.5px] disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral-soft"
+                    className="btn-primary h-10 rounded-lg px-5 text-[14px] disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral"
                   >
-                    <svg className="h-[18px] w-[18px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                       <path d={FOLDER_PATH} />
                       <path d="M12 11v5M9.5 13.5h5" />
                     </svg>
@@ -227,32 +228,32 @@ export function LandingPage({ onNavigate, resume }: LandingPageProps) {
                     data-testid="chat-without-project"
                     onClick={() => onNavigate('chat')}
                     title="Chat with a local or cloud model. No folder needed."
-                    className="btn-secondary h-12 rounded-2xl px-5 text-[14px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+                    className="btn-secondary h-10 rounded-lg px-4 text-[13.5px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                   >
                     Chat without a project
                   </button>
                 </div>
 
-                <div className="mt-10">
-                  <h2 className="text-[17px] font-semibold text-ink">Recent projects</h2>
+                <div className="mt-5">
+                  <h2 className="text-[15px] font-semibold text-ink">Recent projects</h2>
                   {recentProjects.length > 0 ? (
-                    <ul className="panel mt-3 space-y-0.5 p-2">
+                    <ul className="panel mt-2 space-y-0.5 p-1.5">
                       {recentProjects.map((path) => (
                         <li key={path} className="group relative">
                           <button
                             type="button"
                             onClick={() => void handleSelectProject(path)}
                             title={path}
-                            className="row-soft flex w-full min-w-0 items-center gap-3.5 py-2.5 pl-2.5 pr-12 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+                            className="row-soft flex w-full min-w-0 items-center gap-3 py-1.5 pl-2 pr-10 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                           >
-                            <span className="icon-tile transition-colors group-hover:border-coral-tint group-hover:text-coral-soft">
-                              <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <span className="landing-tile shrink-0">
+                              <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                                 <path d={FOLDER_PATH} />
                               </svg>
                             </span>
                             <span className="min-w-0">
-                              <span className="block truncate text-[15px] font-medium text-ink">{folderName(path)}</span>
-                              <span className="mt-0.5 block truncate font-mono text-[12px] text-ink-muted">{path}</span>
+                              <span className="block truncate text-[14px] font-medium text-ink">{folderName(path)}</span>
+                              <span className="mt-0.5 block truncate font-mono text-[11px] text-ink-muted">{path}</span>
                             </span>
                           </button>
                           <button
@@ -260,9 +261,9 @@ export function LandingPage({ onNavigate, resume }: LandingPageProps) {
                             onClick={() => handleRemoveRecentProject(path)}
                             aria-label={`Remove ${folderName(path)} from recent projects`}
                             title="Remove from recent"
-                            className="absolute right-3 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full text-ink-muted opacity-0 transition-opacity hover:bg-accent-crail-tint hover:text-coral-soft focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral group-hover:opacity-100 group-focus-within:opacity-100"
+                            className="absolute right-2 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full text-ink-muted opacity-0 transition-opacity hover:bg-accent-crail-tint hover:text-coral focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral group-hover:opacity-100 group-focus-within:opacity-100"
                           >
-                            <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2} aria-hidden="true">
+                            <svg className="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2} aria-hidden="true">
                               <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
                             </svg>
                           </button>
@@ -270,13 +271,13 @@ export function LandingPage({ onNavigate, resume }: LandingPageProps) {
                       ))}
                     </ul>
                   ) : (
-                    <div className="panel-quiet mt-3 flex items-center gap-3.5 p-4">
-                      <span className="icon-tile">
-                        <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <div className="panel-quiet mt-2 flex items-center gap-3 p-3">
+                      <span className="landing-tile shrink-0">
+                        <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                           <path d={FOLDER_PATH} />
                         </svg>
                       </span>
-                      <p className="text-[14px] leading-relaxed text-ink-muted">No recent projects yet. Folders you open appear here.</p>
+                      <p className="text-[13px] leading-relaxed text-ink-muted">No recent projects yet. Folders you open appear here.</p>
                     </div>
                   )}
                 </div>
@@ -300,7 +301,7 @@ export function LandingPage({ onNavigate, resume }: LandingPageProps) {
               />
             </div>
 
-            <nav aria-label="Shortcuts" className={`mt-12 grid gap-3 ${resumeTile ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
+            <nav aria-label="Shortcuts" className={`landing__shortcuts mt-5 grid gap-2.5 ${resumeTile ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
               {resumeTile}
               <QuickLink
                 onClick={() => onNavigate('library')}
@@ -334,16 +335,16 @@ function QuickLink({ onClick, icon, title, hint }: { onClick: () => void; icon: 
     <button
       type="button"
       onClick={onClick}
-      className="panel-quiet group flex items-center gap-3.5 p-4 text-left transition-colors hover:border-canvas-hairline-strong hover:bg-canvas-hairline focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+      className="panel-quiet group flex items-center gap-3 p-3 text-left transition-colors hover:border-canvas-hairline-strong hover:bg-canvas-hairline focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
     >
-      <span className="icon-tile transition-colors group-hover:border-coral-tint group-hover:text-coral-soft">
-        <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <span className="landing-tile shrink-0 transition-colors group-hover:border-coral-tint group-hover:text-coral">
+        <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           {icon}
         </svg>
       </span>
       <span className="min-w-0">
-        <span className="block text-[14.5px] font-medium text-ink">{title}</span>
-        <span className="mt-0.5 block text-[13px] leading-snug text-ink-muted">{hint}</span>
+        <span className="block text-[13.5px] font-medium text-ink">{title}</span>
+        <span className="mt-0.5 block text-[12px] leading-snug text-ink-muted">{hint}</span>
       </span>
     </button>
   );
@@ -400,37 +401,35 @@ function MachineSection(props: MachineSectionProps) {
   const none = 'Not detected';
 
   return (
-    <section aria-labelledby="machine-heading" className="panel-warm min-w-0 self-start p-6">
-      <div className="flex items-center gap-3">
-        <span className="icon-tile icon-tile-coral">
-          <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <section aria-labelledby="machine-heading" className="panel-warm landing__machine min-w-0 self-start p-4">
+      <div className="flex items-start gap-2.5">
+        <span className="mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-coral-tint bg-canvas-elevated text-coral">
+          <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <rect x="7" y="7" width="10" height="10" rx="2" />
             <path d="M9.5 3.5v3.5M14.5 3.5v3.5M9.5 17v3.5M14.5 17v3.5M3.5 9.5H7M3.5 14.5H7M17 9.5h3.5M17 14.5h3.5" />
           </svg>
         </span>
-        <p className="text-[14px] font-medium text-ink-soft">This computer</p>
+        <h2 id="machine-heading" className="landing__machine-heading font-display text-[26px] leading-[1.12] text-ink">
+          {scanning ? <span className="inline-block h-[26px] w-[11ch] animate-pulse rounded-lg bg-canvas-hairline" role="status" aria-label="Reading this computer" /> : headline}
+        </h2>
       </div>
-
-      <h2 id="machine-heading" className="mt-5 min-h-[40px] font-display text-[32px] leading-[1.1] text-ink">
-        {scanning ? <span className="inline-block h-[34px] w-[11ch] animate-pulse rounded-xl bg-canvas-hairline" role="status" aria-label="Reading this computer" /> : headline}
-      </h2>
-      <p className="mt-2 min-h-[22px] text-[14px] leading-relaxed text-ink-muted">{subline}</p>
+      <p className="mt-1 text-[13px] leading-relaxed text-ink-muted text-pretty">{subline}</p>
 
       {rungs.length > 0 && (
-        <ol className="mt-6 grid grid-cols-5 gap-2.5" aria-label="Model sizes this computer can run">
+        <ol className="landing__rungs mt-3 grid grid-cols-5 gap-2" aria-label="Model sizes this computer can run">
           {rungs.map((r) => (
             <li key={r.sizeB} className="min-w-0">
               <div className="meter">{r.fits && <div className="meter-fill w-full" />}</div>
-              <p className={`mt-2.5 text-[15px] font-semibold tabular-nums ${r.fits ? 'text-ink' : 'text-ink-faint'}`}>
+              <p className={`mt-1.5 text-[13px] font-semibold tabular-nums ${r.fits ? 'text-ink' : 'text-ink-faint'}`}>
                 {r.sizeB}B<span className="sr-only">{r.fits ? ' fits' : ' does not fit'}</span>
               </p>
-              <p className={`font-mono text-[12px] tabular-nums ${r.fits ? 'text-ink-muted' : 'text-ink-faint'}`}>{formatGb(r.needGb)}</p>
+              <p className={`font-mono text-[11px] tabular-nums ${r.fits ? 'text-ink-muted' : 'text-ink-faint'}`}>{formatGb(r.needGb)}</p>
             </li>
           ))}
         </ol>
       )}
 
-      <dl className="mt-6 grid grid-cols-2 gap-2.5 text-[13px]">
+      <dl className="landing__specs mt-3 grid grid-cols-2 gap-2 text-[12px]">
         <SpecTile className="col-span-2" label="Graphics" value={hardware ? `${hardware.selected_gpu_name || hardware.gpu_name}${hardware.vram_gb > 0 ? `, ${formatGb(hardware.vram_gb)}` : ''}` : pending ?? none} />
         <SpecTile label="Memory" value={hardware ? `${formatGb(hardware.ram_gb)} RAM` : pending ?? none} />
         <SpecTile label="Processor" value={hardware ? `${hardware.cpu_name ? `${hardware.cpu_name}, ` : ''}${hardware.cpu_cores} cores` : pending ?? none} />
@@ -455,7 +454,7 @@ function MachineSection(props: MachineSectionProps) {
               <button
                 type="button"
                 onClick={() => onInstall(upgradeTarget)}
-                className="shrink-0 rounded-full px-2.5 py-1 text-[12px] font-medium text-coral-soft transition-colors hover:bg-coral-tint focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+                className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium text-coral transition-colors hover:bg-coral-tint focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
               >
                 Add {variantLabel(upgradeTarget)} build
               </button>
@@ -466,13 +465,13 @@ function MachineSection(props: MachineSectionProps) {
       </dl>
 
       {downloadActive ? (
-        <div className="mt-6" role="status" aria-live="polite">
-          <div className="flex items-baseline justify-between text-[13px]">
+        <div className="mt-3" role="status" aria-live="polite">
+          <div className="flex items-baseline justify-between text-[12px]">
             <span className="font-medium text-ink">Installing runtime</span>
             <span className="font-mono tabular-nums text-ink-muted">{progress ? `${Math.round(progress.percentage)}%` : 'Starting…'}</span>
           </div>
           <div
-            className="meter mt-2.5"
+            className="meter mt-2"
             role="progressbar"
             aria-label="Runtime download"
             aria-valuemin={0}
@@ -482,7 +481,7 @@ function MachineSection(props: MachineSectionProps) {
             <div className="meter-fill" style={{ width: `${progress ? progress.percentage : 4}%` }} />
           </div>
           {progress && progress.total_bytes > 0 && (
-            <p className="mt-2 font-mono text-[12px] tabular-nums text-ink-muted">
+            <p className="mt-1.5 font-mono text-[11px] tabular-nums text-ink-muted">
               {formatBytes(progress.bytes_downloaded)} of {formatBytes(progress.total_bytes)}
             </p>
           )}
@@ -490,22 +489,22 @@ function MachineSection(props: MachineSectionProps) {
       ) : (
         <>
           {installError && (
-            <p role="alert" className="mt-6 rounded-xl border border-hairline-coral bg-accent-crail-tint px-4 py-3 text-[13px] leading-relaxed text-coral-soft">
+            <p role="alert" className="mt-3 rounded-lg border border-hairline-coral bg-accent-crail-tint px-3 py-2 text-[12px] leading-relaxed text-coral">
               Could not install the runtime: {installError}. Check your connection and try again.
             </p>
           )}
           {step && (
-            <div className={`${installError ? 'mt-3' : 'mt-6'} rounded-2xl border border-coral-tint bg-coral-tint p-4`}>
-              <p className="text-[13.5px] leading-relaxed text-ink-soft">{step.hint}</p>
-              <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
-                <button type="button" onClick={step.run} className="btn-secondary border-coral-tint bg-coral-tint text-ink hover:bg-coral-tint focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral">
+            <div className={`${installError ? 'mt-2' : 'mt-3'} rounded-xl border border-coral-tint bg-coral-tint p-3`}>
+              <p className="text-[12.5px] leading-relaxed text-ink-soft">{step.hint}</p>
+              <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                <button type="button" onClick={step.run} className="btn-secondary h-9 rounded-lg border-coral-tint bg-coral-tint text-ink hover:bg-coral-tint focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral">
                   {installError ? 'Try again' : step.label}
                 </button>
                 {step.label === 'Install runtime' && installTarget !== 'Cpu' && (
                   <button
                     type="button"
                     onClick={() => onInstall('Cpu')}
-                    className="rounded-full px-2 py-1 text-[13px] text-ink-muted underline-offset-4 hover:text-ink hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+                    className="rounded-full px-2 py-1 text-[12px] text-ink-muted underline-offset-4 hover:text-ink hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                   >
                     Install the CPU build instead
                   </button>
@@ -521,10 +520,10 @@ function MachineSection(props: MachineSectionProps) {
 
 function SpecTile({ label, value, action, className = '' }: { label: string; value: ReactNode; action?: ReactNode; className?: string }) {
   return (
-    <div className={`panel-quiet flex min-h-[58px] items-center justify-between gap-3 px-4 py-2.5 ${className}`}>
+    <div className={`flex min-h-0 items-center justify-between gap-2 border-b border-hairline px-1 py-1.5 last:border-b-0 ${className}`}>
       <div className="min-w-0">
-        <dt className="text-[12px] text-ink-muted">{label}</dt>
-        <dd className="mt-0.5 break-words text-[14px] font-medium text-ink">{value}</dd>
+        <dt className="text-[11px] leading-tight text-ink-muted">{label}</dt>
+        <dd className="mt-0.5 break-words text-[12.5px] font-medium leading-snug text-ink">{value}</dd>
       </div>
       {action}
     </div>

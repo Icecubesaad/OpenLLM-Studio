@@ -3,8 +3,8 @@ import { fileURLToPath } from "node:url";
 const here = fileURLToPath(new URL(".", import.meta.url));
 
 /**
- * Warm-dark and coral tokens mirrored from the app (../tailwind.config.js) so the site
- * can be built and deployed on its own. Coral is the only accent; signal is status only.
+ * Neutral-dark tokens mirrored from the app (../tailwind.config.js) so the site
+ * can be built and deployed on its own. No hues: state reads through value and weight.
  * @type {import('tailwindcss').Config}
  */
 export default {
@@ -13,37 +13,37 @@ export default {
     extend: {
       colors: {
         ink: {
-          DEFAULT: "#faf9f5",
-          soft: "#e8e4dc",
-          muted: "#a09d96",
-          faint: "#6c6a64",
-          dim: "#4a4844",
+          DEFAULT: "#f5f5f5",
+          soft: "#d0d0d0",
+          muted: "#9e9e9e",
+          faint: "#747474",
+          dim: "#5f5f5f",
         },
         canvas: {
-          DEFAULT: "#141413",
-          raised: "#1a1a18",
-          surface: "#1f1e1b",
-          elevated: "#252320",
-          inset: "#0e0e0d",
-          hairline: "rgba(250,249,245,0.07)",
-          "hairline-strong": "rgba(250,249,245,0.12)",
+          DEFAULT: "#101010",
+          raised: "#1a1a1a",
+          surface: "#232323",
+          elevated: "#2e2e2e",
+          inset: "#0a0a0a",
+          hairline: "rgba(255,255,255,0.08)",
+          "hairline-strong": "rgba(255,255,255,0.14)",
         },
         coral: {
-          DEFAULT: "#C15F3C",
-          strong: "#A84E2F",
-          soft: "#D47A5A",
-          tint: "rgba(193,95,60,0.12)",
-          glow: "rgba(193,95,60,0.22)",
-          ink: "#ffffff",
+          DEFAULT: "#ededed",
+          strong: "#d0d0d0",
+          soft: "#ffffff",
+          tint: "rgba(255,255,255,0.09)",
+          glow: "rgba(255,255,255,0.06)",
+          ink: "#101010",
         },
-        signal: "#7ac090",
-        danger: "#e07070",
-        warning: "#d4a843",
+        signal: "#c6c6c6",
+        danger: "#f2f2f2",
+        warning: "#d2d2d2",
       },
       fontFamily: {
-        sans: ["Inter", "-apple-system", "BlinkMacSystemFont", "Segoe UI", "Roboto", "sans-serif"],
-        display: ['"EB Garamond"', "Georgia", "serif"],
-        mono: ['"JetBrains Mono"', '"Cascadia Code"', "Consolas", "monospace"],
+        sans: ['"Public Sans"', "-apple-system", "BlinkMacSystemFont", "Segoe UI", "sans-serif"],
+        display: ['"Public Sans"', "-apple-system", "BlinkMacSystemFont", "Segoe UI", "sans-serif"],
+        mono: ['"JetBrains Mono"', "ui-monospace", "SFMono-Regular", "Consolas", "monospace"],
       },
       borderRadius: {
         chip: "10px",

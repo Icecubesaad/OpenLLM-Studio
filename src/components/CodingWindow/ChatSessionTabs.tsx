@@ -179,7 +179,7 @@ export function ChatSessionTabs({
                     e.stopPropagation();
                     onCloseTab(session.id);
                   }}
-                  className="ml-0.5 opacity-0 group-hover:opacity-100 hover:text-coral-soft transition-all flex-shrink-0"
+                  className="ml-0.5 opacity-0 group-hover:opacity-100 hover:text-coral transition-all flex-shrink-0"
                   title="Close tab"
                 >
                   <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -245,7 +245,7 @@ export function ChatSessionTabs({
                         onDeleteSession(session.id);
                         if (activeSessionId === session.id) setShowAllDropdown(false);
                       }}
-                      className="p-0.5 text-ink-faint hover:text-coral-soft transition-colors flex-shrink-0"
+                      className="p-0.5 text-ink-faint hover:text-coral transition-colors flex-shrink-0"
                       title="Delete session"
                     >
                       <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -303,7 +303,7 @@ export function ChatSessionTabs({
           </button>
           {sessions.length > 1 && (
             <button
-              className="w-full text-left px-3 py-1.5 text-xs text-coral-soft hover:bg-coral-tint transition-colors"
+              className="w-full text-left px-3 py-1.5 text-xs text-coral hover:bg-coral-tint transition-colors"
               onClick={() => {
                 onDeleteSession(contextMenu.id);
                 setContextMenu(null);

@@ -275,7 +275,7 @@ export function SkillsBrowseDialog({
               </button>
             </div>
             {ghError && (
-              <div className="mt-2 px-3 py-2 rounded-md bg-coral-tint border border-coral-strong text-[11px] text-coral-soft font-mono break-words">
+              <div className="mt-2 px-3 py-2 rounded-md bg-coral-tint border border-coral-strong text-[11px] text-coral font-mono break-words">
                 {ghError}
               </div>
             )}
@@ -317,7 +317,7 @@ export function SkillsBrowseDialog({
           )}
 
           {!loading && error && (
-            <div className="mx-2 mb-2 px-3 py-2 rounded-md bg-coral-tint border border-coral-strong text-[11px] text-coral-soft font-mono">
+            <div className="mx-2 mb-2 px-3 py-2 rounded-md bg-coral-tint border border-coral-strong text-[11px] text-coral font-mono">
               {error}
             </div>
           )}
@@ -426,8 +426,8 @@ export function SkillsBrowseDialog({
           <div
             className={`absolute bottom-4 left-1/2 -translate-x-1/2 px-4 py-2 rounded-md shadow-2xl border text-[12px] font-mono z-50 ${
               toast.kind === 'error'
-                ? 'bg-coral-tint border-coral-strong text-coral-soft'
-                : 'bg-[rgba(95,211,179,0.10)] border-[rgba(95,211,179,0.3)] text-signal'
+                ? 'bg-coral-tint border-coral-strong text-coral'
+                : 'bg-[rgba(184, 184, 184,0.10)] border-[rgba(184, 184, 184,0.3)] text-signal'
             }`}
             role="status"
           >

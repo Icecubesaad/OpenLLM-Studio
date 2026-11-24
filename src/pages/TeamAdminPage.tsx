@@ -114,7 +114,7 @@ export function TeamAdminPage() {
     return (
       <div className="flex h-full flex-col bg-canvas">
         <CustomTitleBar />
-        <div className="flex flex-1 items-center overflow-y-auto px-8 py-10 min-[1100px]:px-[12%]">
+        <div className="flex flex-1 items-center justify-center overflow-y-auto px-8 py-10 min-[1100px]:px-[12%]">
           <div className="w-full max-w-[520px]">
             {license.status.kind === 'lapsed' && (
               <div className="mb-6">

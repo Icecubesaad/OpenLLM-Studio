@@ -81,7 +81,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
               <button
                 type="button"
                 onClick={this.handleReload}
-                className="rounded-[10px] bg-coral px-4 py-2 text-[13px] font-medium text-ink transition-colors hover:bg-coral-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral-soft"
+                className="rounded-[10px] bg-coral px-4 py-2 text-[13px] font-medium text-ink transition-colors hover:bg-coral-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral"
               >
                 Try again
               </button>
@@ -94,7 +94,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
                 {this.state.reportStatus === 'sending'
                   ? 'Sending…'
                   : this.state.reportStatus === 'sent'
-                    ? 'Report sent ✓'
+                    ? 'Report sent'
                     : this.state.reportStatus === 'failed'
                       ? 'Report failed — retry'
                       : 'Send report'}

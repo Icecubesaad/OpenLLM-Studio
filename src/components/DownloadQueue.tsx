@@ -81,7 +81,7 @@ function DownloadQueueItem({ download, onPause, onResume, onCancel }: DownloadQu
                 <svg className="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" /></svg>
               </button>
             )}
-            <button type="button" onClick={onCancel} className={`${ICON_BTN} hover:text-coral-soft`} aria-label={`Cancel download of ${download.model_name}`} title="Cancel download">
+            <button type="button" onClick={onCancel} className={`${ICON_BTN} hover:text-coral`} aria-label={`Cancel download of ${download.model_name}`} title="Cancel download">
               <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2} aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
             </button>
           </>

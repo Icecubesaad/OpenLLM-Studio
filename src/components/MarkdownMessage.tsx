@@ -105,9 +105,9 @@ export function MarkdownMessage({ content, streaming = false, className }: Markd
         '[&_[data-streamdown=table-wrapper]]:border-canvas-hairline-strong [&_[data-streamdown=table-wrapper]]:bg-canvas-raised [&_[data-streamdown=table-wrapper]>div:last-child]:border-canvas-hairline-strong [&_[data-streamdown=table-wrapper]>div:last-child]:bg-canvas',
         '[&_[data-streamdown=table]]:divide-canvas-hairline [&_[data-streamdown=table-body]]:divide-canvas-hairline [&_[data-streamdown=table-row]]:border-canvas-hairline [&_[data-streamdown=table-header]]:bg-canvas-surface',
         '[&_[data-streamdown=table-wrapper]_button]:text-ink-muted hover:[&_[data-streamdown=table-wrapper]_button]:text-ink',
-        '[&_a]:text-coral-soft [&_a]:no-underline hover:[&_a]:underline',
+        '[&_a]:text-coral [&_a]:no-underline hover:[&_a]:underline',
         '[&_blockquote]:border-l-2 [&_blockquote]:border-coral [&_blockquote]:pl-3 [&_blockquote]:text-ink-muted',
-        '[&_:not(pre)>code]:rounded-md [&_:not(pre)>code]:border [&_:not(pre)>code]:border-canvas-hairline-strong [&_:not(pre)>code]:bg-canvas-inset [&_:not(pre)>code]:px-1.5 [&_:not(pre)>code]:py-0.5 [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-[12.5px] [&_:not(pre)>code]:text-coral-soft [&_:not(pre)>code]:before:content-[\'\'] [&_:not(pre)>code]:after:content-[\'\']',
+        '[&_:not(pre)>code]:rounded-md [&_:not(pre)>code]:border [&_:not(pre)>code]:border-canvas-hairline-strong [&_:not(pre)>code]:bg-canvas-inset [&_:not(pre)>code]:px-1.5 [&_:not(pre)>code]:py-0.5 [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-[12.5px] [&_:not(pre)>code]:text-coral [&_:not(pre)>code]:before:content-[\'\'] [&_:not(pre)>code]:after:content-[\'\']',
         streaming && 'after:ml-1 after:inline-block after:h-4 after:w-1.5 after:animate-pulse after:rounded-sm after:bg-coral after:align-middle',
         className,
       )}

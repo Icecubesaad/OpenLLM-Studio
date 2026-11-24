@@ -108,7 +108,7 @@ export function PromoteStep({
               <Button size="sm" onClick={() => onCopy(prodKey.key)} data-testid="pas-copy-prod-key">Copy key</Button>
             </div>
             <p className="mt-1 text-[12px] text-ink-muted">Shown once only. Copy it before you leave this step.</p>
-            <code className="mt-3 block break-all rounded-lg bg-[rgba(0,0,0,0.3)] px-3 py-2 font-mono text-[12.5px] text-coral-soft" data-testid="pas-prod-key">
+            <code className="mt-3 block break-all rounded-lg bg-[rgba(0, 0, 0,0.3)] px-3 py-2 font-mono text-[12.5px] text-coral" data-testid="pas-prod-key">
               {prodKey.key}
             </code>
             <dl className="mt-3 grid gap-2 sm:grid-cols-2" data-testid="pas-prod-receipt">

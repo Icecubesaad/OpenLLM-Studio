@@ -352,7 +352,7 @@ export function TeamAuditLog() {
                           verifyState === true
                             ? 'inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12px] font-medium text-signal focus-visible:rounded-md'
                             : verifyState === false
-                              ? 'inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12px] font-medium text-coral-soft focus-visible:rounded-md'
+                              ? 'inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12px] font-medium text-coral focus-visible:rounded-md'
                               : 'inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12px] font-medium text-ink-muted hover:text-ink focus-visible:rounded-md'
                         }
                       >

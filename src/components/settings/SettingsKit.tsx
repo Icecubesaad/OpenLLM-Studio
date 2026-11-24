@@ -157,7 +157,7 @@ export function SaveStatus({
         </span>
       )}
       {state === 'error' && (
-        <span className="text-coral-soft">
+        <span className="text-coral">
           Couldn’t save{error ? `: ${error}` : ''}
           {fix ? ` ${fix}` : ''}
         </span>
@@ -254,11 +254,11 @@ export function Icon({ name, className = 'h-4 w-4', strokeWidth = 1.8 }: IconPro
 }
 
 const TILE_TONE = {
-  coral: 'bg-coral-tint text-coral-soft shadow-[inset_0_1px_0_canvas-hairline,0_0_0_1px_coral-tint]',
+  coral: 'bg-coral-tint text-coral shadow-[inset_0_1px_0_canvas-hairline,0_0_0_1px_coral-tint]',
   neutral: 'bg-canvas-hairline text-ink-dim shadow-[inset_0_1px_0_canvas-hairline,0_0_0_1px_canvas-hairline]',
   ok: 'bg-canvas-elevated text-signal shadow-glow-sm',
   warn: 'bg-canvas-elevated text-warning shadow-glow-sm',
-  danger: 'bg-accent-crail-tint text-coral-soft shadow-glow-sm',
+  danger: 'bg-accent-crail-tint text-coral shadow-glow-sm',
 } as const;
 
 const TILE_SIZE = {
@@ -499,23 +499,23 @@ export type KitTone = 'neutral' | 'ok' | 'accent' | 'warn' | 'danger';
 const TONE_TEXT: Record<KitTone, string> = {
   neutral: 'text-ink-muted',
   ok: 'text-signal',
-  accent: 'text-coral-soft',
+  accent: 'text-coral',
   warn: 'text-warning',
-  danger: 'text-coral-soft',
+  danger: 'text-coral',
 };
 const TONE_DOT: Record<KitTone, string> = {
   neutral: 'bg-ink-faint',
   ok: 'bg-signal',
   accent: 'bg-coral',
   warn: 'bg-warning',
-  danger: 'bg-coral-soft',
+  danger: 'bg-coral',
 };
 const TONE_PILL: Record<KitTone, string> = {
   neutral: 'border-canvas-hairline bg-canvas-hairline text-ink-dim',
   ok: 'border-hairline-strong bg-canvas-elevated text-signal',
-  accent: 'border-coral-tint bg-coral-tint text-coral-soft',
+  accent: 'border-coral-tint bg-coral-tint text-coral',
   warn: 'border-hairline-strong bg-canvas-elevated text-warning',
-  danger: 'border-hairline-coral bg-accent-crail-tint text-coral-soft',
+  danger: 'border-hairline-coral bg-accent-crail-tint text-coral',
 };
 
 /** Rounded status chip. */
@@ -594,7 +594,7 @@ const NOTICE_ICON: Record<NoticeTone, string> = {
   info: 'bg-canvas-hairline text-ink-dim',
   ok: 'bg-canvas-elevated text-signal',
   warn: 'bg-canvas-elevated text-warning',
-  danger: 'bg-accent-crail-tint text-coral-soft',
+  danger: 'bg-accent-crail-tint text-coral',
 };
 const NOTICE_ICON_NAME: Record<NoticeTone, IconName> = {
   info: 'info',
@@ -687,7 +687,7 @@ const BUTTON_VARIANT: Record<ButtonVariant, string> = {
   secondary: 'btn-secondary',
   ghost: 'btn-ghost !px-3.5 font-medium',
   danger:
-    'border border-hairline-coral bg-accent-crail-tint font-medium text-coral-soft hover:border-hairline-coral hover:bg-accent-crail-tint',
+    'border border-hairline-coral bg-accent-crail-tint font-medium text-coral hover:border-hairline-coral hover:bg-accent-crail-tint',
 };
 
 const TouchTargetContext = createContext(false);
@@ -966,7 +966,7 @@ export function Slider({
         const next = Number(e.target.value);
         if (Number.isFinite(next)) onChange(next);
       }}
-      style={{ background: `linear-gradient(90deg, #c15f3c 0%, #d47a5a ${pct}%, canvas-hairline-strong ${pct}%)` }}
+      style={{ background: `linear-gradient(90deg, var(--accent-crail) 0%, var(--accent-crail) ${pct}%, var(--canvas-elevated) ${pct}%)` }}
       className="h-2 w-full cursor-pointer appearance-none rounded-full accent-coral disabled:cursor-not-allowed disabled:opacity-50 [&::-webkit-slider-thumb]:h-[18px] [&::-webkit-slider-thumb]:w-[18px] [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-coral [&::-webkit-slider-thumb]:bg-canvas-surface [&::-webkit-slider-thumb]:shadow-glow-sm [&::-moz-range-thumb]:h-[18px] [&::-moz-range-thumb]:w-[18px] [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-solid [&::-moz-range-thumb]:border-coral [&::-moz-range-thumb]:bg-canvas-surface"
     />
   );
@@ -1027,7 +1027,7 @@ export function Field({
       </label>
       {body}
       {error ? (
-        <p id={messageId} role="alert" className="mt-1.5 text-[12.5px] text-coral-soft">
+        <p id={messageId} role="alert" className="mt-1.5 text-[12.5px] text-coral">
           {error}
         </p>
       ) : hint ? (
@@ -1063,11 +1063,11 @@ export function StatStrip({ items }: { items: Array<{ label: string; value: Reac
       {items.map((it) => (
         <div
           key={it.label}
-          className="flex min-w-0 flex-col rounded-2xl border border-canvas-hairline bg-canvas-surface px-4 py-4 shadow-[inset_0_1px_0_canvas-hairline]"
+          className="flex min-w-0 flex-col rounded-xl border border-canvas-hairline bg-canvas-surface px-4 py-3.5"
         >
-          <dt className="order-2 mt-2 text-[13px] text-ink-muted">{it.label}</dt>
-          <dd className="order-1 truncate font-display text-[32px] leading-none tabular-nums text-ink">{it.value}</dd>
-          {it.hint && <p className="order-3 mt-0.5 text-[12px] text-ink-faint">{it.hint}</p>}
+          <dt className="text-[12px] leading-tight text-ink-muted">{it.label}</dt>
+          <dd className="mt-1 break-words text-[17px] font-semibold leading-snug tabular-nums text-ink">{it.value}</dd>
+          {it.hint && <p className="mt-1 break-words text-[12px] leading-snug text-ink-faint">{it.hint}</p>}
         </div>
       ))}
     </dl>
@@ -1196,14 +1196,14 @@ export function UnsavedBar({
     );
   }
   return (
-    <div className="sticky bottom-4 z-10 mt-8 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-coral-tint bg-canvas-surface px-4 py-3 shadow-[0_18px_40px_-14px_rgba(0,0,0,0.85),inset_0_1px_0_canvas-hairline] ">
+    <div className="sticky bottom-4 z-10 mt-8 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-hairline-strong bg-canvas-surface px-4 py-3 shadow-glow">
       <div role="status" aria-live="polite" className="flex min-w-0 items-center gap-2.5 text-[13.5px] text-ink-soft">
         <span
           aria-hidden="true"
-          className={cx('h-2 w-2 shrink-0 rounded-full', state === 'error' ? 'bg-coral-soft' : 'bg-coral shadow-[0_0_8px_coral-tint]')}
+          className={cx('h-2 w-2 shrink-0 rounded-full', state === 'error' ? 'bg-coral' : 'bg-coral shadow-[0_0_8px_coral-tint]')}
         />
         {state === 'error' ? (
-          <span className="text-coral-soft">Couldn’t save: {error || 'unknown error'}. Check the values and try again.</span>
+          <span className="text-coral">Couldn’t save: {error || 'unknown error'}. Check the values and try again.</span>
         ) : (
           message
         )}
