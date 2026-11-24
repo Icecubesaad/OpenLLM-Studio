@@ -1240,6 +1240,9 @@ pub fn run() {
             println!("[SETUP] step: load_from_db...");
             let _ = license_manager.load_from_db();
             println!("[SETUP] step: license loaded");
+            if let Ok(demo) = std::env::var(crate::license_manager::DEV_TIER_ENV) {
+                println!("[DEMO] OPENLLM_DEV_TIER={demo} — all matching features unlocked for local preview");
+            }
             app.manage(license_manager);
 
             println!("[SETUP] step: team host state...");

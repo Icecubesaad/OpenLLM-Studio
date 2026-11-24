@@ -13,6 +13,34 @@ use std::sync::RwLock;
 /// a build without this key cannot activate paid tiers (it stays on Free).
 const BUILT_IN_LICENSE_PUBKEY: Option<&str> = option_env!("OPENLLM_LICENSE_PUBKEY");
 
+/// Explicit local demo/QA override. When set to `pro`, `team` or `enterprise`,
+/// the process behaves as if that licence were active — no signed key needed.
+/// This is intentionally an environment variable (not something the webview can
+/// set) so it cannot be used to bypass gating in a shipped build.
+pub const DEV_TIER_ENV: &str = "OPENLLM_DEV_TIER";
+
+fn demo_tier_from_str(raw: &str) -> Option<LicenseTier> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "pro" => Some(LicenseTier::Pro),
+        "team" => Some(LicenseTier::Team),
+        "enterprise" | "ent" => Some(LicenseTier::Enterprise),
+        _ => None,
+    }
+}
+
+fn demo_license_from_env() -> Option<LicenseInfo> {
+    let raw = std::env::var(DEV_TIER_ENV).ok()?;
+    let tier = demo_tier_from_str(&raw)?;
+    Some(LicenseInfo {
+        tier,
+        email: Some("demo@openllm.local".to_string()),
+        activated_at: Utc::now().timestamp(),
+        expires_at: None,
+        offline_until: None,
+        seat_limit: 9999,
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -388,6 +416,9 @@ impl LicenseManager {
 
     /// Return full license info if available, with expiry applied.
     pub fn current_license(&self) -> Option<LicenseInfo> {
+        if let Some(demo) = demo_license_from_env() {
+            return Some(demo);
+        }
         let mut info = self
             .license
             .read()
@@ -917,5 +948,12 @@ mod tests {
         let m = manager(tmp.path().to_path_buf());
         m.load_from_db().unwrap();
         assert_eq!(m.get_feature_flags().get("cluster_mode"), Some(&false));
+    }
+
+    #[test]
+    fn dev_tier_override_accepts_only_known_tiers() {
+        assert_eq!(demo_tier_from_str("team"), Some(LicenseTier::Team));
+        assert_eq!(demo_tier_from_str(" Enterprise "), Some(LicenseTier::Enterprise));
+        assert_eq!(demo_tier_from_str("nonsense"), None);
     }
 }
