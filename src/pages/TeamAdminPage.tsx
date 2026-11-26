@@ -113,8 +113,10 @@ export function TeamAdminPage() {
   };
 
   const plan = PLAN_LABEL[parseTier(licenseTier)];
-  const currentLabel = TABS.find((t) => t.id === activeTab)?.label ?? 'Dashboard';
   const gated = !isTeamOrAbove;
+  const currentLabel = gated && activeTab === 'dashboard'
+    ? 'Plan comparison'
+    : TABS.find((t) => t.id === activeTab)?.label ?? 'Dashboard';
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-canvas">
@@ -157,7 +159,9 @@ export function TeamAdminPage() {
                       active ? 'font-medium text-ink' : 'text-ink-muted hover:text-ink',
                     )}
                   >
-                    <span className={cx('min-w-0 truncate', active && 'border-b border-coral pb-0.5')}>{tab.label}</span>
+                    <span className={cx('min-w-0 truncate', active && 'border-b border-coral pb-0.5')}>
+                      {gated && tab.id === 'dashboard' ? 'Plan comparison' : tab.label}
+                    </span>
                   </button>
                 </Fragment>
               );
@@ -190,7 +194,9 @@ export function TeamAdminPage() {
                     </Notice>
                   </div>
                 )}
-                <WhopPaywall tier="team" feature="Team admin" />
+                <div className="[&>div]:!max-w-none">
+                  <WhopPaywall tier="team" feature="Team admin" />
+                </div>
               </>
             ) : (
               <>

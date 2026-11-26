@@ -395,7 +395,7 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
     // exist and that card carries an explicit "no prior period" note.
     // Each KPI derives its own delta from its own series. The recent feed
     // carries completion tokens only, so token and generated deltas are
-    // computed separately but legitimately agree — no shared constant.
+    // computed separately but legitimately agree, with no shared constant.
     const tokenDelta = deltaFromDays(lastDay?.total, prevDay?.total, TOKEN_DELTA_TITLE);
     const turnDelta = deltaFromDays(lastDay?.turns, prevDay?.turns, DAY_DELTA_TITLE);
     const generatedDelta = deltaFromDays(
@@ -474,7 +474,7 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
       ? Array.from({ length: Math.round(chartMax / tickStep) + 1 }, (_, i) => i * tickStep)
       : [0];
     const W = 600;
-    const H = 150;
+    const H = 112;
     const x = (i: number) => (days.length <= 1 ? W / 2 : (i / (days.length - 1)) * (W - 20) + 10);
     const y = (value: number) => H - 8 - (value / chartMax) * (H - 24);
     const lineFor = (model: string | null) =>
@@ -484,7 +484,7 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
       }).join(' ');
 
     return (
-      <div className="space-y-3" data-testid="model-metrics-panel">
+      <div className="space-y-2" data-testid="model-metrics-panel">
         {/* Top-level date range, above the fold alongside the KPI strip */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-canvas-hairline pb-2">
           <div className="min-w-0">
@@ -544,7 +544,7 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
 
         {/* Distribution bars stay above the fold at 1440x900, with their legend
             and per-segment counts always visible (not hover-only). */}
-        <div className="grid gap-3 lg:grid-cols-2">
+        <div className="grid gap-2 lg:grid-cols-2">
           <MetricPanel title="Traffic distribution" note="Share of tokens by model">
             {byModel.length > 0 ? (
               <VolumeBar
@@ -568,7 +568,7 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
           </MetricPanel>
         </div>
 
-        {/* Daily token trend — a real plotted series from the recorded feed */}
+        {/* Daily token trend, a real plotted series from the recorded feed */}
         <MetricPanel
           title="Daily token trend"
           note={`${rangeDays}-day window selected · ${days.length} recorded day${days.length === 1 ? '' : 's'} shown`}
@@ -576,7 +576,7 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
         >
           {days.length > 0 ? (
             <>
-              <div className="mb-2 flex flex-wrap items-center gap-4">
+              <div className="mb-1.5 flex flex-wrap items-center gap-4">
                 {topModels.length > 0 ? topModels.map((model, i) => (
                   <span key={model} className="flex items-center gap-1.5 text-[11px] text-ink-muted">
                     <span aria-hidden="true" className={`inline-block h-1.5 w-1.5 ${i === 0 ? 'bg-signal' : 'bg-ink-muted'}`} />
@@ -591,11 +591,11 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
               </div>
               <div className="flex gap-2">
                 {/* Tick labels are HTML so preserveAspectRatio="none" cannot stretch them. */}
-                <div aria-hidden="true" className="relative h-[150px] w-8 shrink-0">
+                <div aria-hidden="true" className="relative h-[112px] w-8 shrink-0">
                   {ticks.slice().reverse().map((tick) => (
                     <span
                       key={tick}
-                      className="absolute right-0 -translate-y-1/2 font-mono text-[10px] leading-none tabular-nums text-ink-faint"
+                      className="absolute right-0 -translate-y-1/2 font-mono text-[11px] leading-none tabular-nums text-ink-faint"
                       style={{ top: `${(y(tick) / H) * 100}%` }}
                     >
                       {fmtCompact(tick)}
@@ -604,7 +604,7 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="relative">
-                    <svg viewBox={`0 0 ${W} ${H}`} className="h-[150px] w-full" preserveAspectRatio="none" role="img" aria-label="Daily token trend">
+                    <svg viewBox={`0 0 ${W} ${H}`} className="h-[112px] w-full" preserveAspectRatio="none" role="img" aria-label="Daily token trend">
                       {ticks.map((tick) => (
                         <line key={tick} aria-hidden="true" x1={0} x2={W} y1={y(tick)} y2={y(tick)} stroke="var(--hairline)" strokeWidth={1} />
                       ))}
@@ -645,7 +645,7 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
                       </div>
                     )}
                   </div>
-                  <div className="mt-1 flex justify-between text-[10px] text-ink-faint">
+                  <div className="mt-0.5 flex justify-between text-[11px] text-ink-faint">
                     {days.filter((_, i) => rangeDays === 7 || i % Math.ceil(days.length / 5) === 0 || i === days.length - 1).map((day) => (
                       <span key={day.key}>{day.label}</span>
                     ))}
@@ -676,14 +676,14 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
         >
           {recordedDays.length > 0 ? (
             <>
-              <div className="grid grid-rows-7 gap-[3px]">
+              <div className="grid grid-rows-7 gap-[2px]">
                 {cells.map((row, dow) => (
-                  <div key={dow} className="grid gap-[3px]" style={{ gridTemplateColumns: `repeat(${weeks}, 1fr)` }}>
+                  <div key={dow} className="grid gap-[2px]" style={{ gridTemplateColumns: `repeat(${weeks}, 1fr)` }}>
                     {row.map((cell, w) => (
                       <span
                         key={cell.key}
                         title={`${cell.date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}, ${fmtInt(cell.tokens)} tokens`}
-                        className="h-2.5 w-full"
+                        className="h-2 w-full"
                         style={heatStyle(heatValue(w, dow))}
                       />
                     ))}
@@ -692,7 +692,7 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
               </div>
               <div className="relative mt-2 h-4">
                 {monthLabels.map((month, i) => (
-                  <span key={i} className="absolute text-[10px] text-ink-faint" style={{ left: `${month.left}%` }}>
+                  <span key={i} className="absolute text-[11px] text-ink-faint" style={{ left: `${month.left}%` }}>
                     {month.label}
                   </span>
                 ))}
@@ -700,7 +700,7 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
               <div className="mt-3 flex items-center justify-end gap-1.5 border-t border-canvas-hairline pt-2">
                 <span className="text-[11px] text-ink-faint">Less</span>
                 {HEAT_STEPS.map((alpha) => (
-                  <span key={alpha} aria-hidden="true" className="h-2.5 w-4" style={{ backgroundColor: 'var(--ink-faint)', opacity: alpha }} />
+                  <span key={alpha} aria-hidden="true" className="h-2 w-4" style={{ backgroundColor: 'var(--ink-faint)', opacity: alpha }} />
                 ))}
                 <span className="text-[11px] text-ink-faint">More tokens</span>
               </div>

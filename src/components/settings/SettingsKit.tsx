@@ -582,13 +582,19 @@ export function Notice({
   children?: ReactNode;
   action?: ReactNode;
 }) {
+  const urgent = tone === 'danger' || tone === 'warn';
   return (
     <div
-      role={tone === 'danger' || tone === 'warn' ? 'alert' : 'status'}
-      className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3 border-t border-canvas-hairline py-3"
+      role={urgent ? 'alert' : 'status'}
+      className={cx(
+        'flex flex-wrap items-start justify-between gap-x-6 gap-y-3 border-t py-3',
+        urgent ? 'border-canvas-hairline-strong' : 'border-canvas-hairline',
+      )}
     >
       <div className="min-w-0 flex-1 basis-[220px] text-[13px] leading-relaxed text-ink-muted">
-        {title && <p className="text-[13.5px] font-medium text-ink">{title}</p>}
+        {title && (
+          <p className={cx('text-[13.5px] text-ink', urgent ? 'font-semibold' : 'font-medium')}>{title}</p>
+        )}
         {children && <div className={cx(Boolean(title) && 'mt-1')}>{children}</div>}
       </div>
       {action && <div className="shrink-0 self-center">{action}</div>}

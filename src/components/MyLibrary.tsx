@@ -91,7 +91,7 @@ export function MyLibrary({ active = true }: { active?: boolean }) {
               <button
                 type="button"
                 onClick={() => window.dispatchEvent(new CustomEvent('openllm:show-model-search'))}
-                className="text-[13px] text-ink-muted transition-colors hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral"
+                className="rounded-[8px] border border-canvas-hairline bg-transparent px-5 py-2.5 text-[14px] font-medium text-ink transition-colors hover:border-coral hover:bg-canvas-elevated focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral motion-reduce:transition-none"
               >
                 Search Hugging Face
               </button>

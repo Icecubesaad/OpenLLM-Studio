@@ -7,7 +7,7 @@ import { ChatInput } from './ChatInput';
 import { ErrorBanner } from './ErrorBanner';
 import type { Conversation, InferenceMetrics, Message } from '../lib/types';
 import { useAppStore } from '../store/appStore';
-import { detectProvider, getModelDisplayName, type ModelOption, type ModelProvider } from '../lib/modelOptions';
+import { detectProvider, type ModelOption, type ModelProvider } from '../lib/modelOptions';
 import { parseQuantizationType } from '../lib/utils';
 import { NEW_CHAT_ID } from '../pages/ChatPage';
 
@@ -545,13 +545,9 @@ function ChatTelemetryLine({
 
   return (
     <div
-      className="flex min-w-0 items-stretch font-mono text-[11px] tabular-nums text-ink-faint"
-      aria-label="Active model"
+      className="flex min-w-0 items-stretch text-[11px] tabular-nums text-ink-faint"
+      aria-label="Model details"
     >
-      <div className="min-w-0 border-l border-canvas-hairline pl-2.5">
-        <span className="block text-[12px] text-ink-muted">Model</span>
-        <span className="block truncate text-ink-soft" title={modelId}>{getModelDisplayName(modelId)}</span>
-      </div>
       <div className="shrink-0 border-l border-canvas-hairline pl-2.5">
         <span className="block text-[12px] text-ink-muted">Provider</span>
         <span className="block text-ink-soft">{providerLabel[provider]}</span>
@@ -559,7 +555,7 @@ function ChatTelemetryLine({
       {cells.map((cell) => (
         <div key={cell.label} className="shrink-0 border-l border-canvas-hairline pl-2.5">
           <span className="block text-[12px] text-ink-muted">{cell.label}</span>
-          <span className="block text-ink-soft">{cell.value}</span>
+          <span className="block font-mono text-ink-soft">{cell.value}</span>
         </div>
       ))}
     </div>

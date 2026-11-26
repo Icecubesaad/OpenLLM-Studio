@@ -176,9 +176,10 @@ export function GeneralTab() {
           <div className="mb-4">
             <Notice
               tone="warn"
+              title="Couldn’t load saved proxy settings"
               action={<Button size="sm" onClick={() => void retryProxy()}>Retry</Button>}
             >
-              Saved proxy settings could not be read.
+              You can still enter them again below.
             </Notice>
           </div>
         )}

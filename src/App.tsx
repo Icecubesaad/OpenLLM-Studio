@@ -22,8 +22,9 @@ const ModelLibraryPage = lazy(() => import('./pages/ModelLibraryPage').then(m =>
 const ChatPage = lazy(() => import('./pages/ChatPage').then(m => ({ default: m.ChatPage })));
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then(m => ({ default: m.SettingsPage })));
 const TeamAdminPage = lazy(() => import('./pages/TeamAdminPage').then(m => ({ default: m.TeamAdminPage })));
+const DashboardPage = lazy(() => import('./pages/DashboardPage').then(m => ({ default: m.DashboardPage })));
 
-type Page = 'landing' | 'library' | 'chat' | 'coding' | 'settings' | 'team';
+type Page = 'landing' | 'dashboard' | 'library' | 'chat' | 'coding' | 'settings' | 'team';
 
 function App() {
   useOllamaHealth();
@@ -291,7 +292,7 @@ function App() {
 
   // Keep a corrupted/future route from rendering a blank shell. The landing
   // surface is the safe entry point when no known page matches.
-  const safePage: Page = (['landing', 'library', 'chat', 'coding', 'settings', 'team'] as Page[]).includes(currentPage)
+  const safePage: Page = (['landing', 'dashboard', 'library', 'chat', 'coding', 'settings', 'team'] as Page[]).includes(currentPage)
     ? currentPage
     : 'landing';
 
@@ -428,6 +429,13 @@ function App() {
                 <CodingPage />
               </ErrorBoundary>
             </div>
+            {safePage === 'dashboard' && (
+              <ErrorBoundary label="Dashboard" compact>
+                <Suspense fallback={<PageLoader />}>
+                  <DashboardPage onNavigate={setCurrentPage} />
+                </Suspense>
+              </ErrorBoundary>
+            )}
             {safePage === 'settings' && (
               <ErrorBoundary label="Settings" compact>
                 <Suspense fallback={<PageLoader />}>
@@ -454,6 +462,7 @@ const RAIL_WIDTH = 72;
 
 const PAGE_LABELS: Record<Page, string> = {
   landing: 'Home',
+  dashboard: 'the dashboard',
   coding: 'the agent',
   chat: 'chat',
   library: 'models',
@@ -550,6 +559,7 @@ function NavIcon({ children }: { children: ReactNode }) {
 
 const TOP_ITEMS: NavItem[] = [
   { id: 'landing', label: 'Home', icon: <NavIcon><path d="M3.5 11.2 12 4l8.5 7.2M5.5 9.8V19a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V9.8M10 20v-5.5h4V20" /></NavIcon> },
+  { id: 'dashboard', label: 'Dashboard', icon: <NavIcon><rect x="3" y="3.5" width="18" height="17" rx="2" /><path d="M3 9h18M9 9v11.5M12.5 13h5M12.5 17h5" /></NavIcon> },
   { id: 'coding', label: 'Agent', icon: <NavIcon><path d="m5 8 4.5 4L5 16M12.5 17H19" /><rect x="2.5" y="3.5" width="19" height="17" rx="3" /></NavIcon> },
   { id: 'chat', label: 'Chat', icon: <NavIcon><path d="M20.5 11.5a7.7 7.7 0 0 1-8.2 7.6 8.6 8.6 0 0 1-3-.6L4 20l1.4-4.3a7.6 7.6 0 0 1-.9-4.2A7.9 7.9 0 0 1 12.5 4a8 8 0 0 1 8 7.5Z" /></NavIcon> },
   { id: 'library', label: 'Models', icon: <NavIcon><path d="M12 3.5 3.5 8 12 12.5 20.5 8 12 3.5ZM3.5 12 12 16.5 20.5 12M3.5 16 12 20.5 20.5 16" /></NavIcon> },

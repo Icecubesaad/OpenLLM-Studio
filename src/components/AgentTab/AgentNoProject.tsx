@@ -9,9 +9,9 @@ interface AgentNoProjectProps {
 
 const focusRing = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral';
 
-/** Nothing open yet: the same empty-state anatomy as an open project — one
+/** Nothing open yet: the same empty-state anatomy as an open project, with one
  *  statement, factual capabilities, one primary action, and four concrete
- *  starters — plus a quiet way back into recent projects. */
+ *  starters, plus a quiet way back into recent projects. */
 export function AgentNoProject({ onOpenFolder, recentProjects, onSelectProject }: AgentNoProjectProps) {
   const recent = recentProjects.slice(0, 4);
   return (
@@ -51,10 +51,10 @@ export function AgentNoProject({ onOpenFolder, recentProjects, onSelectProject }
                 <button
                   type="button"
                   disabled
-                  className={`flex h-full w-full cursor-not-allowed flex-col items-start gap-1 rounded-[8px] border border-canvas-hairline bg-canvas-inset px-3.5 py-3 text-left opacity-60 ${focusRing}`}
+                  className={`flex h-full w-full cursor-not-allowed flex-col items-start gap-1 rounded-[8px] border border-canvas-hairline bg-canvas-surface px-3.5 py-3 text-left ${focusRing}`}
                 >
-                  <span className="text-[13px] font-medium text-ink-dim">{starter.title}</span>
-                  <span className="text-[12px] leading-snug text-ink-dim">{starter.description}</span>
+                  <span className="text-[13px] font-medium text-ink-muted">{starter.title}</span>
+                  <span className="text-[12px] leading-snug text-ink-muted">{starter.description}</span>
                 </button>
               </li>
             ))}

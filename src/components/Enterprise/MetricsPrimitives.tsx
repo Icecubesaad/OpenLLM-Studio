@@ -2,16 +2,13 @@
  * Image-16 metric primitives.
  *
  * Flat charcoal surfaces, 1px hairlines, mono numerals and a monochrome value
- * scale. No shadows, no glow, no gradients, no invented data. The single muted
- * green permitted by the brief is used only for a positive delta badge.
+ * scale. No shadows, no glow, no gradients, no invented data and no hues.
  *
- * All colours come from the existing token palette. The one literal below is
- * that explicitly permitted positive-delta green and is used nowhere else.
+ * All colours come from the existing neutral ink token palette. Deltas use
+ * brighter ink for positive values and muted ink for negative values; the
+ * drawn arrow alone carries the direction.
  */
 import { useState, type ReactNode } from 'react';
-
-/** The only non-neutral colour in the metrics world: positive delta text. */
-export const POSITIVE_DELTA = '#7FA98C';
 
 const GREYS = [
   'bg-signal',            // #c6c6c6
@@ -88,8 +85,7 @@ export function DeltaBadge({
   return (
     <span
       title={title}
-      style={positive ? { color: POSITIVE_DELTA } : undefined}
-      className={`inline-flex shrink-0 items-center gap-1 border border-canvas-hairline px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums ${positive ? '' : 'text-ink-muted'}`}
+      className={`inline-flex shrink-0 items-center gap-1 border border-canvas-hairline px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums ${positive ? 'text-ink' : 'text-ink-muted'}`}
     >
       <svg width="7" height="7" viewBox="0 0 8 8" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
         {positive ? (
