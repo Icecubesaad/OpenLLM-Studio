@@ -7,7 +7,7 @@ import {
 
 function Spinner({ className = '' }: { className?: string }) {
   return (
-    <svg className={`animate-spin ${className}`} fill="none" viewBox="0 0 24 24">
+    <svg className={`animate-spin ${className}`} fill="none" viewBox="0 0 24 24" aria-hidden="true">
       <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
       <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
     </svg>
@@ -92,30 +92,30 @@ export function PlanTodoCard({ items, rawArgs, status, resultContent, planStatus
       } : undefined}
     >
       <div className="flex items-center gap-2.5 px-4 py-3">
-        <svg className="w-4 h-4 text-coral" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg className="w-4 h-4 text-ink-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
         </svg>
         <span className="text-[13.5px] font-semibold text-ink">
           Todos ({doneCount}/{totalCount} complete)
         </span>
         {allDone && !isFailed && (
-          <span className="text-[11.5px] font-medium px-2 py-0.5 rounded-full bg-canvas-elevated text-signal">
+          <span className="rounded-[6px] border border-canvas-hairline px-2 py-0.5 text-[11.5px] font-medium text-ink-muted">
             Done
           </span>
         )}
-        {isInProgress && <Spinner className="w-3 h-3 text-coral ml-auto" />}
+        {isInProgress && <Spinner className="w-3 h-3 text-ink-muted ml-auto" />}
         {!isInProgress && allDone && !isFailed && (
-          <svg className="w-3 h-3 text-signal ml-auto" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <svg className="w-3 h-3 text-ink-muted ml-auto" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
           </svg>
         )}
         {!isInProgress && !allDone && status === 'completed' && !isFailed && (
-          <svg className="w-3 h-3 text-signal ml-auto" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <svg className="w-3 h-3 text-ink-muted ml-auto" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
           </svg>
         )}
         {isFailed && (
-          <svg className="w-3 h-3 text-coral ml-auto" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <svg className="w-3 h-3 text-ink-muted ml-auto" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
           </svg>
         )}
@@ -125,22 +125,20 @@ export function PlanTodoCard({ items, rawArgs, status, resultContent, planStatus
           <div key={i} className="flex items-start gap-2.5">
             <span className={`flex-shrink-0 w-5 h-5 mt-0.5 rounded-full flex items-center justify-center text-[11px] ${
               item.done
-                ? 'bg-canvas-elevated text-signal'
+                ? 'border border-canvas-hairline-strong text-ink-soft'
                 : item.inProgress
-                ? 'bg-coral-tint text-coral'
-                : 'border border-canvas-hairline-strong text-transparent'
+                ? 'border border-canvas-hairline-strong text-ink-muted'
+                : 'border border-canvas-hairline text-transparent'
             }`}>
               {item.done ? (
                 <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5} aria-hidden="true">
                   <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
                 </svg>
-              ) : item.inProgress ? (
-                <span className="h-1.5 w-1.5 rounded-full bg-current" />
               ) : null}
             </span>
             <span className={`text-[13.5px] leading-relaxed ${
               item.done
-                ? 'text-ink-muted line-through decoration-[rgba(156, 156, 156,0.5)]'
+                ? 'text-ink-muted line-through decoration-ink-faint'
                 : item.inProgress
                 ? 'text-ink-soft font-medium'
                 : 'text-ink-muted'

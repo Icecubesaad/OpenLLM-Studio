@@ -208,8 +208,8 @@ export function HuggingFaceTab() {
                 {modelDetails.author && <span>By {modelDetails.author}</span>}
                 {modelDetails.license && <span className="font-mono">{modelDetails.license}</span>}
                 {modelDetails.pipeline_tag && <span className="font-mono">{modelDetails.pipeline_tag}</span>}
-                <span className="font-mono tabular-nums">{modelDetails.downloads.toLocaleString()} downloads</span>
-                <span className="font-mono tabular-nums">{modelDetails.likes.toLocaleString()} likes</span>
+                <span className="tabular-nums"><span className="font-mono">{modelDetails.downloads.toLocaleString()}</span> downloads</span>
+                <span className="tabular-nums"><span className="font-mono">{modelDetails.likes.toLocaleString()}</span> likes</span>
               </p>
               {modelDetails.description && (
                 <p className="mt-3 max-w-[70ch] text-[13px] leading-relaxed text-ink-muted">{modelDetails.description}</p>

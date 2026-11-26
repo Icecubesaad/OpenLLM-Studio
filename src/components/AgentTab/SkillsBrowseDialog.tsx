@@ -200,7 +200,7 @@ export function SkillsBrowseDialog({
               title="Close"
               aria-label="Close"
             >
-              <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+              <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M18 6L6 18M6 6l12 12" />
               </svg>
             </button>
@@ -308,7 +308,7 @@ export function SkillsBrowseDialog({
         <div className="flex-1 min-h-0 overflow-y-auto p-2">
           {loading && (
             <div className="flex items-center justify-center h-32 text-[12px] text-ink-faint">
-              <svg className="w-4 h-4 animate-spin mr-2" fill="none" viewBox="0 0 24 24">
+              <svg className="w-4 h-4 animate-spin mr-2" fill="none" viewBox="0 0 24 24" aria-hidden="true">
                 <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
                 <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
               </svg>
@@ -382,7 +382,7 @@ export function SkillsBrowseDialog({
                       type="button"
                       disabled={alreadyAdded || busy}
                       onClick={() => handleAdd(skill)}
-                      className={`click-scale flex-shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition-all ${
+                      className={`click-scale flex-shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition-colors motion-reduce:transition-none ${
                         alreadyAdded
                           ? 'bg-signal/15 text-signal cursor-default'
                           : busy
@@ -442,7 +442,7 @@ export function SkillsBrowseDialog({
 
 function FilesIcon({ className = 'w-4 h-4' }: { className?: string }) {
   return (
-    <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+    <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5} aria-hidden="true">
       <path strokeLinecap="round" strokeLinejoin="round" d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z" />
     </svg>
   );
@@ -450,7 +450,7 @@ function FilesIcon({ className = 'w-4 h-4' }: { className?: string }) {
 
 function CheckIcon({ className = 'w-3 h-3' }: { className?: string }) {
   return (
-    <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={3}>
+    <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={3} aria-hidden="true">
       <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
     </svg>
   );

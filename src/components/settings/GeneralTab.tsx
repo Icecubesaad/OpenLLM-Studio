@@ -5,6 +5,8 @@ import { BackupSection } from '../BackupSection';
 import {
   Button,
   Field,
+  GroupHeader,
+  Kbd,
   Notice,
   PageHeader,
   SaveStatus,
@@ -93,13 +95,29 @@ export function GeneralTab() {
     }
   };
 
+  const retryProxy = async () => {
+    try {
+      const next = await loadProxySettings();
+      setProxy(next);
+      setProxyBase(next);
+      setProxyLoadError(null);
+    } catch (e) {
+      setProxyLoadError(errorMessage(e));
+    }
+  };
+
   const proxyConfigured = Boolean(proxyBase.httpProxy || proxyBase.httpsProxy || proxyBase.noProxy);
 
   return (
     <div>
       <PageHeader title="General" description="Your profile, how Studio reaches the internet, and backups of your data." />
 
-      <Section id="profile" icon="user" title="Profile" description="Shown in the app and attached to exports from this computer.">
+      <Section
+        id="profile"
+        title="Profile"
+        description="Shown in the app and attached to exports from this computer."
+        className="!mt-0 !border-t-0 !pt-0"
+      >
         {profileLoadError && (
           <div className="mb-4">
             <Notice tone="warn" title="Couldn’t load your saved profile">
@@ -131,7 +149,7 @@ export function GeneralTab() {
                 aria-describedby={emailError ? 'profile-email-error' : undefined}
               />
               {emailError && (
-                <p id="profile-email-error" role="alert" className="mt-1.5 text-[12.5px] text-coral">
+                <p id="profile-email-error" role="alert" className="mt-1.5 text-[12.5px] text-ink">
                   {emailError}
                 </p>
               )}
@@ -143,19 +161,24 @@ export function GeneralTab() {
             Save profile
           </Button>
           <SaveStatus state={profileSave.state} error={profileSave.error} savedText="Profile saved" fix="Try again." />
+          {!profileDirty && !emailError && (
+            <span className="text-[12.5px] text-ink-muted">Edit your name or email to save a change.</span>
+          )}
         </div>
       </Section>
 
       <Section
         id="proxy"
-        icon="globe"
         title="Network proxy"
         description="Only needed on company or school networks that route web traffic through a proxy. Leave blank otherwise."
       >
         {proxyLoadError && (
           <div className="mb-4">
-            <Notice tone="warn" title="Couldn’t load your saved proxy settings">
-              {proxyLoadError}
+            <Notice
+              tone="warn"
+              action={<Button size="sm" onClick={() => void retryProxy()}>Retry</Button>}
+            >
+              Saved proxy settings could not be read.
             </Notice>
           </div>
         )}
@@ -177,9 +200,31 @@ export function GeneralTab() {
           <Button variant="ghost" onClick={() => void clearProxy()} disabled={proxySave.saving || (!proxyConfigured && !proxyDirty)}>
             Clear proxy
           </Button>
+          {!proxyDirty && !proxyInvalid && (
+            <span className="text-[12px] text-ink-muted">No proxy changes to save.</span>
+          )}
+          {proxyInvalid && (
+            <span className="text-[12px] text-ink-muted">Fix the highlighted addresses to save.</span>
+          )}
           <SaveStatus state={proxySave.state} error={proxySave.error} savedText="Proxy settings saved" fix="Check the addresses and try again." />
         </div>
       </Section>
+
+      <div className="mt-8">
+        <GroupHeader title="Keyboard shortcuts" hint="⌘K works anywhere. Ctrl+N works in the agent workspace." />
+        <SettingsGroup>
+          <SettingsRow title="Search" description="Open the command palette or focus session search.">
+            <span className="flex items-center gap-1">
+              <Kbd>⌘K</Kbd>
+              <span aria-hidden="true" className="text-ink-faint">/</span>
+              <Kbd>Ctrl K</Kbd>
+            </span>
+          </SettingsRow>
+          <SettingsRow title="New chat session" description="Start a new session in the agent workspace.">
+            <Kbd>Ctrl N</Kbd>
+          </SettingsRow>
+        </SettingsGroup>
+      </div>
 
       <div className="mt-6">
         <BackupSection />

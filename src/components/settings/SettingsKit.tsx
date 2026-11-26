@@ -10,18 +10,21 @@ import {
   useRef,
   useState,
   isValidElement,
+  useMemo,
   type ButtonHTMLAttributes,
   type InputHTMLAttributes,
   type ReactNode,
+  type RefObject,
   type SelectHTMLAttributes,
   type TextareaHTMLAttributes,
 } from 'react';
+import { createPortal } from 'react-dom';
 
 /**
- * Settings design kit — one small system for every settings, licence and admin
- * surface. Soft warm-dark panels with a titled header, rounded controls, coral
- * only for the primary action / active state / focus, green only for "healthy".
- * Radii: 18 panels, 12 controls and inputs, full for chips and toggles.
+ * Settings design kit; one restrained system for settings, licence and admin
+ * surfaces. Flat canvas, 1px hairlines, one bright-neutral fill for the single
+ * primary action. No tinted wells, no glow, no icon tiles, no nested cards.
+ * Depth is a rule; state is weight and value, not decoration.
  */
 
 export function cx(...parts: Array<string | false | null | undefined>): string {
@@ -67,7 +70,7 @@ export function usePrefersReducedMotion(): boolean {
   return reduced;
 }
 
-/** True only once `flag` has been on for `ms` — keeps loading effects off short waits. */
+/** True only once `flag` has been on for `ms`; keeps loading effects off short waits. */
 export function useDelayedFlag(flag: boolean, ms = 1500): boolean {
   const [on, setOn] = useState(false);
   useEffect(() => {
@@ -151,13 +154,13 @@ export function SaveStatus({
     <span role="status" aria-live="polite" className="inline-flex min-h-[20px] items-center text-[13px]">
       {state === 'saving' && <span className="text-ink-muted">{savingText}</span>}
       {state === 'saved' && (
-        <span className="inline-flex items-center gap-1.5 text-signal">
+        <span className="inline-flex items-center gap-1.5 text-ink">
           <CheckIcon className="h-3.5 w-3.5" />
           {savedText}
         </span>
       )}
       {state === 'error' && (
-        <span className="text-coral">
+        <span className="text-ink">
           Couldn’t save{error ? `: ${error}` : ''}
           {fix ? ` ${fix}` : ''}
         </span>
@@ -253,75 +256,60 @@ export function Icon({ name, className = 'h-4 w-4', strokeWidth = 1.8 }: IconPro
   );
 }
 
-const TILE_TONE = {
-  coral: 'bg-coral-tint text-coral shadow-[inset_0_1px_0_canvas-hairline,0_0_0_1px_coral-tint]',
-  neutral: 'bg-canvas-hairline text-ink-dim shadow-[inset_0_1px_0_canvas-hairline,0_0_0_1px_canvas-hairline]',
-  ok: 'bg-canvas-elevated text-signal shadow-glow-sm',
-  warn: 'bg-canvas-elevated text-warning shadow-glow-sm',
-  danger: 'bg-accent-crail-tint text-coral shadow-glow-sm',
-} as const;
-
-const TILE_SIZE = {
-  sm: 'h-8 w-8 rounded-[10px]',
-  md: 'h-10 w-10 rounded-xl',
-  lg: 'h-12 w-12 rounded-2xl',
-} as const;
-
-/** Rounded icon tile — the one place an icon gets its own surface. */
+/**
+ * Inline icon at text size. Kept as a named export so existing callers migrate
+ * without a code change; it deliberately no longer draws a tile or a tinted
+ * square behind the glyph.
+ */
 export function IconTile({
   name,
-  tone = 'coral',
   size = 'md',
   className,
 }: {
   name: IconName;
-  tone?: keyof typeof TILE_TONE;
-  size?: keyof typeof TILE_SIZE;
+  /** Retained for API compatibility; tone never adds colour or a surface. */
+  tone?: 'coral' | 'neutral' | 'ok' | 'warn' | 'danger';
+  size?: 'sm' | 'md' | 'lg';
   className?: string;
 }) {
-  return (
-    <span className={cx('flex shrink-0 items-center justify-center', TILE_SIZE[size], TILE_TONE[tone], className)}>
-      <Icon name={name} className={size === 'sm' ? 'h-4 w-4' : size === 'lg' ? 'h-6 w-6' : 'h-5 w-5'} />
-    </span>
-  );
+  return <Icon name={name} className={cx(size === 'sm' ? 'h-4 w-4' : size === 'lg' ? 'h-5 w-5' : 'h-[18px] w-[18px]', 'shrink-0 text-current', className)} />;
 }
 
 // ─── Layout ─────────────────────────────────────────────────────────────────
 
-/** Page title — the one place display type is used on a settings screen. */
+/** Page title; one restrained display line, a context sentence, then the rules. */
 export function PageHeader({
   title,
   description,
   action,
-  icon,
 }: {
   title: string;
   description?: ReactNode;
   action?: ReactNode;
+  /** Retained for API compatibility; headings never carry an icon tile. */
   icon?: IconName;
 }) {
   return (
-    <header className="mb-8 flex flex-wrap items-end justify-between gap-x-6 gap-y-4">
-      <div className="flex min-w-0 items-center gap-4">
-        {icon && <IconTile name={icon} size="lg" />}
-        <div className="min-w-0">
-          <h1 className="font-display text-[34px] leading-[1.08] tracking-display text-ink">{title}</h1>
-          {description && <p className="mt-2 max-w-[62ch] text-[14px] leading-relaxed text-ink-muted">{description}</p>}
-        </div>
+    <header className="mb-6 flex flex-wrap items-end justify-between gap-x-6 gap-y-4 border-b border-canvas-hairline pb-4">
+      <div className="min-w-0">
+        <h1 className="font-display text-[26px] leading-tight tracking-display text-ink">{title}</h1>
+        {description && <p className="mt-1 max-w-[62ch] text-[13px] leading-snug text-ink-muted">{description}</p>}
       </div>
       {action && <div className="flex shrink-0 items-center gap-2">{action}</div>}
     </header>
   );
 }
 
-/** A soft panel with a titled header: icon tile, title, helper text, optional action. */
+/**
+ * A ruled section: heading, one context sentence, then hairline-separated rows.
+ * No panel fill, no radius, no icon tile; the rule is the container.
+ */
 export function Section({
   title,
   description,
   action,
   children,
   id,
-  icon,
   className,
 }: {
   title: ReactNode;
@@ -329,67 +317,43 @@ export function Section({
   action?: ReactNode;
   children?: ReactNode;
   id?: string;
+  /** Retained for API compatibility; ignored so headings stay typographic. */
   icon?: IconName;
   className?: string;
 }) {
   const headingId = id ? `${id}-title` : undefined;
   return (
-    <section id={id} aria-labelledby={headingId} className={cx('panel mt-6 p-5 first:mt-0 sm:p-6', className)}>
-      <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
-        <div className="flex min-w-0 flex-1 basis-[260px] items-start gap-3.5">
-          {icon && <IconTile name={icon} />}
-          <div className="min-w-0">
-            <h2 id={headingId} className="text-[16px] font-semibold leading-snug text-ink">
-              {title}
-            </h2>
-            {description && <p className="mt-1 max-w-[64ch] text-[13px] leading-relaxed text-ink-muted">{description}</p>}
-          </div>
+    <section id={id} aria-labelledby={headingId} className={cx('mt-8 border-t border-canvas-hairline pt-5 first:mt-0 first:border-t-0 first:pt-0', className)}>
+      <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
+        <div className="min-w-0">
+          <h2 id={headingId} className="text-[17px] font-semibold leading-snug tracking-tight text-ink">
+            {title}
+          </h2>
+          {description && <p className="mt-1 max-w-[64ch] text-[13px] leading-snug text-ink-muted">{description}</p>}
         </div>
         {action && <div className="flex shrink-0 flex-wrap items-center gap-2">{action}</div>}
       </div>
-      {children && <div className="mt-5">{children}</div>}
+      {children && <div className="mt-4">{children}</div>}
     </section>
   );
 }
 
-/** Section header without a body, for sections that render their own rows. */
-export function GroupHeader({
-  title,
-  hint,
-  action,
-  icon,
-}: {
-  title: string;
-  hint?: ReactNode;
-  action?: ReactNode;
-  icon?: IconName;
-}) {
+/** Subheading without a body, for callers that render their own rows. */
+export function GroupHeader({ title, hint, action }: { title: string; hint?: ReactNode; action?: ReactNode; icon?: IconName }) {
   return (
-    <div className="mb-3 mt-8 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 first:mt-0">
-      <div className="flex min-w-0 items-start gap-3">
-        {icon && <IconTile name={icon} size="sm" />}
-        <div className="min-w-0">
-          <h2 className="text-[15px] font-semibold text-ink">{title}</h2>
-          {hint && <p className="mt-0.5 max-w-[64ch] text-[13px] leading-relaxed text-ink-muted">{hint}</p>}
-        </div>
+    <div className="mb-2 mt-6 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 first:mt-0">
+      <div className="min-w-0">
+        <h2 className="text-[15px] font-semibold tracking-tight text-ink">{title}</h2>
+        {hint && <p className="mt-0.5 max-w-[64ch] text-[13px] leading-snug text-ink-muted">{hint}</p>}
       </div>
       {action && <div className="flex shrink-0 flex-wrap items-center gap-2">{action}</div>}
     </div>
   );
 }
 
-/** Rows sit in a soft inset well; a faint divider separates them. */
+/** A ruled run of form rows; a top hairline, no inset well, no rounding. */
 export function SettingsGroup({ children, className }: { children: ReactNode; className?: string }) {
-  return (
-    <div
-      className={cx(
-        'rounded-2xl border border-canvas-hairline bg-canvas-inset px-4 shadow-glow-sm sm:px-5',
-        className,
-      )}
-    >
-      {children}
-    </div>
-  );
+  return <div className={cx('border-t border-canvas-hairline', className)}>{children}</div>;
 }
 
 /**
@@ -415,27 +379,27 @@ export function SettingsRow({
     <div className="min-w-0 flex-1 basis-[240px]">
       <div className="flex flex-wrap items-center gap-2">
         {labelFor ? (
-          <label htmlFor={labelFor} className="text-[14px] font-medium text-ink">
+          <label htmlFor={labelFor} className="text-[13.5px] font-medium text-ink">
             {title}
           </label>
         ) : (
-          <div className="text-[14px] font-medium text-ink">{title}</div>
+          <div className="text-[13.5px] font-medium text-ink">{title}</div>
         )}
         {badge}
       </div>
-      {description && <p className="mt-1 max-w-[60ch] text-[13px] leading-relaxed text-ink-muted">{description}</p>}
+      {description && <p className="mt-0.5 max-w-[60ch] text-[12.5px] leading-snug text-ink-muted">{description}</p>}
     </div>
   );
   if (stack) {
     return (
-      <div className="border-t border-canvas-hairline py-4 first:border-t-0">
+      <div className="border-t border-canvas-hairline py-3 first:border-t-0">
         {text}
-        {children && <div className="mt-3">{children}</div>}
+        {children && <div className="mt-2">{children}</div>}
       </div>
     );
   }
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-t border-canvas-hairline py-4 first:border-t-0">
+    <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-t border-canvas-hairline py-3 first:border-t-0">
       {text}
       {children && <div className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center justify-end gap-2">{children}</div>}
     </div>
@@ -444,10 +408,19 @@ export function SettingsRow({
 
 /** Muted footnote under a group. */
 export function GroupFootnote({ children }: { children: ReactNode }) {
-  return <p className="mt-3 max-w-[64ch] text-[12.5px] leading-relaxed text-ink-faint">{children}</p>;
+  return <p className="mt-2 max-w-[64ch] text-[12.5px] leading-snug text-ink-faint">{children}</p>;
 }
 
-/** Soft nested card for a focal object (plan, form, danger zone). */
+/** A keyboard cap shown next to a real shortcut label. Never used alone. */
+export function Kbd({ children }: { children: ReactNode }) {
+  return (
+    <kbd className="inline-flex min-w-[22px] items-center justify-center border border-canvas-hairline bg-canvas-elevated px-1.5 py-0.5 font-mono text-[11px] leading-none text-ink-soft">
+      {children}
+    </kbd>
+  );
+}
+
+/** One flat, hairline-bordered surface. The only card family in the system. */
 export function Panel({
   children,
   tone = 'neutral',
@@ -457,34 +430,19 @@ export function Panel({
   tone?: 'neutral' | 'danger' | 'accent';
   className?: string;
 }) {
-  const toneClass =
-    tone === 'danger'
-      ? 'rounded-2xl border border-hairline-coral bg-coral'
-      : tone === 'accent'
-        ? 'panel-warm !rounded-2xl'
-        : 'rounded-2xl border border-canvas-hairline bg-canvas-surface shadow-[inset_0_1px_0_canvas-hairline]';
-  return <div className={cx('p-4 sm:p-5', toneClass, className)}>{children}</div>;
+  // Tone never paints a fill or a tint; it only chooses the rule weight.
+  const toneClass = tone === 'danger' ? 'border-canvas-hairline-strong' : 'border-canvas-hairline';
+  return <div className={cx('border bg-canvas p-5', toneClass, className)}>{children}</div>;
 }
 
 /** Destructive actions live here, apart from everyday controls. */
-export function DangerZone({
-  title,
-  description,
-  children,
-}: {
-  title: string;
-  description: ReactNode;
-  children: ReactNode;
-}) {
+export function DangerZone({ title, description, children }: { title: string; description: ReactNode; children: ReactNode }) {
   return (
     <Panel tone="danger">
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
-        <div className="flex min-w-0 flex-1 basis-[260px] items-start gap-3.5">
-          <IconTile name="warning" tone="danger" />
-          <div className="min-w-0">
-            <h3 className="text-[14px] font-semibold text-ink">{title}</h3>
-            <p className="mt-1 max-w-[60ch] text-[13px] leading-relaxed text-ink-muted">{description}</p>
-          </div>
+        <div className="min-w-0 flex-1 basis-[260px]">
+          <h3 className="text-[14px] font-semibold tracking-tight text-ink">{title}</h3>
+          <p className="mt-1 max-w-[60ch] text-[12.5px] leading-relaxed text-ink-muted">{description}</p>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2">{children}</div>
       </div>
@@ -498,112 +456,121 @@ export type KitTone = 'neutral' | 'ok' | 'accent' | 'warn' | 'danger';
 
 const TONE_TEXT: Record<KitTone, string> = {
   neutral: 'text-ink-muted',
-  ok: 'text-signal',
-  accent: 'text-coral',
-  warn: 'text-warning',
-  danger: 'text-coral',
-};
-const TONE_DOT: Record<KitTone, string> = {
-  neutral: 'bg-ink-faint',
-  ok: 'bg-signal',
-  accent: 'bg-coral',
-  warn: 'bg-warning',
-  danger: 'bg-coral',
-};
-const TONE_PILL: Record<KitTone, string> = {
-  neutral: 'border-canvas-hairline bg-canvas-hairline text-ink-dim',
-  ok: 'border-hairline-strong bg-canvas-elevated text-signal',
-  accent: 'border-coral-tint bg-coral-tint text-coral',
-  warn: 'border-hairline-strong bg-canvas-elevated text-warning',
-  danger: 'border-hairline-coral bg-accent-crail-tint text-coral',
+  ok: 'text-ink',
+  accent: 'text-ink',
+  warn: 'text-ink',
+  danger: 'text-ink',
 };
 
-/** Rounded status chip. */
+/** Hairline status label; no dot, no tint, state carried by the word. */
 export function StatusPill({
   tone = 'neutral',
   children,
-  dot = true,
+  className,
 }: {
   tone?: KitTone;
   children: ReactNode;
+  className?: string;
+  /** Retained for API compatibility; decorative dots are gone. */
   dot?: boolean;
 }) {
   return (
-    <span className={cx('inline-flex h-6 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[12px] font-medium', TONE_PILL[tone])}>
-      {dot && <span className={cx('h-1.5 w-1.5 rounded-full', TONE_DOT[tone])} aria-hidden="true" />}
+    <span className={cx('inline-flex shrink-0 items-center whitespace-nowrap border border-canvas-hairline px-2 py-0.5 text-[12px] font-medium', TONE_TEXT[tone], className)}>
       {children}
     </span>
   );
 }
 
-/** Coloured text status (no pill) for dense rows. */
+/** Plain text status for dense rows. */
 export function StatusText({ tone = 'neutral', children }: { tone?: KitTone; children: ReactNode }) {
+  return <span className={cx('text-[12.5px] font-medium', TONE_TEXT[tone])}>{children}</span>;
+}
+
+/** A hairline-breadcrumb trail for detail views. Only real navigations are buttons. */
+export function Breadcrumb({ items }: { items: Array<{ label: string; onClick?: () => void }> }) {
   return (
-    <span className={cx('inline-flex items-center gap-1.5 text-[13px] font-medium', TONE_TEXT[tone])}>
-      <span className={cx('h-1.5 w-1.5 rounded-full', TONE_DOT[tone])} aria-hidden="true" />
-      {children}
-    </span>
+    <nav aria-label="Breadcrumb" className="mb-5 min-w-0">
+      <ol className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px]">
+        {items.map((item, i) => {
+          const isCurrent = i === items.length - 1;
+          return (
+            <li key={`${item.label}-${i}`} className="flex min-w-0 items-center gap-x-2">
+              {i > 0 && <span aria-hidden="true" className="text-ink-faint">/</span>}
+              {item.onClick ? (
+                <button
+                  type="button"
+                  onClick={item.onClick}
+                  className="max-w-full truncate text-ink-muted transition-colors hover:text-ink motion-reduce:transition-none"
+                >
+                  {item.label}
+                </button>
+              ) : (
+                <span
+                  aria-current={isCurrent ? 'page' : undefined}
+                  className={cx(
+                    'max-w-full truncate',
+                    isCurrent ? 'border-b border-canvas-hairline-strong pb-0.5 font-medium text-ink' : 'text-ink-muted',
+                  )}
+                >
+                  {item.label}
+                </span>
+              )}
+            </li>
+          );
+        })}
+      </ol>
+    </nav>
   );
 }
 
-/** Friendly progress bar — seats used, days left, disk used. */
+/**
+ * Segmented micro-bar for real limits, with the value written out beneath it.
+ * All segments are greys; tone never paints a hue or a bright fill.
+ */
 export function Meter({
   value,
   max,
   label,
   tone = 'accent',
+  caption,
   className,
 }: {
   value: number;
   max: number;
   label: string;
+  /** Retained for API compatibility; state reads through value and text. */
   tone?: 'accent' | 'ok' | 'warn' | 'danger';
+  /** Visible limit text, for example "4 of 10 seats used". */
+  caption?: string;
   className?: string;
 }) {
-  const pct = max > 0 ? Math.max(0, Math.min(100, (value / max) * 100)) : 0;
-  const fill =
-    tone === 'ok'
-      ? 'bg-signal'
-      : tone === 'warn'
-        ? 'bg-warning'
-        : tone === 'danger'
-          ? 'bg-coral'
-          : 'bg-coral';
+  void tone; // Kept for callers; the bar is greys only, never a hue.
+  const effectiveMax = Math.max(0, max);
+  const current = Math.min(Math.max(0, value), effectiveMax);
+  const count = 14;
+  const filled = effectiveMax > 0 ? Math.round((current / effectiveMax) * count) : 0;
   return (
-    <div
-      role="progressbar"
-      aria-label={label}
-      aria-valuemin={0}
-      aria-valuemax={max}
-      aria-valuenow={Math.min(value, max)}
-      className={cx('h-2 w-full overflow-hidden rounded-full bg-canvas-hairline shadow-glow-sm', className)}
-    >
-      <div className={cx('h-full rounded-full', fill)} style={{ width: `${pct}%` }} />
+    <div className={cx('min-w-0', className)}>
+      <div
+        role="progressbar"
+        aria-label={label}
+        aria-valuemin={0}
+        aria-valuemax={effectiveMax}
+        aria-valuenow={current}
+        className="flex h-1.5 gap-px border border-canvas-hairline bg-canvas p-px"
+      >
+        {Array.from({ length: count }, (_, i) => (
+          <span key={i} aria-hidden="true" className={cx('min-w-0 flex-1', i < filled ? 'bg-ink-soft' : 'bg-canvas-elevated')} />
+        ))}
+      </div>
+      <p className="mt-1.5 text-[12px] tabular-nums text-ink-muted">{caption ?? `${current} of ${effectiveMax}`}</p>
     </div>
   );
 }
 
 type NoticeTone = 'info' | 'ok' | 'warn' | 'danger';
-const NOTICE_TONE: Record<NoticeTone, string> = {
-  info: 'border-canvas-hairline bg-canvas-hairline',
-  ok: 'border-hairline-strong bg-canvas-elevated',
-  warn: 'border-hairline-strong bg-canvas-elevated',
-  danger: 'border-hairline-coral bg-accent-crail-tint',
-};
-const NOTICE_ICON: Record<NoticeTone, string> = {
-  info: 'bg-canvas-hairline text-ink-dim',
-  ok: 'bg-canvas-elevated text-signal',
-  warn: 'bg-canvas-elevated text-warning',
-  danger: 'bg-accent-crail-tint text-coral',
-};
-const NOTICE_ICON_NAME: Record<NoticeTone, IconName> = {
-  info: 'info',
-  ok: 'check-circle',
-  warn: 'warning',
-  danger: 'alert-circle',
-};
 
-/** Inline message: what happened, and what to do about it. */
+/** Inline message: a hairline rule and plain text. No tint, no glow, no tile. */
 export function Notice({
   tone = 'info',
   title,
@@ -618,14 +585,11 @@ export function Notice({
   return (
     <div
       role={tone === 'danger' || tone === 'warn' ? 'alert' : 'status'}
-      className={cx('flex flex-wrap items-start gap-3.5 rounded-2xl border px-4 py-3.5', NOTICE_TONE[tone])}
+      className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3 border-t border-canvas-hairline py-3"
     >
-      <span className={cx('flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px]', NOTICE_ICON[tone])}>
-        <Icon name={NOTICE_ICON_NAME[tone]} className="h-[18px] w-[18px]" />
-      </span>
-      <div className="min-w-0 flex-1 basis-[220px] pt-0.5 text-[13px] leading-relaxed text-ink-soft">
-        {title && <p className="text-[14px] font-medium text-ink">{title}</p>}
-        {children && <div className={cx(Boolean(title) && 'mt-0.5 text-ink-muted')}>{children}</div>}
+      <div className="min-w-0 flex-1 basis-[220px] text-[13px] leading-relaxed text-ink-muted">
+        {title && <p className="text-[13.5px] font-medium text-ink">{title}</p>}
+        {children && <div className={cx(Boolean(title) && 'mt-1')}>{children}</div>}
       </div>
       {action && <div className="shrink-0 self-center">{action}</div>}
     </div>
@@ -636,20 +600,19 @@ export function EmptyState({
   title,
   description,
   action,
-  icon = 'inbox',
   compact = false,
 }: {
   title: string;
   description?: ReactNode;
   action?: ReactNode;
+  /** Retained for API compatibility; empty states are text-led. */
   icon?: IconName;
   compact?: boolean;
 }) {
   return (
     <div className={cx('flex flex-col items-center px-6 text-center', compact ? 'py-8' : 'py-12')}>
-      <IconTile name={icon} size="lg" />
-      <p className="mt-4 font-display text-[22px] leading-tight tracking-display text-ink">{title}</p>
-      {description && <p className="mx-auto mt-2 max-w-[46ch] text-[14px] leading-relaxed text-ink-muted">{description}</p>}
+      <p className="font-display text-[20px] leading-tight tracking-display text-ink">{title}</p>
+      {description && <p className="mx-auto mt-2 max-w-[46ch] text-[13px] leading-relaxed text-ink-muted">{description}</p>}
       {action && <div className="mt-5 flex justify-center">{action}</div>}
     </div>
   );
@@ -658,11 +621,11 @@ export function EmptyState({
 /** Skeleton lines while a local command resolves. */
 export function LoadingRows({ rows = 3, label = 'Loading' }: { rows?: number; label?: string }) {
   return (
-    <div role="status" aria-label={label} className="space-y-3 rounded-2xl bg-canvas-hairline px-5 py-5">
+    <div role="status" aria-label={label} className="space-y-2.5 border-y border-canvas-hairline py-5">
       {Array.from({ length: rows }, (_, i) => (
         <div
           key={i}
-          className="h-3.5 animate-pulse rounded-full bg-canvas-hairline motion-reduce:animate-none"
+          className="h-px animate-pulse bg-canvas-hairline motion-reduce:animate-none"
           style={{ width: `${88 - i * 14}%` }}
         />
       ))}
@@ -673,21 +636,29 @@ export function LoadingRows({ rows = 3, label = 'Loading' }: { rows?: number; la
 
 // ─── Controls ───────────────────────────────────────────────────────────────
 
-/** Compact control styles so inputs and selects sit cleanly inside a row. */
+/** Flat input: hairline border, no inset well, no glow, legible when disabled. */
 export const rowInputClass =
-  'h-10 rounded-xl border bg-canvas-inset px-3.5 text-[14px] text-ink placeholder:text-ink-faint shadow-glow-sm ' +
-  'border-canvas-hairline hover:border-canvas-hairline-strong focus:border-coral-tint ' +
-  'focus-visible:rounded-xl transition-colors motion-reduce:transition-none disabled:cursor-not-allowed disabled:opacity-50';
+  'h-9 border border-canvas-hairline bg-canvas px-3 text-[13.5px] text-ink placeholder:text-ink-faint ' +
+  'hover:border-canvas-hairline-strong focus:border-coral focus:outline-none ' +
+  'transition-colors motion-reduce:transition-none disabled:cursor-not-allowed disabled:border-canvas-hairline disabled:bg-canvas-elevated disabled:text-ink-muted';
 export const rowSelectClass = `${rowInputClass} appearance-none cursor-pointer pr-9`;
 
 type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
 
+/** One primary fill, one outline, two quiet variants. Disabled stays readable. */
 const BUTTON_VARIANT: Record<ButtonVariant, string> = {
-  primary: 'btn-primary [&[aria-busy=true]]:![filter:none]',
-  secondary: 'btn-secondary',
-  ghost: 'btn-ghost !px-3.5 font-medium',
+  primary:
+    'border border-coral bg-coral font-medium text-canvas hover:border-coral-strong hover:bg-coral-strong ' +
+    'disabled:border-canvas-hairline-strong disabled:bg-canvas-elevated disabled:text-ink-soft disabled:opacity-100',
+  secondary:
+    'border border-canvas-hairline bg-transparent font-medium text-ink hover:border-coral hover:bg-canvas-elevated ' +
+    'disabled:border-canvas-hairline disabled:bg-transparent disabled:text-ink-muted',
+  ghost:
+    'border border-transparent bg-transparent font-medium text-ink-muted hover:bg-canvas-elevated hover:text-ink ' +
+    'disabled:text-ink-muted',
   danger:
-    'border border-hairline-coral bg-accent-crail-tint font-medium text-coral hover:border-hairline-coral hover:bg-accent-crail-tint',
+    'border border-canvas-hairline bg-transparent font-medium text-ink hover:border-coral hover:bg-canvas-elevated ' +
+    'disabled:border-canvas-hairline disabled:text-ink-muted',
 };
 
 const TouchTargetContext = createContext(false);
@@ -719,9 +690,9 @@ export const Button = forwardRef<HTMLButtonElement, KitButtonProps>(function But
       disabled={disabled || loading}
       aria-busy={loading || undefined}
       className={cx(
-        'inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl text-[13.5px] transition-colors focus-visible:rounded-xl motion-reduce:transition-none',
-        'disabled:cursor-not-allowed disabled:opacity-50',
-        size === 'sm' ? 'h-8 !px-3 !text-[12.5px]' : 'h-10 px-4',
+        'inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap text-[13px] transition-colors motion-reduce:transition-none',
+        'disabled:cursor-not-allowed',
+        size === 'sm' ? 'h-8 px-3 !text-[12.5px]' : 'h-9 px-4',
         largeTouchTarget && 'min-h-11',
         BUTTON_VARIANT[variant],
         className,
@@ -749,9 +720,9 @@ export const TextArea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<H
     <textarea
       ref={ref}
       className={cx(
-        'min-h-[84px] w-full rounded-xl border bg-canvas-inset px-3.5 py-3 text-[14px] leading-relaxed text-ink placeholder:text-ink-faint shadow-glow-sm',
-        'border-canvas-hairline hover:border-canvas-hairline-strong focus:border-coral-tint focus-visible:rounded-xl',
-        'resize-y transition-colors motion-reduce:transition-none disabled:cursor-not-allowed disabled:opacity-50',
+        'min-h-[84px] w-full border border-canvas-hairline bg-canvas px-3 py-2.5 text-[13.5px] leading-relaxed text-ink placeholder:text-ink-faint',
+        'hover:border-canvas-hairline-strong focus:border-coral focus:outline-none',
+        'resize-y transition-colors motion-reduce:transition-none disabled:cursor-not-allowed disabled:border-canvas-hairline disabled:bg-canvas-elevated disabled:text-ink-muted',
         className,
       )}
       {...rest}
@@ -833,18 +804,16 @@ export function Toggle({
       disabled={disabled}
       onClick={() => onChange(!checked)}
       className={cx(
-        'relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors focus-visible:rounded-full motion-reduce:transition-none',
-        'disabled:cursor-not-allowed disabled:opacity-50',
-        checked
-          ? 'border-coral-tint bg-coral shadow-[0_0_14px_-2px_coral-tint]'
-          : 'border-canvas-hairline-strong bg-canvas-hairline',
+        'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors motion-reduce:transition-none',
+        'disabled:cursor-not-allowed disabled:border-canvas-hairline disabled:bg-canvas-elevated disabled:opacity-60',
+        checked ? 'border-canvas-hairline-strong bg-canvas-elevated' : 'border-canvas-hairline-strong bg-canvas',
       )}
     >
       <span
         aria-hidden="true"
         className={cx(
-          'inline-block h-[18px] w-[18px] rounded-full shadow-glow-sm transition-transform motion-reduce:transition-none',
-          checked ? 'translate-x-[22px] bg-canvas-elevated' : 'translate-x-[3px] bg-ink-dim',
+          'inline-block h-3.5 w-3.5 rounded-full transition-transform motion-reduce:transition-none',
+          checked ? 'translate-x-[18px] bg-ink' : 'translate-x-[3px] bg-ink-muted',
         )}
       />
     </button>
@@ -886,7 +855,7 @@ export function Segmented<T extends string>({
     <div
       role="radiogroup"
       aria-label={label}
-      className="inline-flex max-w-full rounded-xl border border-canvas-hairline bg-canvas-inset p-1 shadow-glow-sm"
+      className="inline-flex max-w-full border border-canvas-hairline bg-canvas p-0.5"
     >
       {options.map((opt, i) => {
         const active = opt.value === value;
@@ -912,11 +881,11 @@ export function Segmented<T extends string>({
               }
             }}
             className={cx(
-              'h-8 whitespace-nowrap rounded-lg px-3.5 text-[13px] font-medium transition-colors focus-visible:rounded-lg motion-reduce:transition-none',
-              'disabled:cursor-not-allowed disabled:opacity-40',
+              'h-8 whitespace-nowrap px-3.5 text-[13px] transition-colors motion-reduce:transition-none',
+              'disabled:cursor-not-allowed disabled:text-ink-muted',
               active
-                ? 'bg-coral-tint text-ink shadow-[inset_0_0_0_1px_coral-tint,0_2px_8px_-2px_coral-tint]'
-                : 'text-ink-muted hover:bg-canvas-hairline hover:text-ink',
+                ? 'border border-canvas-hairline bg-canvas-elevated font-medium text-ink'
+                : 'border border-transparent font-normal text-ink-muted hover:text-ink',
             )}
           >
             {opt.label}
@@ -950,7 +919,6 @@ export function Slider({
   valueText?: string;
 }) {
   const clamped = Math.min(max, Math.max(min, value));
-  const pct = max > min ? ((clamped - min) / (max - min)) * 100 : 0;
   return (
     <input
       id={id}
@@ -966,8 +934,7 @@ export function Slider({
         const next = Number(e.target.value);
         if (Number.isFinite(next)) onChange(next);
       }}
-      style={{ background: `linear-gradient(90deg, var(--accent-crail) 0%, var(--accent-crail) ${pct}%, var(--canvas-elevated) ${pct}%)` }}
-      className="h-2 w-full cursor-pointer appearance-none rounded-full accent-coral disabled:cursor-not-allowed disabled:opacity-50 [&::-webkit-slider-thumb]:h-[18px] [&::-webkit-slider-thumb]:w-[18px] [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-coral [&::-webkit-slider-thumb]:bg-canvas-surface [&::-webkit-slider-thumb]:shadow-glow-sm [&::-moz-range-thumb]:h-[18px] [&::-moz-range-thumb]:w-[18px] [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-solid [&::-moz-range-thumb]:border-coral [&::-moz-range-thumb]:bg-canvas-surface"
+      className="h-1.5 w-full cursor-pointer appearance-none border border-canvas-hairline bg-canvas accent-coral disabled:cursor-not-allowed disabled:bg-canvas-elevated [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:border [&::-webkit-slider-thumb]:border-coral [&::-webkit-slider-thumb]:bg-coral [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:border [&::-moz-range-thumb]:border-solid [&::-moz-range-thumb]:border-coral [&::-moz-range-thumb]:bg-coral"
     />
   );
 }
@@ -1027,7 +994,7 @@ export function Field({
       </label>
       {body}
       {error ? (
-        <p id={messageId} role="alert" className="mt-1.5 text-[12.5px] text-coral">
+        <p id={messageId} role="alert" className="mt-1.5 text-[12.5px] text-ink">
           {error}
         </p>
       ) : hint ? (
@@ -1047,7 +1014,7 @@ export const tdClass = 'px-4 py-3.5 text-[13.5px] text-ink-soft align-middle';
 /** Scrolls horizontally instead of overflowing at narrow widths. */
 export function TableShell({ children, caption }: { children: ReactNode; caption?: string }) {
   return (
-    <div className="overflow-x-auto rounded-2xl border border-canvas-hairline bg-canvas-inset shadow-glow-sm">
+    <div className="overflow-x-auto border border-canvas-hairline bg-canvas">
       <table className="w-full min-w-[560px] border-collapse">
         {caption && <caption className="sr-only">{caption}</caption>}
         {children}
@@ -1056,25 +1023,175 @@ export function TableShell({ children, caption }: { children: ReactNode; caption
   );
 }
 
-/** Big friendly figures on soft tiles — numbers in display type, label beside. */
+/** Compact ruled rows: label left, value right. No tiles, no hero metrics. */
 export function StatStrip({ items }: { items: Array<{ label: string; value: ReactNode; hint?: string }> }) {
   return (
-    <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+    <dl className="border-y border-canvas-hairline">
       {items.map((it) => (
-        <div
-          key={it.label}
-          className="flex min-w-0 flex-col rounded-xl border border-canvas-hairline bg-canvas-surface px-4 py-3.5"
-        >
-          <dt className="text-[12px] leading-tight text-ink-muted">{it.label}</dt>
-          <dd className="mt-1 break-words text-[17px] font-semibold leading-snug tabular-nums text-ink">{it.value}</dd>
-          {it.hint && <p className="mt-1 break-words text-[12px] leading-snug text-ink-faint">{it.hint}</p>}
+        <div key={it.label} className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 border-b border-canvas-hairline py-2.5 last:border-b-0">
+          <dt className="text-[12.5px] text-ink-muted">{it.label}</dt>
+          <dd className="min-w-0 break-words text-[14px] font-medium tabular-nums text-ink">{it.value}</dd>
+          {it.hint && <p className="w-full break-words text-[12px] leading-snug text-ink-muted">{it.hint}</p>}
         </div>
       ))}
     </dl>
   );
 }
 
+/**
+ * Terminal-style window: a language label and a copy action in the header,
+ * monospace body inside one hairline. No shadow, no window dots, no tint.
+ * `children` lets the same frame hold an editable textarea.
+ */
+export function CodeWindow({
+  language,
+  label,
+  value,
+  children,
+  className,
+}: {
+  language: string;
+  label: string;
+  value: string;
+  children?: ReactNode;
+  className?: string;
+}) {
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 2000);
+    return () => clearTimeout(timer);
+  }, [copied]);
+
+  const copy = async () => {
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(true);
+    } catch {
+      // Clipboard access can be denied in a webview; leave the text in place.
+    }
+  };
+
+  return (
+    <div className={cx('min-w-0 border border-canvas-hairline bg-canvas', className)}>
+      <div className="flex items-center justify-between gap-3 border-b border-canvas-hairline px-3 py-2">
+        <span className="text-[12px] text-ink-muted">{language}</span>
+        <Button size="sm" variant="ghost" onClick={() => void copy()} disabled={!value} aria-label={`Copy ${label}`}>
+          {copied ? 'Copied' : 'Copy'}
+        </Button>
+      </div>
+      {children ?? (
+        <div className="max-h-[280px] overflow-auto px-3 py-2.5">
+          <pre className="whitespace-pre font-mono text-[12px] leading-relaxed text-ink-soft">{value}</pre>
+        </div>
+      )}
+      <span role="status" aria-live="polite" className="sr-only">{copied ? `${label} copied` : ''}</span>
+    </div>
+  );
+}
+
 // ─── Dialog ─────────────────────────────────────────────────────────────────
+
+/** Every dialog portal carries this marker, so a newer dialog never stacks on an older one. */
+const MODAL_HOST_ATTR = 'data-modal-host';
+
+/**
+ * Shared modal plumbing: a portal outside the app root, focus moved in and
+ * trapped, Escape to dismiss (unless `blocked` for in-flight work), focus
+ * returned to the trigger, and the background made inert while open.
+ */
+export function useModalShell(
+  open: boolean,
+  onDismiss: () => void,
+  blocked = false,
+  initialFocusRef?: RefObject<HTMLElement | null>,
+) {
+  const host = useMemo(() => (typeof document === 'undefined' ? null : document.createElement('div')), []);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const dismissRef = useRef(onDismiss);
+  const blockedRef = useRef(blocked);
+  dismissRef.current = onDismiss;
+  blockedRef.current = blocked;
+
+  useEffect(() => {
+    if (!host) return;
+    host.setAttribute(MODAL_HOST_ATTR, '');
+    document.body.appendChild(host);
+    return () => {
+      host.remove();
+    };
+  }, [host]);
+
+  useEffect(() => {
+    if (!open || !host) return;
+    host.hidden = false;
+    const returnTo = document.activeElement as HTMLElement | null;
+    const dialog = dialogRef.current;
+    const focusables = () =>
+      Array.from(
+        dialog?.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ) ?? [],
+      );
+    (initialFocusRef?.current ?? focusables()[0])?.focus();
+
+    // One dialog at a time: retire any earlier host instead of stacking panes.
+    const hiddenHosts: HTMLElement[] = [];
+    for (const el of Array.from(document.querySelectorAll<HTMLElement>(`[${MODAL_HOST_ATTR}]`))) {
+      if (el === host || el.hidden) continue;
+      el.hidden = true;
+      hiddenHosts.push(el);
+    }
+
+    const inertEls: HTMLElement[] = [];
+    for (const el of Array.from(document.body.children) as HTMLElement[]) {
+      if (el === host) continue;
+      if (!el.hasAttribute('inert')) {
+        el.setAttribute('inert', '');
+        inertEls.push(el);
+      }
+    }
+
+    const onKey = (e: KeyboardEvent) => {
+      if (host.hidden) return;
+      if (e.key === 'Escape') {
+        if (blockedRef.current) return;
+        e.preventDefault();
+        dismissRef.current();
+        return;
+      }
+      if (e.key !== 'Tab') return;
+      const items = focusables();
+      if (items.length === 0) {
+        e.preventDefault();
+        return;
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey && (active === first || !dialog?.contains(active))) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (active === last || !dialog?.contains(active))) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      inertEls.forEach((el) => el.removeAttribute('inert'));
+      hiddenHosts.forEach((el) => {
+        el.hidden = false;
+      });
+      if (returnTo && document.contains(returnTo)) returnTo.focus();
+    };
+  }, [open, host, initialFocusRef]);
+
+  return { host, dialogRef };
+}
 
 /** In-app confirmation (native confirm() is unreliable inside the desktop webview). */
 export function ConfirmDialog({
@@ -1101,57 +1218,50 @@ export function ConfirmDialog({
 }) {
   const cancelRef = useRef<HTMLButtonElement>(null);
   const [typed, setTyped] = useState('');
+  const { host, dialogRef } = useModalShell(open, onCancel, busy, cancelRef);
   useEffect(() => {
-    if (!open) return;
-    setTyped('');
-    cancelRef.current?.focus();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onCancel();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onCancel]);
+    if (open) setTyped('');
+  }, [open]);
 
-  if (!open) return null;
-  return (
+  if (!open || !host) return null;
+  return createPortal(
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/65 p-4 "
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-6"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onCancel();
+        if (e.target === e.currentTarget && !busy) onCancel();
       }}
     >
       <div
+        ref={dialogRef}
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="confirm-title"
         aria-describedby="confirm-desc"
-        className="panel w-full max-w-[440px] !rounded-[22px] p-6 shadow-2xl"
+        className="flex max-h-[calc(100vh-3rem)] w-full max-w-[576px] flex-col border border-canvas-hairline bg-canvas-surface"
       >
-        <div className="flex items-start gap-3.5">
-          <IconTile name={tone === 'danger' ? 'warning' : 'info'} tone={tone === 'danger' ? 'danger' : 'coral'} />
-          <div className="min-w-0 flex-1">
-            <h2 id="confirm-title" className="text-[17px] font-semibold leading-snug text-ink">
-              {title}
-            </h2>
-            <div id="confirm-desc" className="mt-1.5 text-[13.5px] leading-relaxed text-ink-muted">
-              {description}
-            </div>
+        <div className="shrink-0 border-b border-canvas-hairline px-6 py-5">
+          <h2 id="confirm-title" className="text-[17px] font-semibold tracking-tight text-ink">
+            {title}
+          </h2>
+          <div id="confirm-desc" className="mt-1.5 text-[13px] leading-relaxed text-ink-muted">
+            {description}
+            {tone === 'danger' && <p className="mt-2 font-medium text-ink">This cannot be undone.</p>}
           </div>
         </div>
         {requireText && (
-          <div className="mt-4">
-            <label htmlFor="confirm-typed" className="mb-1.5 block text-[13px] text-ink-soft">
+          <div className="min-h-0 overflow-y-auto px-6 py-5">
+            <label htmlFor="confirm-typed" className="mb-1.5 block text-[12.5px] text-ink-muted">
               Type <span className="font-mono text-ink">{requireText}</span> to confirm
             </label>
             <TextInput id="confirm-typed" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" spellCheck={false} />
           </div>
         )}
-        <div className="mt-6 flex justify-end gap-2">
-          <Button ref={cancelRef} variant="ghost" onClick={onCancel} disabled={busy}>
+        <div className="flex shrink-0 justify-end gap-2 border-t border-canvas-hairline px-6 py-4">
+          <Button ref={cancelRef} variant="secondary" onClick={onCancel} disabled={busy}>
             Cancel
           </Button>
           <Button
-            variant={tone === 'danger' ? 'danger' : 'primary'}
+            variant="primary"
             onClick={onConfirm}
             loading={busy}
             disabled={Boolean(requireText) && typed.trim().toLowerCase() !== requireText!.toLowerCase()}
@@ -1160,7 +1270,8 @@ export function ConfirmDialog({
           </Button>
         </div>
       </div>
-    </div>
+    </div>,
+    host,
   );
 }
 
@@ -1186,7 +1297,7 @@ export function UnsavedBar({
   if (!dirty && state === 'saved') {
     return (
       <div
-        className="sticky bottom-4 z-10 mt-8 flex items-center gap-2.5 rounded-2xl border border-hairline-strong bg-canvas-surface px-4 py-3 text-[13.5px] text-signal shadow-glow-sm "
+        className="sticky bottom-0 z-10 mt-6 flex items-center gap-2.5 border border-canvas-hairline bg-canvas-surface px-4 py-3 text-[13px] text-ink"
         role="status"
         aria-live="polite"
       >
@@ -1196,14 +1307,10 @@ export function UnsavedBar({
     );
   }
   return (
-    <div className="sticky bottom-4 z-10 mt-8 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-hairline-strong bg-canvas-surface px-4 py-3 shadow-glow">
-      <div role="status" aria-live="polite" className="flex min-w-0 items-center gap-2.5 text-[13.5px] text-ink-soft">
-        <span
-          aria-hidden="true"
-          className={cx('h-2 w-2 shrink-0 rounded-full', state === 'error' ? 'bg-coral' : 'bg-coral shadow-[0_0_8px_coral-tint]')}
-        />
+    <div className="sticky bottom-0 z-10 mt-6 flex flex-wrap items-center justify-between gap-3 border border-canvas-hairline bg-canvas-surface px-4 py-3">
+      <div role="status" aria-live="polite" className="flex min-w-0 items-center gap-2.5 text-[13px] text-ink-soft">
         {state === 'error' ? (
-          <span className="text-coral">Couldn’t save: {error || 'unknown error'}. Check the values and try again.</span>
+          <span className="text-ink">Couldn’t save: {error || 'unknown error'}. Check the values and try again.</span>
         ) : (
           message
         )}

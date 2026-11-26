@@ -132,6 +132,38 @@ export const PLAN_INCLUDES: Record<PlanTier, string[]> = {
   ],
 };
 
+/** One-line explanations for the plan rows. No claim beyond what the plan actually includes. */
+export const PLAN_INCLUDE_DETAILS: Record<string, string> = {
+  'Local models and the coding agent': 'Runs on this computer.',
+  '3 agent sessions a month': 'Three agent sessions each month.',
+  '2 active MCP servers': 'Two tool servers at a time.',
+  'Unlimited agent sessions': 'No monthly session cap.',
+  'Unlimited MCP servers': 'Connect as many tool servers as you need.',
+  'Cloud model providers': 'Use OpenRouter, OpenAI and Claude keys.',
+  'Compliance exports': 'Export GDPR and HIPAA reports.',
+  'Semantic code search': 'Find code by meaning, not just text.',
+  'Everything in Pro': 'All Pro features are included.',
+  'Team admin dashboard': 'Manage members, models and policy.',
+  'Shared model registry and sessions': 'One model catalog and shared chats for the team.',
+  'Settings enforcement': 'Set rules that every member follows.',
+  'Usage reporting': 'See activity across the team.',
+  'GPU cluster mode': 'Pool GPUs across machines.',
+  'Single sign-on (OIDC)': 'Sign in with your company identity provider.',
+  'Air-gap mode': 'Restrict the app to an allow-list of domains.',
+  'Proxy and auto-update controls': 'Manage network access and updates.',
+  'Custom report templates': 'Shape exports to your own format.',
+};
+
+/** Short value statement shown above a plan's row list. */
+export function planValueSummary(plan: PlanTier): string {
+  switch (plan) {
+    case 'free': return 'Local models, a coding agent and three sessions a month.';
+    case 'pro': return 'Unlimited sessions, cloud providers and compliance exports.';
+    case 'team': return 'Everything in Pro, plus team admin, shared models and usage reporting.';
+    case 'enterprise': return 'Everything in Team, plus single sign-on, air-gap mode and deployment controls.';
+  }
+}
+
 /** Plain-language names for the feature keys the backend uses in gate errors. */
 export const FEATURE_COPY: Record<string, { title: string; desc: string; needs: PlanTier }> = {
   agent_sessions: {

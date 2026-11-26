@@ -13,20 +13,69 @@ import {
 } from 'recharts';
 import type { ClusterMetrics } from '../../lib/types';
 import { getClusterMetrics } from '../../lib/tauri';
+import { KpiRow, MetricPanel, VolumeBar } from '../Enterprise/MetricsPrimitives';
 
 interface ClusterMetricsDashboardProps {
   data?: ClusterMetrics[];
 }
 
-const strokeTokens = '#717171';
-const strokeVramTotal = '#9c9c9c';
-const strokeVramFree = '#aeaeae';
-const strokeQueue = '#aaaaaa';
+// Every chart colour is a token reference. No literal or saturated value.
+const GRID = 'var(--hairline)';
+const AXIS = 'var(--ink-faint)';
+const SURFACE = 'var(--canvas-raised)';
+const BORDER = 'var(--hairline)';
+const INK = 'var(--ink)';
+const MUTED = 'var(--ink-muted)';
+const SIGNAL = 'var(--signal)';
+const ELEVATED = 'var(--canvas-elevated)';
+const LEAF = 'var(--canvas-surface)';
+
+const tooltipStyle = {
+  backgroundColor: SURFACE,
+  border: `1px solid ${BORDER}`,
+  borderRadius: 0,
+  boxShadow: 'none',
+  padding: '6px 8px',
+  fontSize: 11,
+  color: INK,
+};
 
 function formatTime(iso: string): string {
   const date = new Date(iso);
   return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
+
+function vramUsed(point: ClusterMetrics): number {
+  return Math.max(0, point.vramTotalGb - point.vramFreeGb);
+}
+
+function deltaBadge(current: number, previous: number | undefined, goodWhenUp = true) {
+  if (previous === undefined || previous === 0 || !Number.isFinite(previous) || !Number.isFinite(current)) return undefined;
+  const change = ((current - previous) / Math.abs(previous)) * 100;
+  return {
+    text: `${change >= 0 ? '+' : ''}${change.toFixed(0)}%`,
+    positive: goodWhenUp ? change >= 0 : change <= 0,
+    title: 'Change since previous sample',
+  };
+}
+
+const axisX = (dataKey = 'timestamp') => ({
+  dataKey,
+  tickFormatter: formatTime,
+  stroke: AXIS,
+  tick: { fill: AXIS, fontSize: 10 },
+  axisLine: { stroke: GRID },
+  tickLine: false,
+});
+
+const axisY = (allowDecimals = true) => ({
+  stroke: AXIS,
+  tick: { fill: AXIS, fontSize: 10 },
+  axisLine: false,
+  tickLine: false,
+  allowDecimals,
+  width: 36,
+});
 
 export function ClusterMetricsDashboard({ data: externalData }: ClusterMetricsDashboardProps) {
   const [internalData, setInternalData] = useState<ClusterMetrics[]>([]);
@@ -63,15 +112,25 @@ export function ClusterMetricsDashboard({ data: externalData }: ClusterMetricsDa
   }, [loadMetrics]);
 
   const latest = sortedData[sortedData.length - 1];
+  const previous = sortedData[sortedData.length - 2];
   const hitRate = latest ? Math.round(latest.prefixCacheHitRate * 100) / 100 : 0;
+  const used = latest ? vramUsed(latest) : 0;
+  const free = latest ? Math.max(0, latest.vramFreeGb) : 0;
+  const latestTps = latest ? latest.tokensPerSecond : 0;
+  const latestQueue = latest ? latest.queueDepth : 0;
+  const previousHit = previous ? Math.round(previous.prefixCacheHitRate * 100) / 100 : undefined;
+  const tpsDelta = deltaBadge(latestTps, previous?.tokensPerSecond);
+  const vramDelta = deltaBadge(used, previous ? vramUsed(previous) : undefined);
+  const queueDelta = deltaBadge(latestQueue, previous?.queueDepth, false);
+  const hitDelta = deltaBadge(hitRate, previousHit);
 
   const emptyState = (
-    <div className="flex flex-col items-center justify-center h-48 rounded-lg border border-dashed border-hairline-strong bg-canvas-raised">
-      <span className="text-xs text-ink-faint">No metrics available</span>
+    <div className="border border-canvas-hairline bg-canvas-raised px-4 py-8 text-center">
+      <p className="text-[12px] text-ink-muted">No metrics available</p>
       {externalData === undefined && (
         <button
           onClick={loadMetrics}
-          className="mt-3 px-3 py-1.5 rounded-lg bg-canvas-elevated border border-canvas-hairline-strong text-ink-soft text-xs font-medium hover:bg-canvas-raised transition-colors"
+          className="mt-3 border border-canvas-hairline px-3 py-1.5 text-[12px] text-ink-soft transition-colors hover:bg-canvas-elevated motion-reduce:transition-none"
         >
           Refresh
         </button>
@@ -80,219 +139,186 @@ export function ClusterMetricsDashboard({ data: externalData }: ClusterMetricsDa
   );
 
   return (
-    <div className="space-y-5">
-      <div className="flex items-center justify-between">
+    <div className="space-y-4">
+      <div className="flex items-center justify-between gap-3 border-b border-canvas-hairline pb-3">
         <div>
-          <h4 className="text-sm font-medium text-ink-soft">Cluster Metrics</h4>
-          <p className="text-xs text-ink-faint mt-0.5">Live tokens/sec, VRAM, queue depth, and cache hit rate</p>
+          <h4 className="text-[14px] font-semibold text-ink">Cluster Metrics</h4>
+          <p className="mt-0.5 text-[11px] text-ink-muted">Live tokens/sec, VRAM, queue depth and cache hit rate</p>
         </div>
         <button
           onClick={loadMetrics}
           disabled={isLoading || externalData !== undefined}
-          className="px-3 py-1.5 rounded-lg bg-canvas-elevated border border-canvas-hairline-strong text-ink-soft text-xs font-medium hover:bg-canvas-raised transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          className="border border-canvas-hairline px-3 py-1.5 text-[12px] text-ink-soft transition-colors hover:bg-canvas-elevated disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none"
         >
           {isLoading ? 'Loading…' : 'Refresh'}
         </button>
       </div>
 
       {error && (
-        <div className="rounded-[10px] border border-hairline-coral bg-accent-crail-tint px-3 py-2 text-xs text-coral">
+        <div role="alert" className="border-y border-canvas-hairline bg-canvas-raised px-3 py-2 text-[12px] text-ink-soft">
           {error}
         </div>
       )}
 
-      {sortedData.length === 0 && !isLoading ? (
-        emptyState
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="rounded-[10px] border border-canvas-hairline bg-canvas-raised p-4">
-            <h5 className="text-xs font-medium text-ink-muted mb-3">Tokens / sec</h5>
-            <div className="h-48">
-              {isLoading && sortedData.length === 0 ? (
-                <div className="flex h-full items-center justify-center text-xs text-ink-faint">Loading…</div>
-              ) : (
+      {sortedData.length === 0 && !isLoading ? emptyState : (
+        <>
+          <KpiRow
+            columns={4}
+            items={[
+              {
+                label: 'Tokens / sec',
+                value: Math.round(latestTps).toLocaleString(),
+                spark: sortedData.map((point) => point.tokensPerSecond),
+                delta: tpsDelta,
+                note: tpsDelta ? undefined : 'no prior period',
+              },
+              {
+                label: 'VRAM used',
+                value: `${used} GB`,
+                hint: latest ? `of ${latest.vramTotalGb} GB total` : undefined,
+                spark: sortedData.map(vramUsed),
+                delta: vramDelta,
+                note: vramDelta ? undefined : 'no prior period',
+              },
+              {
+                label: 'Queue depth',
+                value: latestQueue,
+                spark: sortedData.map((point) => point.queueDepth),
+                delta: queueDelta,
+                note: queueDelta ? undefined : 'no prior period',
+              },
+              {
+                label: 'Prefix-cache hit',
+                value: `${hitRate.toFixed(1)}%`,
+                spark: sortedData.map((point) => Math.round(point.prefixCacheHitRate * 100) / 100),
+                delta: hitDelta,
+                note: hitDelta ? undefined : 'no prior period',
+              },
+            ]}
+          />
+
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+            <MetricPanel title="Tokens / sec" heading="h5">
+              <div className="h-44">
                 <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={sortedData} margin={{ top: 8, right: 16, bottom: 8, left: 0 }}>
-                    <CartesianGrid stroke="canvas-hairline" vertical={false} />
-                    <XAxis
-                      dataKey="timestamp"
-                      tickFormatter={formatTime}
-                      stroke="#696969"
-                      tick={{ fill: '#696969', fontSize: 10 }}
-                      axisLine={{ stroke: 'rgba(248, 248, 248,0.1)' }}
-                      tickLine={false}
-                    />
-                    <YAxis
-                      stroke="#696969"
-                      tick={{ fill: '#696969', fontSize: 10 }}
-                      axisLine={false}
-                      tickLine={false}
-                    />
+                  <LineChart data={sortedData} margin={{ top: 8, right: 12, bottom: 4, left: 0 }}>
+                    <CartesianGrid stroke={GRID} vertical={false} />
+                    <XAxis {...axisX()} />
+                    <YAxis {...axisY()} />
                     <Tooltip
-                      contentStyle={{
-                        backgroundColor: '#1d1d1d',
-                        border: '1px solid rgba(248, 248, 248,0.1)',
-                        borderRadius: '0.5rem',
-                      }}
-                      labelStyle={{ color: '#9c9c9c', fontSize: 11 }}
-                      itemStyle={{ color: '#e3e3e3', fontSize: 11 }}
+                      contentStyle={tooltipStyle}
+                      labelStyle={{ color: MUTED, fontSize: 11 }}
+                      itemStyle={{ color: INK, fontSize: 11 }}
                       labelFormatter={(label) => formatTime(label as string)}
                     />
                     <Line
                       type="monotone"
                       dataKey="tokensPerSecond"
                       name="Tokens/sec"
-                      stroke={strokeTokens}
-                      strokeWidth={2}
+                      stroke={AXIS}
+                      strokeWidth={1.5}
                       dot={false}
-                      activeDot={{ r: 4 }}
+                      activeDot={{ r: 3, fill: SIGNAL, stroke: SURFACE }}
                     />
                   </LineChart>
                 </ResponsiveContainer>
-              )}
-            </div>
-          </div>
+              </div>
+            </MetricPanel>
 
-          <div className="rounded-[10px] border border-canvas-hairline bg-canvas-raised p-4">
-            <h5 className="text-xs font-medium text-ink-muted mb-3">VRAM Usage (GB)</h5>
-            <div className="h-48">
-              {isLoading && sortedData.length === 0 ? (
-                <div className="flex h-full items-center justify-center text-xs text-ink-faint">Loading…</div>
-              ) : (
+            <MetricPanel title="VRAM usage (GB)" heading="h5">
+              <div className="h-44">
                 <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={sortedData} margin={{ top: 8, right: 16, bottom: 8, left: 0 }}>
-                    <defs>
-                      <linearGradient id="vramTotal" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor={strokeVramTotal} stopOpacity={0.3} />
-                        <stop offset="95%" stopColor={strokeVramTotal} stopOpacity={0} />
-                      </linearGradient>
-                      <linearGradient id="vramFree" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor={strokeVramFree} stopOpacity={0.3} />
-                        <stop offset="95%" stopColor={strokeVramFree} stopOpacity={0} />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid stroke="canvas-hairline" vertical={false} />
-                    <XAxis
-                      dataKey="timestamp"
-                      tickFormatter={formatTime}
-                      stroke="#696969"
-                      tick={{ fill: '#696969', fontSize: 10 }}
-                      axisLine={{ stroke: 'rgba(248, 248, 248,0.1)' }}
-                      tickLine={false}
-                    />
-                    <YAxis
-                      stroke="#696969"
-                      tick={{ fill: '#696969', fontSize: 10 }}
-                      axisLine={false}
-                      tickLine={false}
-                    />
+                  <AreaChart data={sortedData} margin={{ top: 8, right: 12, bottom: 4, left: 0 }}>
+                    <CartesianGrid stroke={GRID} vertical={false} />
+                    <XAxis {...axisX()} />
+                    <YAxis {...axisY()} />
                     <Tooltip
-                      contentStyle={{
-                        backgroundColor: '#1d1d1d',
-                        border: '1px solid rgba(248, 248, 248,0.1)',
-                        borderRadius: '0.5rem',
-                      }}
-                      labelStyle={{ color: '#9c9c9c', fontSize: 11 }}
-                      itemStyle={{ color: '#e3e3e3', fontSize: 11 }}
+                      contentStyle={tooltipStyle}
+                      labelStyle={{ color: MUTED, fontSize: 11 }}
+                      itemStyle={{ color: INK, fontSize: 11 }}
                       labelFormatter={(label) => formatTime(label as string)}
                     />
-                    <Legend wrapperStyle={{ fontSize: 10, color: '#9c9c9c' }} />
+                    <Legend wrapperStyle={{ fontSize: 10, color: MUTED }} iconType="plainline" />
                     <Area
                       type="monotone"
                       dataKey="vramTotalGb"
                       name="Total VRAM"
-                      stroke={strokeVramTotal}
-                      fill="url(#vramTotal)"
-                      strokeWidth={2}
+                      stroke={SIGNAL}
+                      fill={LEAF}
+                      fillOpacity={0.7}
+                      strokeWidth={1.5}
                       dot={false}
                     />
                     <Area
                       type="monotone"
                       dataKey="vramFreeGb"
                       name="Free VRAM"
-                      stroke={strokeVramFree}
-                      fill="url(#vramFree)"
-                      strokeWidth={2}
+                      stroke={AXIS}
+                      fill={ELEVATED}
+                      fillOpacity={0.5}
+                      strokeWidth={1.5}
                       dot={false}
                     />
                   </AreaChart>
                 </ResponsiveContainer>
-              )}
-            </div>
-          </div>
+              </div>
+            </MetricPanel>
 
-          <div className="rounded-[10px] border border-canvas-hairline bg-canvas-raised p-4">
-            <h5 className="text-xs font-medium text-ink-muted mb-3">Queue Depth</h5>
-            <div className="h-48">
-              {isLoading && sortedData.length === 0 ? (
-                <div className="flex h-full items-center justify-center text-xs text-ink-faint">Loading…</div>
-              ) : (
+            <MetricPanel title="Queue depth" heading="h5">
+              <div className="h-44">
                 <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={sortedData} margin={{ top: 8, right: 16, bottom: 8, left: 0 }}>
-                    <CartesianGrid stroke="canvas-hairline" vertical={false} />
-                    <XAxis
-                      dataKey="timestamp"
-                      tickFormatter={formatTime}
-                      stroke="#696969"
-                      tick={{ fill: '#696969', fontSize: 10 }}
-                      axisLine={{ stroke: 'rgba(248, 248, 248,0.1)' }}
-                      tickLine={false}
-                    />
-                    <YAxis
-                      allowDecimals={false}
-                      stroke="#696969"
-                      tick={{ fill: '#696969', fontSize: 10 }}
-                      axisLine={false}
-                      tickLine={false}
-                    />
+                  <LineChart data={sortedData} margin={{ top: 8, right: 12, bottom: 4, left: 0 }}>
+                    <CartesianGrid stroke={GRID} vertical={false} />
+                    <XAxis {...axisX()} />
+                    <YAxis {...axisY(false)} />
                     <Tooltip
-                      contentStyle={{
-                        backgroundColor: '#1d1d1d',
-                        border: '1px solid rgba(248, 248, 248,0.1)',
-                        borderRadius: '0.5rem',
-                      }}
-                      labelStyle={{ color: '#9c9c9c', fontSize: 11 }}
-                      itemStyle={{ color: '#e3e3e3', fontSize: 11 }}
+                      contentStyle={tooltipStyle}
+                      labelStyle={{ color: MUTED, fontSize: 11 }}
+                      itemStyle={{ color: INK, fontSize: 11 }}
                       labelFormatter={(label) => formatTime(label as string)}
                     />
                     <Line
                       type="stepAfter"
                       dataKey="queueDepth"
                       name="Queue depth"
-                      stroke={strokeQueue}
-                      strokeWidth={2}
+                      stroke={AXIS}
+                      strokeWidth={1.5}
                       dot={false}
-                      activeDot={{ r: 4 }}
+                      activeDot={{ r: 3, fill: SIGNAL, stroke: SURFACE }}
                     />
                   </LineChart>
                 </ResponsiveContainer>
-              )}
-            </div>
-          </div>
+              </div>
+            </MetricPanel>
 
-          <div className="rounded-[10px] border border-canvas-hairline bg-canvas-raised p-4 flex flex-col justify-between">
-            <div>
-              <h5 className="text-xs font-medium text-ink-muted">Prefix-Cache Hit Rate</h5>
-              <p className="text-[12px] text-ink-muted mt-0.5">Latest reported hit rate across cluster</p>
-            </div>
-            <div className="flex items-baseline gap-1 mt-4">
-              <span className="text-[40px] leading-none tabular-nums font-display tracking-display text-ink-soft">
-                {hitRate.toFixed(1)}
-              </span>
-              <span className="text-sm text-ink-muted">%</span>
-            </div>
-            <div className="mt-4 h-1.5 w-full rounded-full bg-canvas-hairline overflow-hidden">
-              <div
-                className="h-full rounded-full bg-coral transition-all duration-500"
-                style={{ width: `${Math.min(100, Math.max(0, hitRate))}%` }}
-                role="progressbar"
-                aria-valuenow={hitRate}
-                aria-valuemin={0}
-                aria-valuemax={100}
-              />
-            </div>
+            <MetricPanel title="VRAM allocation" note="Latest sample, split by reported capacity" heading="h5">
+              <div className="space-y-4 pt-1">
+                <VolumeBar
+                  label="VRAM allocation"
+                  segments={[
+                    { label: 'Used', value: used, display: `${used} GB` },
+                    { label: 'Free', value: free, display: `${free} GB` },
+                  ]}
+                />
+                <div className="border-t border-canvas-hairline pt-3">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <span className="text-[11px] text-ink-muted">Prefix-cache hit rate</span>
+                    <span className="font-mono text-[16px] tabular-nums text-ink">{hitRate.toFixed(1)}%</span>
+                  </div>
+                  <div
+                    className="mt-2 h-1.5 w-full bg-canvas-elevated"
+                    role="progressbar"
+                    aria-valuenow={hitRate}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                  >
+                    <div className="h-full bg-ink-faint" style={{ width: `${Math.min(100, Math.max(0, hitRate))}%` }} />
+                  </div>
+                </div>
+              </div>
+            </MetricPanel>
           </div>
-        </div>
+        </>
       )}
     </div>
   );

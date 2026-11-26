@@ -160,14 +160,14 @@ export function ChatSessionTabs({
                     e.stopPropagation();
                     onPinSession(session.id, !session.pinned);
                   }}
-                  className={`flex-shrink-0 p-0.5 rounded transition-all ${
+                  className={`flex-shrink-0 p-0.5 rounded transition-colors motion-reduce:transition-none ${
                     session.pinned
                       ? 'text-coral opacity-100'
                       : 'text-ink-muted opacity-0 group-hover:opacity-100 hover:text-coral'
                   }`}
                   title={session.pinned ? 'Unpin tab' : 'Pin tab'}
                 >
-                  <svg className="w-3 h-3" fill={session.pinned ? 'currentColor' : 'none'} stroke="currentColor" viewBox="0 0 24 24">
+                  <svg className="w-3 h-3" fill={session.pinned ? 'currentColor' : 'none'} stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z" />
                   </svg>
                 </button>
@@ -179,10 +179,10 @@ export function ChatSessionTabs({
                     e.stopPropagation();
                     onCloseTab(session.id);
                   }}
-                  className="ml-0.5 opacity-0 group-hover:opacity-100 hover:text-coral transition-all flex-shrink-0"
+                  className="ml-0.5 opacity-0 group-hover:opacity-100 hover:text-coral transition-[opacity,color] motion-reduce:transition-none flex-shrink-0"
                   title="Close tab"
                 >
-                  <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
                   </svg>
                 </button>
@@ -195,10 +195,10 @@ export function ChatSessionTabs({
       <div className="relative flex-shrink-0" ref={dropdownRef}>
         <button
           onClick={(e) => { e.stopPropagation(); setShowAllDropdown((v) => !v); }}
-          className="flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium text-ink-muted hover:text-ink-soft hover:bg-canvas-elevated rounded transition-all ml-1 border border-transparent hover:border-canvas-hairline-strong"
+          className="flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium text-ink-muted hover:text-ink-soft hover:bg-canvas-elevated rounded transition-colors motion-reduce:transition-none ml-1 border border-transparent hover:border-canvas-hairline-strong"
           title="Recent Project Chats"
         >
-          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
           </svg>
           Recent
@@ -248,7 +248,7 @@ export function ChatSessionTabs({
                       className="p-0.5 text-ink-faint hover:text-coral transition-colors flex-shrink-0"
                       title="Delete session"
                     >
-                      <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
                       </svg>
                     </button>
@@ -264,10 +264,10 @@ export function ChatSessionTabs({
       <button
         data-testid="agent-new-session-btn"
         onClick={onCreateSession}
-        className="p-1.5 text-ink-muted hover:text-white hover:bg-canvas-elevated rounded transition-all ml-1 flex-shrink-0"
+        className="p-1.5 text-ink-muted hover:text-white hover:bg-canvas-elevated rounded transition-colors motion-reduce:transition-none ml-1 flex-shrink-0"
         title="New Chat (Ctrl+Shift+N)"
       >
-        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
         </svg>
       </button>

@@ -220,7 +220,7 @@ export function McpPanel({ onOpenMcpPage, refreshKey, workspaceRoot }: McpPanelP
                         {server.running ? 'running' : server.error ? 'error' : 'stopped'}
                       </span>
                       {server.tool_count > 0 && (
-                        <span className="text-[10px] font-mono tabular-nums text-ink-muted px-1.5 py-0.5 rounded bg-canvas-hairline flex-shrink-0">
+                        <span className="text-[11px] tabular-nums text-ink-muted flex-shrink-0">
                           {server.tool_count} {server.tool_count === 1 ? 'tool' : 'tools'}
                         </span>
                       )}
@@ -315,7 +315,7 @@ function Spinner({ className = 'w-4 h-4' }: { className?: string }) {
 
 export function McpIcon({ className = 'w-4 h-4' }: { className?: string }) {
   return (
-    <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+    <svg aria-hidden="true" className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
       <path
         strokeLinecap="round"
         strokeLinejoin="round"

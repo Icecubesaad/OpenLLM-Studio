@@ -1,13 +1,17 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { invokeUnpinned } from '../lib/tauriInvoke';
 import { useAppStore } from '../store/appStore';
 import { formatGb, fitRungs, largestFit, memoryBudget } from '../lib/machineFit';
 import type { HardwareInfo } from '../lib/types';
-import { BrandMark } from './brand/BrandMark';
 
 /**
  * First-run setup: welcome, connect a provider key or choose local models,
  * ready. Shows once (localStorage flag) until finished or skipped.
+ *
+ * A single blocking dialog: one flat card over a scrim, a pinned header and
+ * footer, and a scrollable body. Focus is moved in and trapped, the background
+ * is inert, Escape is guarded while input is unsaved or a check is in flight,
+ * and focus returns to the trigger on close.
  */
 
 const ONBOARDING_KEY = 'openllm-onboarding-v1';
@@ -80,8 +84,11 @@ async function checkProviderKey(provider: ProviderId, key: string): Promise<KeyC
 const PRIMARY_BTN =
   'btn-primary px-5 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral';
 const QUIET_BTN =
-  'btn-ghost px-3.5 py-2.5 text-[13.5px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral';
-const H1_BASE = 'font-display text-ink outline-none focus-visible:shadow-none';
+  'btn-ghost min-h-11 px-3.5 text-[13.5px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral';
+const H1_BASE = 'font-display text-ink outline-none';
+
+const FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export function Onboarding({ onFinished, hasProviderKey }: OnboardingProps) {
   const setOpenRouterApiKey = useAppStore((s) => s.setOpenRouterApiKey);
@@ -102,6 +109,7 @@ export function Onboarding({ onFinished, hasProviderKey }: OnboardingProps) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [hardware, setHardware] = useState<HardwareInfo | null>(storedHardware);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
 
   const savedCount = Object.keys(saved).length;
@@ -116,11 +124,61 @@ export function Onboarding({ onFinished, hasProviderKey }: OnboardingProps) {
     return () => { cancelled = true; };
   }, [hardware]);
 
+  // Capture what had focus before the dialog opened and give it back on close.
+  useLayoutEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    return () => {
+      if (previous && document.contains(previous)) previous.focus();
+    };
+  }, []);
+
+  // Make the rest of the application unreachable while the dialog is open.
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    const parent = dialog?.parentElement;
+    if (!dialog || !parent) return;
+    const siblings = Array.from(parent.children).filter((node) => node !== dialog) as HTMLElement[];
+    const hadInert = siblings.map((node) => node.hasAttribute('inert'));
+    siblings.forEach((node) => node.setAttribute('inert', ''));
+    return () => {
+      siblings.forEach((node, index) => {
+        if (!hadInert[index]) node.removeAttribute('inert');
+      });
+    };
+  }, []);
+
   // Move focus to the new step's heading so keyboard and screen-reader users
   // land on the content that just changed.
   useEffect(() => {
     headingRef.current?.focus();
   }, [step]);
+
+  // Keep Tab inside the dialog. The heading is tabIndex=-1, so wrap it too.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const dialog = dialogRef.current;
+      if (!dialog || event.key !== 'Tab') return;
+      const nodes = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE));
+      if (nodes.length === 0) {
+        event.preventDefault();
+        return;
+      }
+      const first = nodes[0];
+      const last = nodes[nodes.length - 1];
+      const index = nodes.indexOf(document.activeElement as HTMLElement);
+      if (event.shiftKey) {
+        if (index <= 0) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (index === -1 || index === nodes.length - 1) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
+  }, []);
 
   const finish = (opts?: { openWizard?: boolean }) => {
     markOnboardingDone();
@@ -131,16 +189,19 @@ export function Onboarding({ onFinished, hasProviderKey }: OnboardingProps) {
     onFinished();
   };
 
+  // Escape closes only when there is no unsaved input and no in-flight check.
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        markOnboardingDone();
-        onFinished();
-      }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (checking || providerKey.trim()) return;
+      event.preventDefault();
+      event.stopPropagation();
+      markOnboardingDone();
+      onFinished();
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onFinished]);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [onFinished, checking, providerKey]);
 
   const saveKey = async () => {
     const key = providerKey.trim();
@@ -195,246 +256,244 @@ export function Onboarding({ onFinished, hasProviderKey }: OnboardingProps) {
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-labelledby="onboarding-heading"
-      className="fixed inset-0 z-[100] overflow-y-auto bg-[var(--scrim)]"
+      className="fixed inset-0 z-[100] flex items-center justify-center overflow-y-auto bg-[var(--scrim)] p-4 sm:p-6"
     >
-      <div className="flex min-h-full items-center justify-center p-4 sm:p-6">
-        <div className="flex max-h-[calc(100vh-48px)] w-full max-w-[720px] flex-col overflow-hidden rounded-2xl border border-hairline-strong bg-canvas-surface text-ink-soft shadow-glow">
-      <header className="relative z-10 flex items-center justify-between px-8 py-5">
-        <div className="flex items-center gap-2.5">
-          <BrandMark size={22} />
-          <span className="text-[13px] font-medium text-ink-muted">OpenLLM Studio</span>
-        </div>
-        <button type="button" onClick={() => finish()} className="btn-ghost focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral">
-          Skip setup
-        </button>
-      </header>
+      <div className="flex max-h-[calc(100vh-48px)] w-full max-w-[720px] flex-col overflow-hidden rounded-[10px] border border-hairline-strong bg-canvas-surface text-ink-soft">
+        <header className="flex shrink-0 items-center justify-between border-b border-hairline px-8 py-4 sm:px-10">
+          <span className="text-[12.5px] font-medium text-ink-muted">OpenLLM Studio</span>
+          <button type="button" onClick={() => finish()} className={QUIET_BTN}>
+            Skip setup
+          </button>
+        </header>
 
-      <main className="relative z-10 flex min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto my-auto w-full max-w-[640px] px-6 pb-12">
-          <div className="panel p-8 sm:p-10">
-            <StepMarker step={step} />
+        <main className="min-h-0 flex-1 overflow-y-auto px-8 py-7 sm:px-10">
+          <StepProgress step={step} />
 
-            {step === 0 && (
-              <div>
-                <h1 id="onboarding-heading" ref={headingRef} tabIndex={-1} className={`${H1_BASE} text-[42px] leading-[1.06]`}>
-                  Run open models on your own computer.
-                </h1>
-                <p className="mt-4 text-[15.5px] leading-relaxed text-ink-muted">
-                  Download open-source models and run them locally, then hand coding tasks to an agent that works inside your project folders. Nothing leaves this computer unless you connect a provider.
+          {step === 0 && (
+            <div className="mx-auto w-full max-w-[60ch]">
+              <h1 id="onboarding-heading" ref={headingRef} tabIndex={-1} className={`${H1_BASE} text-[30px] leading-[1.15]`}>
+                Run open models on your own computer.
+              </h1>
+              <p className="mt-3 text-[14px] leading-relaxed text-ink-muted">
+                Run open models on this computer and hand coding tasks to an agent that works inside your project folders.
+              </p>
+              {machineLine && (
+                <p className="mt-5 border-t border-hairline pt-4 text-[13px] leading-relaxed text-ink-muted">
+                  <span className="text-ink-soft">This computer: </span>
+                  {machineLine}
                 </p>
-                {machineLine && (
-                  <div className="panel-warm mt-6 flex items-start gap-3.5 p-4">
-                    <span className="icon-tile icon-tile-coral">
-                      <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <rect x="7" y="7" width="10" height="10" rx="2" />
-                        <path d="M9.5 3.5v3.5M14.5 3.5v3.5M9.5 17v3.5M14.5 17v3.5M3.5 9.5H7M3.5 14.5H7M17 9.5h3.5M17 14.5h3.5" />
-                      </svg>
-                    </span>
-                    <p className="pt-0.5 text-[14px] leading-relaxed text-ink-soft">
-                      <span className="text-ink-muted">This computer: </span>
-                      {machineLine}
-                    </p>
-                  </div>
-                )}
-                <div className="mt-8 flex flex-wrap items-center gap-4">
-                  <button type="button" onClick={() => setStep(1)} className={`${PRIMARY_BTN} h-12 px-7 text-[14.5px]`}>
-                    Get started
-                  </button>
-                  <span className="text-[13px] text-ink-muted">Takes about a minute.</span>
-                </div>
+              )}
+            </div>
+          )}
+
+          {step === 1 && (
+            <div className="mx-auto w-full max-w-[60ch]">
+              <h1 id="onboarding-heading" ref={headingRef} tabIndex={-1} className={`${H1_BASE} text-[27px] leading-[1.18]`}>
+                How do you want to run models?
+              </h1>
+              <p className="mt-3 text-[14px] leading-relaxed text-ink-muted">You can change this any time in Settings.</p>
+
+              <div role="radiogroup" aria-label="Where models run" className="mt-6 border-y border-hairline">
+                <ChoiceRow
+                  checked={path === 'provider'}
+                  onSelect={() => { setPath('provider'); setError(null); }}
+                  title="Use a provider key"
+                  detail="Connect OpenRouter, Anthropic or OpenAI. Keys are stored encrypted on this computer."
+                />
+                <ChoiceRow
+                  checked={path === 'local'}
+                  onSelect={() => { setPath('local'); setError(null); }}
+                  title="Run a local model"
+                  detail="Download an open model and run it with llama.cpp. Prompts and code stay on this computer."
+                />
               </div>
-            )}
 
-            {step === 1 && (
-              <div>
-                <h1 id="onboarding-heading" ref={headingRef} tabIndex={-1} className={`${H1_BASE} text-[34px] leading-[1.1]`}>
-                  How do you want to run models?
-                </h1>
-                <p className="mt-3 text-[14.5px] leading-relaxed text-ink-muted">You can change this any time in Settings.</p>
-
-                <div role="radiogroup" aria-label="Where models run" className="mt-6 space-y-3">
-                  <ChoiceRow
-                    checked={path === 'provider'}
-                    onSelect={() => { setPath('provider'); setError(null); }}
-                    title="Use a provider key"
-                    detail="Connect OpenRouter, Anthropic or OpenAI. Keys are stored encrypted on this computer."
-                    icon={<path d="M15.5 8.5h.01M21 9a5 5 0 0 1-6.2 4.85L12 16.7H9.5V19H7v2.5H3.5v-3.4l6.6-6.6A5 5 0 1 1 21 9Z" />}
-                  />
-                  <ChoiceRow
-                    checked={path === 'local'}
-                    onSelect={() => { setPath('local'); setError(null); }}
-                    title="Run a local model"
-                    detail="Download an open model and run it with llama.cpp. Prompts and code stay on this computer."
-                    icon={<><rect x="7" y="7" width="10" height="10" rx="2" /><path d="M9.5 3.5v3.5M14.5 3.5v3.5M9.5 17v3.5M14.5 17v3.5M3.5 9.5H7M3.5 14.5H7M17 9.5h3.5M17 14.5h3.5" /></>}
-                  />
-                </div>
-
-                {path === 'provider' && (
-                  <div className="panel-quiet mt-5 p-5">
-                    <div role="radiogroup" aria-label="Provider" className="seg">
-                      {PROVIDERS.map((p) => (
-                        <button
-                          key={p.id}
-                          type="button"
-                          role="radio"
-                          aria-checked={provider === p.id}
-                          onClick={() => { setProvider(p.id); setProviderKey(''); setError(null); setNotice(null); }}
-                          className="seg-item focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
-                        >
-                          {p.name}
-                          {saved[p.id] && <span className="text-[12px] text-signal">connected</span>}
-                        </button>
-                      ))}
-                    </div>
-                    <label htmlFor="onboarding-key" className="mt-5 block text-[13.5px] font-medium text-ink-soft">
-                      {currentProvider.name} API key
-                    </label>
-                    <div className="mt-2 flex gap-2.5">
-                      <input
-                        id="onboarding-key"
-                        type="password"
-                        value={providerKey}
-                        onChange={(e) => { setProviderKey(e.target.value); setError(null); }}
-                        onKeyDown={(e) => { if (e.key === 'Enter') void saveKey(); }}
-                        placeholder={currentProvider.placeholder}
-                        autoComplete="off"
-                        spellCheck={false}
-                        aria-invalid={error ? true : undefined}
-                        aria-describedby={error ? 'onboarding-key-error' : undefined}
-                        className="field min-w-0 flex-1 font-mono text-[13px]"
-                      />
-                      <button type="button" onClick={() => void saveKey()} disabled={checking || !providerKey.trim()} className={PRIMARY_BTN}>
-                        {checking ? 'Checking…' : 'Save key'}
+              {path === 'provider' && (
+                <div className="mt-6">
+                  <div role="radiogroup" aria-label="Provider" className="flex gap-4 border-b border-hairline">
+                    {PROVIDERS.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={provider === p.id}
+                        onClick={() => { setProvider(p.id); setProviderKey(''); setError(null); setNotice(null); }}
+                        className={`-mb-px border-b py-2 text-[13px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral ${
+                          provider === p.id
+                            ? 'border-crail font-medium text-ink'
+                            : 'border-transparent text-ink-muted hover:text-ink'
+                        }`}
+                      >
+                        {p.name}
+                        {saved[p.id] && <span className="ml-1.5 text-[12px] text-signal">connected</span>}
                       </button>
-                    </div>
-                    {error && <p id="onboarding-key-error" role="alert" className="mt-2.5 text-[13px] leading-relaxed text-coral">{error}</p>}
-                    {notice && <p role="status" className="mt-2.5 text-[13px] leading-relaxed text-warning">{notice}</p>}
-                    {!error && !notice && saved[provider] === 'verified' && (
-                      <p role="status" className="mt-2.5 text-[13px] text-signal">{currentProvider.name} key verified and saved.</p>
-                    )}
+                    ))}
                   </div>
-                )}
-
-                {path === 'local' && (
-                  <p className="panel-quiet mt-5 px-5 py-4 text-[13.5px] leading-relaxed text-ink-muted">
-                    {machineLine ?? 'You will pick a model next.'} We will suggest files that fit.
-                  </p>
-                )}
-
-                <div className="mt-8 flex flex-wrap items-center gap-3">
-                  <button type="button" onClick={() => setStep(2)} disabled={!canContinue} className={PRIMARY_BTN}>
-                    Continue
-                  </button>
-                  <button type="button" onClick={() => setStep(0)} className={QUIET_BTN}>
-                    Back
-                  </button>
-                  {!canContinue && <span className="text-[13px] text-ink-muted">Choose an option, or skip setup.</span>}
-                </div>
-              </div>
-            )}
-
-            {step === 2 && (
-              <div>
-                <h1 id="onboarding-heading" ref={headingRef} tabIndex={-1} className={`${H1_BASE} text-[34px] leading-[1.1]`}>
-                  {savedCount > 0 ? 'You’re ready.' : 'One more step: add a model.'}
-                </h1>
-                <dl className="mt-6 space-y-2.5 text-[13.5px]">
-                  <SummaryRow done={savedCount > 0} label="Provider keys" value={savedCount > 0 ? PROVIDERS.filter((p) => saved[p.id]).map((p) => p.name).join(', ') : 'None connected'} />
-                  <SummaryRow done={false} label="Local models" value={savedCount > 0 && path !== 'local' ? 'Add one any time from Models' : 'Not downloaded yet'} />
-                  <SummaryRow done label="Key storage" value="Encrypted on this computer" />
-                </dl>
-                <p className="mt-6 text-[14.5px] leading-relaxed text-ink-muted">
-                  {savedCount > 0
-                    ? 'Open a project folder to hand the agent a task, or start a chat.'
-                    : 'The agent and chat need a model on this computer. We will suggest ones that fit.'}
-                </p>
-                <div className="mt-8 flex flex-wrap items-center gap-3">
-                  {savedCount > 0 ? (
-                    <button type="button" onClick={() => finish()} className={`${PRIMARY_BTN} h-12 px-7 text-[14.5px]`}>
-                      Open Studio
+                  <label htmlFor="onboarding-key" className="mt-5 block text-[13.5px] font-medium text-ink-soft">
+                    {currentProvider.name} API key
+                  </label>
+                  <div className="mt-2 flex gap-2.5">
+                    <input
+                      id="onboarding-key"
+                      type="password"
+                      value={providerKey}
+                      onChange={(e) => { setProviderKey(e.target.value); setError(null); }}
+                      onKeyDown={(e) => { if (e.key === 'Enter') void saveKey(); }}
+                      placeholder={currentProvider.placeholder}
+                      autoComplete="off"
+                      spellCheck={false}
+                      aria-invalid={error ? true : undefined}
+                      aria-describedby={error ? 'onboarding-key-error' : undefined}
+                      className="field min-w-0 flex-1 font-mono text-[13px]"
+                    />
+                    <button type="button" onClick={() => void saveKey()} disabled={checking || !providerKey.trim()} className={PRIMARY_BTN}>
+                      {checking ? 'Checking…' : 'Save key'}
                     </button>
-                  ) : (
-                    <>
-                      <button type="button" onClick={() => finish({ openWizard: true })} className={`${PRIMARY_BTN} h-12 px-7 text-[14.5px]`}>
-                        Add a model
-                      </button>
-                      <button type="button" onClick={() => finish()} className={QUIET_BTN}>
-                        Open Studio
-                      </button>
-                    </>
+                  </div>
+                  {error && <p id="onboarding-key-error" role="alert" className="mt-2.5 text-[13px] leading-relaxed text-coral">{error}</p>}
+                  {notice && <p role="status" className="mt-2.5 text-[13px] leading-relaxed text-warning">{notice}</p>}
+                  {!error && !notice && saved[provider] === 'verified' && (
+                    <p role="status" className="mt-2.5 text-[13px] text-signal">{currentProvider.name} key verified and saved.</p>
                   )}
-                  <button type="button" onClick={() => setStep(1)} className={QUIET_BTN}>
-                    Back
-                  </button>
                 </div>
-              </div>
-            )}
-          </div>
-        </div>
-      </main>
-        </div>
+              )}
+
+              {path === 'local' && (
+                <p className="mt-6 border-t border-hairline pt-4 text-[13.5px] leading-relaxed text-ink-muted">
+                  {machineLine ?? 'You will pick a model next.'} We will suggest files that fit.
+                </p>
+              )}
+            </div>
+          )}
+
+          {step === 2 && (
+            <div className="mx-auto w-full max-w-[60ch]">
+              <h1 id="onboarding-heading" ref={headingRef} tabIndex={-1} className={`${H1_BASE} text-[27px] leading-[1.18]`}>
+                {savedCount > 0 ? 'You’re ready.' : 'One more step: add a model.'}
+              </h1>
+              <dl className="mt-6 border-t border-hairline">
+                <SummaryRow done={savedCount > 0} label="Provider keys" value={savedCount > 0 ? PROVIDERS.filter((p) => saved[p.id]).map((p) => p.name).join(', ') : 'None connected'} />
+                <SummaryRow done={false} label="Local models" value={savedCount > 0 && path !== 'local' ? 'Add one any time from Models' : 'Not downloaded yet'} />
+                <SummaryRow done label="Key storage" value="Encrypted on this computer" />
+              </dl>
+              <p className="mt-6 text-[14px] leading-relaxed text-ink-muted">
+                {savedCount > 0
+                  ? 'Open a project folder to hand the agent a task, or start a chat.'
+                  : 'The agent and chat need a model on this computer. We will suggest ones that fit.'}
+              </p>
+            </div>
+          )}
+        </main>
+
+        <footer className="flex shrink-0 flex-wrap items-center gap-3 border-t border-hairline px-8 py-4 sm:px-10">
+          {step === 0 && (
+            <>
+              <button type="button" onClick={() => setStep(1)} className={`${PRIMARY_BTN} h-11 px-6 text-[14px]`}>
+                Get started
+              </button>
+            </>
+          )}
+          {step === 1 && (
+            <>
+              <button type="button" onClick={() => setStep(2)} disabled={!canContinue} className={PRIMARY_BTN}>
+                Continue
+              </button>
+              <button type="button" onClick={() => setStep(0)} className={QUIET_BTN}>
+                Back
+              </button>
+              {!canContinue && <span className="text-[12.5px] text-ink-muted">Choose an option, or skip setup.</span>}
+            </>
+          )}
+          {step === 2 && (
+            <>
+              {savedCount > 0 ? (
+                <button type="button" onClick={() => finish()} className={`${PRIMARY_BTN} h-11 px-6 text-[14px]`}>
+                  Open Studio
+                </button>
+              ) : (
+                <>
+                  <button type="button" onClick={() => finish({ openWizard: true })} className={`${PRIMARY_BTN} h-11 px-6 text-[14px]`}>
+                    Add a model
+                  </button>
+                  <button type="button" onClick={() => finish()} className={QUIET_BTN}>
+                    Open Studio
+                  </button>
+                </>
+              )}
+              <button type="button" onClick={() => setStep(1)} className={QUIET_BTN}>
+                Back
+              </button>
+            </>
+          )}
+        </footer>
       </div>
     </div>
   );
 }
 
-function StepMarker({ step }: { step: Step }) {
+function StepProgress({ step }: { step: Step }) {
   return (
-    <div className="mb-7 flex items-center gap-3">
-      <div className="flex gap-1.5" aria-hidden="true">
-        {[0, 1, 2].map((i) => (
-          <span key={i} className={`h-1.5 w-9 rounded-full transition-colors ${i <= step ? 'bg-coral shadow-[0_0_10px_coral-tint]' : 'bg-canvas-hairline'}`} />
-        ))}
+    <div className="mb-7" role="group" aria-label={`Step ${step + 1} of 3`}>
+      <div className="flex items-center gap-3">
+        <span className="shrink-0 text-[12px] font-medium tabular-nums text-ink-muted">Step {step + 1} of 3</span>
+        <div className="flex flex-1 gap-1.5" aria-hidden="true">
+          {[0, 1, 2].map((index) => (
+            <span key={index} className={`h-px flex-1 ${index <= step ? 'bg-crail' : 'bg-hairline'}`} />
+          ))}
+        </div>
       </div>
-      <span className="text-[13px] text-ink-muted">Step {step + 1} of 3</span>
     </div>
   );
 }
 
-function ChoiceRow({ checked, onSelect, title, detail, icon }: { checked: boolean; onSelect: () => void; title: string; detail: string; icon: ReactNode }): ReactNode {
+function ChoiceRow({ checked, onSelect, title, detail }: { checked: boolean; onSelect: () => void; title: string; detail: string }): ReactNode {
   return (
     <button
       type="button"
       role="radio"
       aria-checked={checked}
       onClick={onSelect}
-      className={`flex w-full items-start gap-4 rounded-2xl border p-4 text-left transition-[background-color,border-color,box-shadow] duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral ${
-        checked
-          ? 'border-coral-tint bg-coral-tint shadow-[0_0_0_3px_coral-tint]'
-          : 'border-canvas-hairline bg-canvas-hairline hover:border-canvas-hairline-strong hover:bg-canvas-hairline'
+      className={`flex w-full items-start gap-3.5 border-b border-hairline px-1 py-3.5 text-left transition-colors last:border-b-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral ${
+        checked ? 'bg-canvas-elevated' : 'hover:bg-canvas-raised'
       }`}
     >
-      <span className={`icon-tile ${checked ? 'icon-tile-coral' : ''}`}>
-        <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          {icon}
-        </svg>
-      </span>
       <span className="min-w-0 flex-1">
-        <span className="block text-[15px] font-medium text-ink">{title}</span>
-        <span className="mt-1 block text-[13.5px] leading-relaxed text-ink-muted">{detail}</span>
+        <span className="block text-[14.5px] font-medium text-ink">{title}</span>
+        <span className="mt-1 block text-[13px] leading-relaxed text-ink-muted">{detail}</span>
       </span>
-      <span className={`mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-colors ${checked ? 'border-coral bg-coral' : 'border-hairline-strong'}`} aria-hidden="true">
+      <span
+        className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${checked ? 'border-accent-crail bg-accent-crail' : 'border-hairline-strong'}`}
+        aria-hidden="true"
+      >
         {checked && (
-          <svg className="h-3 w-3 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={3.2} strokeLinecap="round" strokeLinejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
+          <svg className="h-2.5 w-2.5 text-accent-ink" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={3.2} strokeLinecap="round" strokeLinejoin="round">
+            <path d="M5 12.5l4.5 4.5L19 7.5" />
+          </svg>
         )}
       </span>
     </button>
   );
 }
 
-function SummaryRow({ label, value, done }: { label: string; value: string; done: boolean }) {
+function SummaryRow({ label, value, done }: { label: string; value: string; done: boolean }): ReactNode {
   return (
-    <div className="panel-quiet flex items-center gap-3.5 px-4 py-3">
-      <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${done ? 'bg-canvas-elevated text-signal' : 'bg-canvas-hairline text-ink-muted'}`} aria-hidden="true">
-        {done ? (
-          <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round" strokeLinejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
-        ) : (
-          <span className="h-1.5 w-1.5 rounded-full bg-current" />
-        )}
-      </span>
+    <div className="flex items-center gap-3 border-b border-hairline py-3 text-[13.5px]">
+      <svg
+        className={`h-4 w-4 shrink-0 ${done ? 'text-signal' : 'text-ink-faint'}`}
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={done ? 2.2 : 1.4}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        {done ? <path d="M5 12.5l4.5 4.5L19 7.5" /> : <circle cx="12" cy="12" r="7.5" />}
+      </svg>
       <dt className="text-ink-muted">{label}</dt>
       <dd className="ml-auto text-right text-ink">{value}</dd>
     </div>

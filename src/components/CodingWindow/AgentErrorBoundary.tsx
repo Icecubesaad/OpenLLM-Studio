@@ -48,32 +48,27 @@ export class AgentErrorBoundary extends React.Component<AgentErrorBoundaryProps,
     if (this.state.hasError) {
       return (
         <div role="alert" className="flex flex-col items-center justify-center h-full bg-canvas p-8">
-          <div className="panel max-w-md text-center space-y-4 p-8">
-            <div className="w-12 h-12 mx-auto rounded-full bg-coral/20 flex items-center justify-center">
-              <svg className="w-6 h-6 text-coral" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L4.082 16.5c-.77.833.192 2.5 1.732 2.5z" />
-              </svg>
-            </div>
-            <h2 className="font-display text-[26px] font-semibold text-ink">Something went wrong</h2>
-            <p className="text-[14px] text-ink-muted leading-relaxed">
+          <div className="w-full max-w-md text-center">
+            <h2 className="font-display text-[22px] text-ink">Something went wrong</h2>
+            <p className="mt-3 border-t border-hairline pt-4 text-[14px] text-ink-muted leading-relaxed">
               The coding agent encountered an unexpected error. Your session data is preserved.
             </p>
             {this.state.error && (
-              <pre className="text-[12px] text-ink-muted bg-canvas-inset rounded-xl p-3 text-left overflow-auto max-h-[120px] border border-canvas-hairline">
+              <pre className="mt-4 text-[12px] text-ink-muted bg-canvas-inset rounded-md p-3 text-left overflow-auto max-h-[120px] border border-hairline">
                 {this.state.error.message}
               </pre>
             )}
-            <div className="flex items-center justify-center gap-2">
+            <div className="mt-6 flex items-center justify-center gap-2">
               <button
                 onClick={this.handleReload}
-                className="btn-primary click-scale"
+                className="btn-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral"
               >
                 Reload
               </button>
               <button
                 onClick={() => void this.handleSendReport()}
                 disabled={this.state.reportStatus === 'sending'}
-                className="btn-secondary click-scale"
+                className="btn-secondary focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
               >
                 {this.state.reportStatus === 'sending'
                   ? 'Sending…'

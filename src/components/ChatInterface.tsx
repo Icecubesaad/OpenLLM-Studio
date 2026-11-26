@@ -5,13 +5,20 @@ import { sendChatMessage, stopChatGeneration, createConversation, updateConversa
 import { MessageList } from './MessageList';
 import { ChatInput } from './ChatInput';
 import { ErrorBanner } from './ErrorBanner';
-import { ChatEngineStrip } from './ChatEngineStrip';
 import type { Conversation, InferenceMetrics, Message } from '../lib/types';
 import { useAppStore } from '../store/appStore';
-import { detectProvider, type ModelOption } from '../lib/modelOptions';
+import { detectProvider, getModelDisplayName, type ModelOption, type ModelProvider } from '../lib/modelOptions';
+import { parseQuantizationType } from '../lib/utils';
 import { NEW_CHAT_ID } from '../pages/ChatPage';
 
 const STATUS_LABEL = 'Thinking…';
+
+/** Short factual capabilities, not composer controls. */
+const CHAT_CAPABILITIES = [
+  'Runs on this computer',
+  'Signed receipts',
+  'Local or cloud models',
+];
 
 interface ChatInterfaceProps {
   dbPath: string;
@@ -159,7 +166,7 @@ export function ChatInterface({
 
     const modelNameForSend = selectedModel || availableModels[0] || '';
     if (!modelNameForSend) {
-      setError('Still getting your models ready — if this persists, pick one from the Model Library.');
+      setError('Still getting your models ready. If this persists, pick one from the Model Library.');
       return;
     }
 
@@ -192,7 +199,7 @@ export function ChatInterface({
         conversationId = created.id;
         modelName = created.model_name || modelName;
         didMaterialize = true;
-        // Tokens arrive with this real id — lock the listener onto it and do not
+        // Tokens arrive with this real id; lock the listener onto it and do not
         // let prop-driven re-renders overwrite it while streaming.
         activeSendIdRef.current = conversationId;
         conversationIdRef.current = conversationId;
@@ -250,7 +257,7 @@ export function ChatInterface({
       if (shouldUpdateTitle) {
         const newTitle = content.slice(0, 50) + (content.length > 50 ? '...' : '');
         try {
-          // Always update via the real conversation id — parent patchConversation
+          // Always update via the real conversation id; parent patchConversation
           // no-ops while still on the NEW_CHAT_ID sentinel.
           await updateConversation(dbPath, resolvedConversationId, modelName, newTitle);
         } catch (titleErr) {
@@ -389,24 +396,26 @@ export function ChatInterface({
 
   if (availableModels.length === 0 && !(modelOptions && modelOptions.length > 0)) {
     return (
-      <div className="flex h-full items-center justify-center bg-canvas">
-        <div className="max-w-md px-6">
-          <h2 className="font-display text-[28px] leading-tight text-ink">Chat needs a model</h2>
-          <p className="mt-3 text-[14px] leading-relaxed text-ink-muted">
-            Download an open model to run on this computer, or connect a provider key in Settings. If you just added one, give it a moment to appear.
+      <div className="flex h-full items-center justify-center bg-canvas px-6">
+        <div className="w-full max-w-[520px] text-center">
+          <h2 className="text-[24px] font-semibold leading-snug tracking-[-0.02em] text-ink">
+            Chat needs a model
+          </h2>
+          <p className="mx-auto mt-3 max-w-[48ch] text-[14px] leading-relaxed text-ink-muted">
+            Download an open model to run on this computer, or connect a provider key in Settings.
           </p>
-          <div className="mt-6 flex items-center gap-3">
+          <div className="mt-7 flex flex-wrap items-center justify-center gap-x-7 gap-y-3 border-t border-canvas-hairline pt-6">
             <button
               type="button"
               onClick={() => window.dispatchEvent(new CustomEvent('navigate-to-library'))}
-              className="rounded-[10px] bg-coral px-4 py-2.5 text-[13px] font-medium text-ink transition-colors hover:bg-coral-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral"
+              className="rounded-[8px] bg-coral px-4 py-2.5 text-[13px] font-semibold text-canvas transition-colors hover:bg-coral-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral"
             >
               Add a model
             </button>
             <button
               type="button"
               onClick={() => window.dispatchEvent(new CustomEvent('navigate-to-settings'))}
-              className="rounded-[10px] px-3 py-2.5 text-[13px] text-ink-muted transition-colors hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+              className="text-[13px] text-ink-muted transition-colors hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
             >
               Open settings
             </button>
@@ -417,7 +426,9 @@ export function ChatInterface({
   }
 
   const selectedProvider = modelOptions?.find((m) => m.id === selectedModel)?.provider ?? detectProvider(selectedModel);
-  const engineStrip = <ChatEngineStrip modelId={selectedModel} provider={selectedProvider} metrics={currentMetrics} />;
+  const engineStrip = (
+    <ChatTelemetryLine modelId={selectedModel} provider={selectedProvider} metrics={currentMetrics} />
+  );
 
   if (messages.length === 0 && !isStreaming) {
     const privacyLine =
@@ -425,19 +436,26 @@ export function ChatInterface({
         ? 'Runs on this computer. Your messages are not sent anywhere.'
         : 'Messages are sent to the provider you picked. Choose a local model to keep them on this computer.';
     return (
-      <div className="flex h-full flex-col bg-canvas">
+      <div className="flex h-full min-h-0 flex-col overflow-hidden bg-canvas">
         {error && (
           <div className="mx-auto w-full max-w-3xl p-4">
             <ErrorBanner message={error} onRetry={undefined} onDismiss={() => setError(null)} />
           </div>
         )}
-        <div className="flex flex-1 flex-col justify-center px-6 pb-[8vh]">
+        <div className="flex flex-1 flex-col justify-center px-6 py-8">
           <div className="mx-auto w-full max-w-3xl">
-            <div className="px-1">
-              <h1 className="font-display text-[28px] leading-tight text-ink">New chat</h1>
-              <p className="mt-1.5 text-[14px] text-ink-muted">{privacyLine}</p>
+            <div>
+              <h1 className="text-[30px] font-semibold leading-tight tracking-[-0.025em] text-ink">What would you like to know?</h1>
+              <p className="mt-2 text-[13px] text-ink-muted">{privacyLine}</p>
             </div>
-            <div className="mt-5">
+            <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-canvas-hairline pt-5" aria-label="Chat capabilities">
+              {CHAT_CAPABILITIES.map((capability) => (
+                <span key={capability} className="rounded-[6px] border border-canvas-hairline px-2.5 py-1 text-[12.5px] font-medium text-ink-muted">
+                  {capability}
+                </span>
+              ))}
+            </div>
+            <div className="mt-6">
               <ChatInput
                 onSend={handleSend}
                 onStop={handleStop}
@@ -449,10 +467,10 @@ export function ChatInterface({
                 onModelChange={handleModelChange}
                 engineStrip={engineStrip}
                 quickActions={[
-                  { label: 'Explain a concept', prompt: 'Explain ' },
-                  { label: 'Write a function', prompt: 'Write a function that ' },
-                  { label: 'Summarize text', prompt: 'Summarize the following:\n\n' },
-                  { label: 'Draft an email', prompt: 'Draft an email to ' },
+                  { label: 'Explain a concept', prompt: 'Explain ', description: 'Break down an idea in plain language.' },
+                  { label: 'Write a function', prompt: 'Write a function that ', description: 'Draft code for a specific task.' },
+                  { label: 'Summarize text', prompt: 'Summarize the following:\n\n', description: 'Condense a document into key points.' },
+                  { label: 'Draft an email', prompt: 'Draft an email to ', description: 'Write a clear, concise message.' },
                 ]}
                 position="center"
               />
@@ -464,7 +482,7 @@ export function ChatInterface({
   }
 
   return (
-    <div className="flex h-full flex-col bg-canvas">
+    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-canvas">
       {error && (
         <div className="mx-auto w-full max-w-3xl p-4">
           <ErrorBanner
@@ -495,6 +513,55 @@ export function ChatInterface({
         isGenerating={isStreaming}
         engineStrip={engineStrip}
       />
+    </div>
+  );
+}
+
+/** Composer footer telemetry. Labelled cells sit in separate hairline columns. */
+function ChatTelemetryLine({
+  modelId,
+  provider,
+  metrics,
+}: {
+  modelId: string;
+  provider: ModelProvider;
+  metrics?: InferenceMetrics | null;
+}) {
+  if (!modelId) return null;
+
+  const rawQuant = provider === 'local' ? parseQuantizationType(modelId) : null;
+  const normalize = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const quant = rawQuant && !normalize(modelId).includes(normalize(rawQuant)) ? rawQuant : null;
+  const cells: Array<{ label: string; value: string }> = [];
+  if (quant) cells.push({ label: 'Quantization', value: quant });
+  if (metrics && metrics.tokens_per_second > 0) cells.push({ label: 'Speed', value: `${metrics.tokens_per_second.toFixed(1)} tok/s` });
+
+  const providerLabel: Record<ModelProvider, string> = {
+    local: 'On this computer',
+    openrouter: 'Via OpenRouter',
+    openai: 'Via OpenAI',
+    claude: 'Via Anthropic',
+  };
+
+  return (
+    <div
+      className="flex min-w-0 items-stretch font-mono text-[11px] tabular-nums text-ink-faint"
+      aria-label="Active model"
+    >
+      <div className="min-w-0 border-l border-canvas-hairline pl-2.5">
+        <span className="block text-[12px] text-ink-muted">Model</span>
+        <span className="block truncate text-ink-soft" title={modelId}>{getModelDisplayName(modelId)}</span>
+      </div>
+      <div className="shrink-0 border-l border-canvas-hairline pl-2.5">
+        <span className="block text-[12px] text-ink-muted">Provider</span>
+        <span className="block text-ink-soft">{providerLabel[provider]}</span>
+      </div>
+      {cells.map((cell) => (
+        <div key={cell.label} className="shrink-0 border-l border-canvas-hairline pl-2.5">
+          <span className="block text-[12px] text-ink-muted">{cell.label}</span>
+          <span className="block text-ink-soft">{cell.value}</span>
+        </div>
+      ))}
     </div>
   );
 }

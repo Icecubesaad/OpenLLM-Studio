@@ -257,7 +257,7 @@ export function parsePlanFromMarkdown(content: string): PlanState | null {
 
 function PlanIcon({ className = 'w-4 h-4' }: { className?: string }) {
   return (
-    <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+    <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5} aria-hidden="true">
       <path
         strokeLinecap="round"
         strokeLinejoin="round"

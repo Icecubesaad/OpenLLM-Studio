@@ -73,7 +73,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
               Your data is safe. Try again, and send a report if it keeps happening.
             </p>
             {this.state.error && (
-              <pre className="max-h-[120px] overflow-auto whitespace-pre-wrap break-words rounded-[10px] border border-canvas-hairline bg-canvas-inset p-3 font-mono text-[11px] text-ink-muted">
+              <pre className="max-h-[120px] overflow-auto whitespace-pre-wrap break-words rounded-md border border-hairline bg-canvas-inset p-3 font-mono text-[11px] text-ink-muted">
                 {this.state.error.message}
               </pre>
             )}
@@ -81,7 +81,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
               <button
                 type="button"
                 onClick={this.handleReload}
-                className="rounded-[10px] bg-coral px-4 py-2 text-[13px] font-medium text-ink transition-colors hover:bg-coral-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral"
+                className="btn-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral"
               >
                 Try again
               </button>
@@ -89,7 +89,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
                 type="button"
                 onClick={() => void this.handleSendReport()}
                 disabled={this.state.reportStatus === 'sending'}
-                className="rounded-[10px] border border-canvas-hairline-strong px-4 py-2 text-[13px] text-ink-soft transition-colors hover:bg-canvas-hairline disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+                className="btn-secondary disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
               >
                 {this.state.reportStatus === 'sending'
                   ? 'Sending…'
@@ -103,7 +103,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
                 <button
                   type="button"
                   onClick={this.handleHardReload}
-                  className="rounded-[10px] border border-canvas-hairline-strong px-4 py-2 text-[13px] text-ink-soft transition-colors hover:bg-canvas-hairline focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+                  className="btn-secondary focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                 >
                   Reload app
                 </button>

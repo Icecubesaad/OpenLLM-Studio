@@ -63,7 +63,7 @@ export function ModelLibraryPage({ active = true }: ModelLibraryPageProps) {
         <button
           type="button"
           onClick={() => setShowWizard(true)}
-          className="shrink-0 rounded-[10px] border border-canvas-hairline-strong px-4 py-2.5 text-[13px] font-medium text-ink transition-colors hover:bg-canvas-elevated focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+          className="btn-primary shrink-0 h-10 rounded-lg px-5 text-[13px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral"
         >
           Recommend a model
         </button>

@@ -255,7 +255,7 @@ export function CompliancePassportPanel() {
         ) : <StatusPill>Not verified yet</StatusPill>
       ) : <StatusPill>Not generated</StatusPill>}
     >
-      <Notice tone="info" title="What this is — and isn’t">{DISCLAIMER}</Notice>
+      <Notice tone="info" title="What this is, and isn’t">{DISCLAIMER}</Notice>
 
       <div className="mt-4">{controls}</div>
       {evidenceControls}
@@ -308,7 +308,7 @@ export function CompliancePassportPanel() {
           <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-ink-faint">
             <span>Generated {formatTimestamp(typeof parsed?.generated_at === 'string' ? parsed.generated_at : null)}</span>
             {typeof parsed?.signing_public_key === 'string' && (
-              <span className="font-mono" title={parsed.signing_public_key}>key {shortHash(parsed.signing_public_key, 12, 8)}</span>
+              <span title={parsed.signing_public_key}>key <span className="font-mono">{shortHash(parsed.signing_public_key, 12, 8)}</span></span>
             )}
             <span>{raw.length.toLocaleString()} characters of signed JSON</span>
           </div>

@@ -55,9 +55,9 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
   const lastAutoFetchKeyRef = useRef<string | null>(null);
 
   const useCaseDescriptions = {
-    coding: 'Optimized for code generation, refactoring, and technical tasks',
-    chat: 'Best for conversational AI and general-purpose interactions',
-    agents: 'Specialized for tool-calling and autonomous task execution',
+    coding: 'Code generation and technical tasks',
+    chat: 'Everyday chat and questions',
+    agents: 'Tool use and autonomous tasks',
   };
 
   const availableMemory = useMemo(
@@ -142,7 +142,7 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
       setWizardStage(null);
       setDownloading(false);
       setActiveDownloadModelName(null);
-      addToast('Your model is ready — find it in My Library or start a chat.', 'success');
+      addToast('Your model is ready. Find it in My Library or start a chat.', 'success');
       // Close only AFTER success — the wizard stays up during the whole
       // download so the step-5 progress UI is actually visible.
       onClose?.();
@@ -248,14 +248,14 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
       setActiveDownloadModelName(null);
       const errorMsg = String(error);
       if (errorMsg.includes('TLS handshake timeout') || errorMsg.includes('timeout')) {
-        addToast('The connection dropped — try again and the download picks up where it stopped.', 'error');
+        addToast('The connection dropped. Try again and the download picks up where it stopped.', 'error');
       } else {
         addToast(`Download did not start: ${errorMsg}. Check your connection and try again.`, 'error');
       }
     }
   };
 
-  const stepLabels = ['Hardware', 'Use case', 'Model', 'Quantization', 'Download'];
+  const stepLabels = ['Hardware', 'Use case', 'Model', 'File', 'Download'];
 
   return (
     <div className="space-y-8">
@@ -265,8 +265,8 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
           <div key={s} className="flex items-center flex-1 last:flex-none">
             <div className="flex flex-col items-start gap-1.5">
               <div className={`w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-mono transition-all ${
-                step > s ? 'bg-[rgba(184, 184, 184,0.12)] text-signal'
-                : step === s ? 'bg-coral text-ink shadow-[0_0_12px_coral-tint]'
+                step > s ? 'bg-canvas-elevated text-ink'
+                : step === s ? 'bg-coral text-ink'
                 : 'bg-canvas-elevated text-ink-faint'
               }`}>
                 {step > s ? (
@@ -280,7 +280,7 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
               </span>
             </div>
             {s < 5 && (
-              <div className={`flex-1 h-px mx-3 mb-5 transition-colors ${step > s ? 'bg-signal/40' : 'bg-canvas-elevated'}`} />
+              <div className={`flex-1 h-px mx-3 mb-5 transition-colors ${step > s ? 'bg-ink-soft' : 'bg-canvas-elevated'}`} />
             )}
           </div>
         ))}
@@ -290,8 +290,8 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
       {step === 1 && (
         <div className="space-y-5">
           <div>
-            <h3 className="font-display text-xl tracking-display text-ink-soft">Hardware scan</h3>
-            <p className="text-[13px] text-ink-muted mt-1">Detecting your system specifications</p>
+            <h3 className="font-display text-xl tracking-display text-ink-soft">Hardware</h3>
+            <p className="text-[13px] text-ink-muted mt-1">What this computer can run.</p>
           </div>
 
           {isDetecting ? (
@@ -300,17 +300,25 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
               <p className="text-[13px] text-ink-muted mt-4">Detecting hardware…</p>
             </div>
           ) : hardwareInfo ? (
-            <div className="bg-canvas-surface rounded-xl border border-canvas-hairline divide-y divide-canvas-hairline px-5">
-              <StatRow label="GPU" value={hardwareInfo.gpu_name} />
-              <StatRow label="VRAM" value={`${hardwareInfo.vram_gb.toFixed(1)} GB`} />
-              <StatRow label="System RAM" value={`${hardwareInfo.ram_gb.toFixed(1)} GB`} />
-              <StatRow label="CPU cores" value={hardwareInfo.cpu_cores} />
+            <div>
+              <p role="status" className="mb-3 flex items-center gap-2 text-[12px] text-ink">
+                <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5} aria-hidden="true">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                </svg>
+                Hardware detected
+              </p>
+              <div className="border-y border-canvas-hairline divide-y divide-canvas-hairline px-5">
+                <StatRow label="GPU" value={hardwareInfo.gpu_name} />
+                <StatRow label="VRAM" value={`${hardwareInfo.vram_gb.toFixed(1)} GB`} />
+                <StatRow label="System RAM" value={`${hardwareInfo.ram_gb.toFixed(1)} GB`} />
+                <StatRow label="CPU cores" value={hardwareInfo.cpu_cores} />
+              </div>
             </div>
           ) : (
             <div className="bg-canvas-surface rounded-xl border border-coral-tint p-6 text-center">
               <p className="text-sm text-coral mb-3">Failed to detect hardware</p>
               <button onClick={redetect} disabled={isDetecting} className="px-4 py-2 bg-coral hover:bg-coral-strong text-ink rounded-lg text-xs font-medium transition-colors disabled:opacity-40">
-                {isDetecting ? 'Detecting…' : 'Retry detection'}
+                Retry detection
               </button>
             </div>
           )}
@@ -331,8 +339,8 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
       {step === 2 && (
         <div className="space-y-5">
           <div>
-            <h3 className="font-display text-xl tracking-display text-ink-soft">Select use case</h3>
-            <p className="text-[13px] text-ink-muted mt-1">What will you primarily use this model for?</p>
+            <h3 className="font-display text-xl tracking-display text-ink-soft">Use case</h3>
+            <p className="text-[13px] text-ink-muted mt-1">What will this model do?</p>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -374,7 +382,7 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
         <div className="space-y-5">
           <div>
             <h3 className="font-display text-xl tracking-display text-ink-soft">Recommended models</h3>
-            <p className="text-[13px] text-ink-muted mt-1">Ranked for your hardware and use case</p>
+            <p className="text-[13px] text-ink-muted mt-1">Ranked for this computer and use case.</p>
           </div>
 
           {loadingRecs ? (
@@ -426,11 +434,20 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
           ) : (
             <div className="bg-canvas-surface rounded-xl border border-canvas-hairline p-8 text-center">
               <p className="text-sm text-ink-soft font-medium mb-2">No recommendations yet</p>
-              <p className="text-xs text-ink-muted font-mono mb-4">Click below to get AI-powered recommendations.</p>
+              <p className="text-xs text-ink-muted mb-4">Get suggestions for this computer.</p>
               <button onClick={() => { lastAutoFetchKeyRef.current = null; void fetchRecommendations(); }} className="px-4 py-2 bg-coral hover:bg-coral-strong text-ink rounded-lg text-xs font-medium transition-colors">
                 Get recommendations
               </button>
             </div>
+          )}
+
+          {recommendations.length > 0 && (
+            <p className="text-[12px] leading-relaxed text-ink-muted">
+              {recommendations.length} models in scope.{' '}
+              {selectedModel
+                ? `${selectedModel.estimated_memory_gb.toFixed(1)} GB estimated memory for ${selectedModel.model_name}.`
+                : 'Select a model to see its estimated size.'}
+            </p>
           )}
 
           <div className="flex justify-between">
@@ -452,8 +469,8 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
       {step === 4 && selectedModel && (
         <div className="space-y-5">
           <div>
-            <h3 className="font-display text-xl tracking-display text-ink-soft">Select quantization</h3>
-            <p className="text-[13px] text-ink-muted mt-1">Real GGUF files from Hugging Face for {selectedModel.model_name}</p>
+            <h3 className="font-display text-xl tracking-display text-ink-soft">Pick a file</h3>
+            <p className="text-[13px] text-ink-muted mt-1">GGUF files for {selectedModel.model_name}.</p>
           </div>
 
           {loadingFiles ? (
@@ -505,7 +522,7 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
           ) : (
             <div className="bg-canvas-surface rounded-xl border border-canvas-hairline p-8 text-center">
               <p className="text-sm text-ink-soft font-medium mb-2">No GGUF files found</p>
-              <p className="text-xs text-ink-muted font-mono">This repo does not currently expose downloadable GGUF files.</p>
+              <p className="text-xs text-ink-muted">This repo has no downloadable GGUF files.</p>
             </div>
           )}
 
@@ -528,24 +545,24 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
       {step === 5 && selectedModel && selectedFile && (
         <div className="space-y-5">
           <div>
-            <h3 className="font-display text-xl tracking-display text-ink-soft">Download & deploy</h3>
-            <p className="text-[13px] text-ink-muted mt-1">Ready to download the exact file you selected</p>
+            <h3 className="font-display text-xl tracking-display text-ink-soft">Download</h3>
+            <p className="text-[13px] text-ink-muted mt-1">Ready to download the file you picked.</p>
           </div>
 
-          <div className="bg-canvas-surface rounded-xl border border-canvas-hairline p-5">
-            <h4 className="text-sm font-medium text-ink-soft mb-4">Selected configuration</h4>
-            <div className="divide-y divide-canvas-hairline">
+          <div className="min-w-0">
+            <h4 className="text-[13px] font-medium text-ink">Selected configuration</h4>
+            <div className="mt-3 divide-y divide-canvas-hairline border-y border-canvas-hairline">
               <StatRow label="Model" value={selectedModel.model_name} />
               <StatRow label="Repository" value={selectedModel.repo_id} />
               <StatRow label="Quantization" value={selectedFile.quantization || 'Unknown'} />
               <StatRow label="File size" value={formatFileSizeGb(selectedFile.size)} />
               <StatRow label="Estimated RAM" value={`${selectedFile.estimated_ram_gb.toFixed(1)} GB`} />
-              <StatRow label="AI recommended" value={selectedModel.quantization || 'No preferred quantization'} />
+              <StatRow label="Preferred file" value={selectedModel.quantization || 'None'} />
               <StatRow label="Selected file" value={selectedFile.filename} />
             </div>
 
             {downloading && downloadProgress && (
-              <div className="mt-5 pt-5 border-t border-canvas-hairline space-y-2">
+              <div className="mt-4 space-y-2 border-b border-canvas-hairline pb-4">
                 <div className="flex justify-between text-xs">
                   <span className={downloadProgress.status.startsWith('Error:') ? 'text-coral' : 'text-ink-muted'}>
                     {downloadProgress.status}

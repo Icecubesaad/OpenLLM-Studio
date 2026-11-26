@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { CustomTitleBar } from '../components/CustomTitleBar';
 import { HardwareInfoSection } from '../components/HardwareInfoSection';
 import { OptimizationSettingsSection } from '../components/OptimizationSettingsSection';
@@ -30,7 +30,7 @@ import { NoLicenseTaxCalculator } from '../components/Enterprise/NoLicenseTaxCal
 import { StarterKitsPanel } from '../components/Enterprise/StarterKitsPanel';
 import { PersonaSwitcher } from '../components/Personas/PersonaSwitcher';
 import { AboutTab } from '../components/settings/AboutTab';
-import { Button, LoadingRows, Notice, PageHeader, UnsavedBar, cx, useSaveState } from '../components/settings/SettingsKit';
+import { Breadcrumb, Button, LoadingRows, Notice, PageHeader, UnsavedBar, cx, useSaveState } from '../components/settings/SettingsKit';
 import { reopenPrivateAiSetup } from '../components/Onboarding/PrivateAiSetup';
 import { useHardwareInfo } from '../hooks/useHardwareInfo';
 import { useOptimizationSettings } from '../hooks/useOptimizationSettings';
@@ -43,30 +43,16 @@ import type { OptimizationSettings } from '../lib/types';
 
 type SettingsTab = 'general' | 'models' | 'connections' | 'usage' | 'performance' | 'team' | 'about';
 
-const TABS: { id: SettingsTab; label: string; icon: string }[] = [
-  {
-    id: 'general',
-    label: 'General',
-    icon: 'M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z M15 12a3 3 0 11-6 0 3 3 0 016 0z',
-  },
-  { id: 'models', label: 'Models', icon: 'M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4' },
-  {
-    id: 'connections',
-    label: 'Connections',
-    icon: 'M11 4a2 2 0 114 0v1a1 1 0 001 1h3a1 1 0 011 1v3a1 1 0 01-1 1h-1a2 2 0 100 4h1a1 1 0 011 1v3a1 1 0 01-1 1h-3a1 1 0 01-1-1v-1a2 2 0 10-4 0v1a1 1 0 01-1 1H7a1 1 0 01-1-1v-3a1 1 0 00-1-1H4a2 2 0 110-4h1a1 1 0 001-1V7a1 1 0 011-1h3a1 1 0 001-1V4z',
-  },
-  {
-    id: 'usage',
-    label: 'Usage',
-    icon: 'M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z',
-  },
-  { id: 'performance', label: 'Performance', icon: 'M13 10V3L4 14h7v7l9-11h-7z' },
-  {
-    id: 'team',
-    label: 'Team & Enterprise',
-    icon: 'M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z',
-  },
-  { id: 'about', label: 'About', icon: 'M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z' },
+type SettingsGroupLabel = 'Workspace' | 'Local runtime' | 'Organization';
+
+const TABS: { id: SettingsTab; label: string; group: SettingsGroupLabel }[] = [
+  { id: 'general', label: 'General', group: 'Workspace' },
+  { id: 'models', label: 'Models', group: 'Workspace' },
+  { id: 'connections', label: 'Connections', group: 'Workspace' },
+  { id: 'usage', label: 'Usage', group: 'Local runtime' },
+  { id: 'performance', label: 'Performance', group: 'Local runtime' },
+  { id: 'team', label: 'Team & Enterprise', group: 'Organization' },
+  { id: 'about', label: 'About', group: 'Organization' },
 ];
 
 const TAB_IDS = new Set<string>(TABS.map((t) => t.id));
@@ -213,56 +199,66 @@ export function SettingsPage() {
   };
 
   const showSaveBar = activeTab === 'performance' || activeTab === 'connections';
+  const currentTabLabel = TABS.find((t) => t.id === activeTab)?.label ?? 'General';
+  const breadcrumbs =
+    activeTab === 'team'
+      ? [
+          { label: 'Settings', onClick: () => setActiveTab('general' as SettingsTab) },
+          { label: 'Team & Enterprise' },
+          { label: 'ADOPT tools' },
+          { label: ADOPT_SECTIONS.find((s) => s.id === adoptSection)?.label ?? '' },
+        ]
+      : [
+          { label: 'Settings', onClick: () => setActiveTab('general' as SettingsTab) },
+          { label: currentTabLabel },
+        ];
 
   return (
     <div className="relative flex h-full min-h-0 flex-col bg-canvas min-[1100px]:flex-row">
       <CustomTitleBar overlay />
 
-      <aside className="shrink-0 border-b border-canvas-hairline bg-canvas-surface pt-10 min-[1100px]:flex min-[1100px]:w-[256px] min-[1100px]:flex-col min-[1100px]:border-b-0 min-[1100px]:border-r">
-        <div className="hidden px-6 pb-5 pt-6 min-[1100px]:block">
-          <h2 className="font-display text-[26px] leading-tight tracking-display text-ink">Settings</h2>
-          <p className="mt-1 text-[13px] leading-snug text-ink-muted">Preferences for this computer</p>
+      <aside className="flex shrink-0 flex-col border-b border-canvas-hairline bg-canvas-raised pt-10 min-[1100px]:w-[240px] min-[1100px]:border-b-0 min-[1100px]:border-r">
+        <div className="hidden px-6 pb-6 pt-7 min-[1100px]:block">
+          <h2 className="font-display text-[20px] leading-tight tracking-display text-ink">Settings</h2>
+          <p className="mt-1 text-[12.5px] leading-snug text-ink-muted">Preferences for this computer</p>
         </div>
         <div
           role="tablist"
           aria-label="Settings sections"
-          className="flex gap-1.5 overflow-x-auto px-3 py-2.5 min-[1100px]:flex-col min-[1100px]:overflow-visible min-[1100px]:px-3.5 min-[1100px]:py-0"
+          className="flex gap-0.5 overflow-x-auto px-3 pb-2 min-[1100px]:flex-col min-[1100px]:overflow-visible min-[1100px]:pb-4"
         >
           {TABS.map((tab, i) => {
             const active = activeTab === tab.id;
+            const firstInGroup = i === 0 || TABS[i - 1].group !== tab.group;
             return (
-              <button
-                key={tab.id}
-                ref={(el) => {
-                  tabRefs.current[i] = el;
-                }}
-                type="button"
-                role="tab"
-                id={`settings-tab-${tab.id}`}
-                aria-selected={active}
-                aria-controls="settings-panel"
-                tabIndex={active ? 0 : -1}
-                data-testid={`settings-tab-${tab.id}`}
-                data-active={active ? 'true' : undefined}
-                onClick={() => setActiveTab(tab.id)}
-                onKeyDown={(e) => handleTabKeyDown(e, i)}
-                className={cx(
-                  'row-soft flex shrink-0 items-center gap-3 whitespace-nowrap px-2.5 py-2 text-[14px] transition-colors focus-visible:rounded-xl motion-reduce:transition-none min-[1100px]:w-full',
-                  active ? 'font-medium text-ink' : 'text-ink-dim hover:text-ink',
+              <Fragment key={tab.id}>
+                {firstInGroup && (
+                  <div role="presentation" className="shrink-0 px-3 py-1.5 text-[12px] font-medium text-ink-faint min-[1100px]:w-full min-[1100px]:px-6 min-[1100px]:pb-1.5 min-[1100px]:pt-4 min-[1100px]:first:pt-0">
+                    {tab.group}
+                  </div>
                 )}
-              >
-                <span
+                <button
+                  ref={(el) => {
+                    tabRefs.current[i] = el;
+                  }}
+                  type="button"
+                  role="tab"
+                  id={`settings-tab-${tab.id}`}
+                  aria-selected={active}
+                  aria-controls="settings-panel"
+                  tabIndex={active ? 0 : -1}
+                  data-testid={`settings-tab-${tab.id}`}
+                  data-active={active ? 'true' : undefined}
+                  onClick={() => setActiveTab(tab.id)}
+                  onKeyDown={(e) => handleTabKeyDown(e, i)}
                   className={cx(
-                    'flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] transition-colors',
-                    active ? 'border-l-2 border-coral bg-canvas-surface font-medium text-ink' : 'text-ink-muted hover:bg-canvas-hairline hover:text-ink',
+                    'flex shrink-0 items-center px-3 py-2.5 text-[13px] transition-colors motion-reduce:transition-none min-[1100px]:w-full',
+                    active ? 'font-medium text-ink' : 'text-ink-muted hover:text-ink',
                   )}
                 >
-                  <svg className="h-[18px] w-[18px]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8} aria-hidden="true">
-                    <path strokeLinecap="round" strokeLinejoin="round" d={tab.icon} />
-                  </svg>
-                </span>
-                {tab.label}
-              </button>
+                  <span className={cx('min-w-0 truncate', active && 'border-b border-coral pb-0.5')}>{tab.label}</span>
+                </button>
+              </Fragment>
             );
           })}
         </div>
@@ -272,8 +268,8 @@ export function SettingsPage() {
       </aside>
 
       <main ref={contentRef} id="settings-panel" role="tabpanel" aria-labelledby={`settings-tab-${activeTab}`} className="min-h-0 flex-1 overflow-y-auto">
-        <div className="glow-hero relative mx-auto w-full max-w-[880px] px-6 pb-14 pt-8 min-[1100px]:px-10 min-[1100px]:pt-12">
-          <div className="relative z-[1]">
+        <div className="mx-auto w-full max-w-[920px] px-6 pb-16 pt-8 min-[1100px]:px-8 min-[1100px]:pt-10">
+          <Breadcrumb items={breadcrumbs} />
           {activeTab === 'general' && <GeneralTab />}
 
           {activeTab === 'models' && (
@@ -330,7 +326,7 @@ export function SettingsPage() {
 
           {activeTab === 'performance' && (
             <div>
-              <PageHeader title="Performance" description="How fast models run and how much memory they use. The defaults suit most machines; tune only if you hit limits." />
+              <PageHeader title="Performance" description="How fast models run and how much memory they use. Defaults suit most machines." />
               <HardwareInfoSection
                 hardwareInfo={hardwareInfo}
                 onRedetect={() => void redetect()}
@@ -370,11 +366,11 @@ export function SettingsPage() {
           {activeTab === 'team' && (
             <div>
               <TeamEnterpriseTab enforcement={enforcement} onEnforcementChange={setEnforcement} />
-              <div className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-canvas-hairline bg-canvas-hairline px-4 py-3">
+              <div className="mt-8 flex flex-wrap items-center justify-between gap-3 border-y border-canvas-hairline py-4">
                 <div>
                   <h3 className="text-[13px] font-medium text-ink-soft">Private AI setup</h3>
                   <p className="mt-0.5 max-w-[64ch] text-[12.5px] text-ink-muted">
-                    Revisit the wizard that issues your sandbox and production keys. Reopening works whether setup was finished or skipped.
+                    Reopen the wizard that issues your sandbox and production keys.
                   </p>
                 </div>
                 <Button
@@ -390,11 +386,11 @@ export function SettingsPage() {
               <section className="mt-10 border-t border-canvas-hairline pt-8" aria-label="ADOPT tools">
                 <div className="mb-4">
                   <h2 className="font-display text-[24px] leading-tight tracking-display text-ink">ADOPT tools</h2>
-                  <p className="mt-1 max-w-[64ch] text-[13px] leading-relaxed text-ink-muted">
-                    Local receipts, evidence, readiness and fleet workspaces. These tools inspect or export local data; they are available on every plan.
+                  <p className="mt-1 max-w-[64ch] text-[13px] leading-snug text-ink-muted">
+                    Local receipts, evidence, readiness and fleet tools. Available on every plan.
                   </p>
                 </div>
-                <div role="tablist" aria-label="ADOPT tool sections" className="flex flex-wrap gap-1.5">
+                <div role="tablist" aria-label="ADOPT tool sections" className="flex flex-wrap gap-x-6 border-b border-canvas-hairline">
                   {ADOPT_SECTIONS.map((section, i) => {
                     const active = adoptSection === section.id;
                     return (
@@ -413,10 +409,8 @@ export function SettingsPage() {
                         onClick={() => setAdoptSection(section.id)}
                         onKeyDown={(e) => handleAdoptTabKeyDown(e, i)}
                         className={cx(
-                          'rounded-full border px-3.5 py-1.5 text-[12.5px] transition-colors focus-visible:rounded-full motion-reduce:transition-none',
-                          active
-                            ? 'border-coral bg-canvas-surface font-medium text-ink'
-                            : 'border-canvas-hairline bg-canvas-raised text-ink-muted hover:text-ink',
+                          '-mb-px border-b-2 px-0 py-2.5 text-[12.5px] transition-colors motion-reduce:transition-none',
+                          active ? 'border-coral font-medium text-ink' : 'border-transparent text-ink-muted hover:text-ink',
                         )}
                       >
                         {section.label}
@@ -463,7 +457,6 @@ export function SettingsPage() {
               savedMessage="Changes saved. They apply the next time a model loads."
             />
           )}
-          </div>
         </div>
       </main>
     </div>

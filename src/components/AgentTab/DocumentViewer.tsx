@@ -196,7 +196,7 @@ export function DocumentViewer({
                   key={tab.path}
                   role="presentation"
                   style={{ order: i * 2 }}
-                  className={`flex items-center px-1 py-0.5 rounded-md text-[12px] transition-all duration-150 border max-w-[150px] shrink-0 ${
+                  className={`flex items-center px-1 py-0.5 rounded-md text-[12px] transition-colors duration-150 motion-reduce:transition-none border max-w-[150px] shrink-0 ${
                     isActive
                       ? 'bg-canvas-raised text-ink border-canvas-hairline shadow-sm font-medium'
                       : 'text-ink-muted hover:text-ink-dim hover:bg-canvas-hairline border-transparent'
@@ -236,7 +236,7 @@ export function DocumentViewer({
               title={`Close ${tab.title || tab.path}`}
               aria-label={`Close ${tab.title || tab.path}`}
             >
-              <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+              <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2} aria-hidden="true">
                 <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
               </svg>
             </button>
@@ -250,7 +250,7 @@ export function DocumentViewer({
               className="flex items-center justify-center w-6 h-6 rounded-md text-ink-faint hover:text-ink-soft hover:bg-canvas-hairline transition-colors"
               title="Open document / file"
             >
-              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2} aria-hidden="true">
                 <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
               </svg>
             </button>
@@ -294,7 +294,7 @@ export function DocumentViewer({
             className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-ink-muted hover:text-ink-soft hover:bg-canvas-hairline transition-colors"
             title="Switch to Inspector Tools (Git, Goal, Progress)"
           >
-            <svg className="w-3.5 h-3.5 text-coral" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.75}>
+            <svg className="w-3.5 h-3.5 text-coral" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.75} aria-hidden="true">
               <path strokeLinecap="round" strokeLinejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
             </svg>
             <span>Inspector</span>
@@ -330,11 +330,11 @@ export function DocumentViewer({
               title={copied ? 'Copied!' : 'Copy document content'}
             >
               {copied ? (
-                <svg className="w-3.5 h-3.5 text-signal" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <svg className="w-3.5 h-3.5 text-signal" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden="true">
                   <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
                 </svg>
               ) : (
-                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5} aria-hidden="true">
                   <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
                   <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1" />
                 </svg>
@@ -368,7 +368,7 @@ export function DocumentViewer({
         {!loading && !error && !activeTabPath && (
           <div className="flex flex-col items-center justify-center h-full px-6 text-center">
             <div className="w-12 h-12 rounded-xl bg-canvas-hairline border border-canvas-hairline flex items-center justify-center mb-3">
-              <svg className="w-6 h-6 text-ink-faint" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+              <svg className="w-6 h-6 text-ink-faint" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5} aria-hidden="true">
                 <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
               </svg>
             </div>

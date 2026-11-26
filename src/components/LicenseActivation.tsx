@@ -1,6 +1,4 @@
 import { useCallback, useEffect, useState } from 'react';
-import { MetalBadge } from 'metal-fx';
-import { ThinkingOrb } from 'thinking-orbs';
 import { activateLicense, getWhopCheckoutUrl, listTeamMembers, validateLicensePeriodic } from '../lib/tauri';
 import { openExternalUrl } from '../lib/coding/tauri';
 import { useAppStore } from '../store/appStore';
@@ -20,7 +18,6 @@ import {
   Button,
   CheckIcon,
   Field,
-  IconTile,
   Meter,
   Notice,
   Panel,
@@ -61,14 +58,14 @@ function daysLeftText(days: number): string {
   return days === 0 ? 'ends today' : `${days} ${days === 1 ? 'day' : 'days'} left`;
 }
 
-/** One friendly fact about the plan: label, value, optional meter and footnote. */
+/** One friendly fact about the plan, as a compact ruled row. */
 function PlanFact({ label, children, meter, hint }: { label: string; children: React.ReactNode; meter?: React.ReactNode; hint?: string }) {
   return (
-    <div className="min-w-0 rounded-xl border border-canvas-hairline bg-canvas-inset px-4 py-3.5">
-      <dt className="text-[13px] text-ink-muted">{label}</dt>
-      <dd className="mt-1 text-[15px] font-medium text-ink">{children}</dd>
+    <div className="min-w-0 border-t border-canvas-hairline py-3">
+      <dt className="text-[12.5px] text-ink-muted">{label}</dt>
+      <dd className="mt-1 text-[14px] font-medium text-ink">{children}</dd>
       {meter && <div className="mt-3">{meter}</div>}
-      {hint && <p className="mt-2.5 text-[12.5px] leading-relaxed text-ink-faint">{hint}</p>}
+      {hint && <p className="mt-2 text-[12px] leading-relaxed text-ink-muted">{hint}</p>}
     </div>
   );
 }
@@ -84,7 +81,7 @@ export function LicenseActivation() {
   const [checkoutBusy, setCheckoutBusy] = useState<PlanTier | null>(null);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [seatsUsed, setSeatsUsed] = useState<number | null>(null);
-  const showOrb = useDelayedFlag(activating, 1500);
+  const showSlowNotice = useDelayedFlag(activating, 1500);
 
   const tier: PlanTier = snapshot?.tier ?? 'free';
   const isPaid = tier !== 'free';
@@ -179,20 +176,18 @@ export function LicenseActivation() {
         </Notice>
       )}
 
-      <Panel tone="accent" className="!p-5 sm:!p-6">
-        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
-          <div className="flex min-w-0 items-center gap-4">
-            {isPaid ? <MetalBadge>{PLAN_LABEL[tier]}</MetalBadge> : <IconTile name="star" size="lg" />}
-            <div className="min-w-0">
-              <p className="font-display text-[28px] leading-none tracking-display text-ink">{isPaid ? 'Your plan' : 'Free plan'}</p>
-              <p className="mt-2 max-w-[56ch] text-[13.5px] leading-relaxed text-ink-muted">{planSummary(tier)}</p>
-            </div>
+      <Panel tone="accent">
+        <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
+          <div className="min-w-0">
+            <p className="text-[12px] font-medium text-ink-muted">{isPaid ? PLAN_LABEL[tier] : 'Free'}</p>
+            <p className="mt-1 font-display text-[24px] leading-tight tracking-display text-ink">{isPaid ? 'Your plan' : 'Free plan'}</p>
+            <p className="mt-1.5 max-w-[56ch] text-[13px] leading-relaxed text-ink-muted">{planSummary(tier)}</p>
           </div>
-          {loading && !snapshot ? <span className="text-[13px] text-ink-muted">Checking…</span> : statusPill}
+          {loading && !snapshot ? <span className="text-[12.5px] text-ink-muted">Checking…</span> : statusPill}
         </div>
 
         {(isPaid || status.kind === 'lapsed') && snapshot && (
-          <dl className="mt-5 grid gap-3 sm:grid-cols-2">
+          <dl className="mt-4">
             {isPaid && (
               <PlanFact
                 label="Seats"
@@ -203,6 +198,7 @@ export function LicenseActivation() {
                       value={seatsUsed}
                       max={snapshot.seatLimit}
                       label="Seats in use"
+                      caption={`${seatsUsed} of ${snapshot.seatLimit} seats used`}
                       tone={seatsUsed >= snapshot.seatLimit ? 'danger' : seatsUsed / snapshot.seatLimit >= 0.8 ? 'warn' : 'accent'}
                     />
                   ) : undefined
@@ -213,7 +209,7 @@ export function LicenseActivation() {
                     {seatsUsed} of {snapshot.seatLimit} in use
                   </span>
                 ) : seatsUsed !== null ? (
-                  <span className="tabular-nums">{seatsUsed} in use · unlimited</span>
+                  <span className="tabular-nums">{seatsUsed} in use. Unlimited seats.</span>
                 ) : (
                   formatSeats(snapshot.seatLimit)
                 )}
@@ -228,6 +224,7 @@ export function LicenseActivation() {
                       value={snapshot.expiresAt - nowSec}
                       max={Math.max(DAY, snapshot.expiresAt - (snapshot.activatedAt ?? snapshot.expiresAt - 365 * DAY))}
                       label="Subscription time left"
+                      caption={`${daysUntil(snapshot.expiresAt, nowSec)} of ${Math.max(1, Math.ceil((snapshot.expiresAt - (snapshot.activatedAt ?? snapshot.expiresAt - 365 * DAY)) / DAY))} days left`}
                       tone={status.kind === 'renewal-due' ? 'warn' : 'ok'}
                     />
                   ) : undefined
@@ -310,11 +307,10 @@ export function LicenseActivation() {
               )}
             </div>
           </Field>
-          {activating && showOrb && (
-            <div className="mt-3 flex items-center gap-2 text-[13px] text-ink-muted" role="status">
-              <ThinkingOrb state="connecting" size={20} />
+          {activating && showSlowNotice && (
+            <p className="mt-3 text-[13px] text-ink-muted" role="status">
               Checking your key with the license server. This can take up to 10 seconds.
-            </div>
+            </p>
           )}
         </Panel>
       ) : (
@@ -335,14 +331,14 @@ export function LicenseActivation() {
             {upgradeOptions.map((plan) => (
               <div
                 key={plan}
-                className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 rounded-2xl border border-canvas-hairline bg-canvas-hairline p-4 sm:p-5"
+                className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-t border-canvas-hairline py-4"
               >
                 <div className="min-w-0 flex-1 basis-[280px]">
                   <p className="text-[15px] font-semibold text-ink">{PLAN_LABEL[plan]}</p>
                   <ul className="mt-2 grid gap-x-5 gap-y-1.5 sm:grid-cols-2">
                     {PLAN_INCLUDES[plan].slice(0, 6).map((line) => (
                       <li key={line} className="flex items-start gap-2 text-[13px] leading-snug text-ink-dim">
-                        <CheckIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-coral" />
+                        <CheckIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ink" />
                         {line}
                       </li>
                     ))}

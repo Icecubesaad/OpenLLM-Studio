@@ -76,8 +76,8 @@ export function StarterKitsPanel() {
       setNotice({
         tone: 'ok',
         text: applied.created
-          ? `Applied “${selected.name}” — ${applied.checklist.length} setup steps remain.`
-          : `Replaced the existing kit with “${selected.name}” — ${applied.checklist.length} setup steps remain.`,
+          ? `Applied “${selected.name}”: ${applied.checklist.length} setup steps remain.`
+          : `Replaced the existing kit with “${selected.name}”: ${applied.checklist.length} setup steps remain.`,
       });
     } catch (e) {
       const detail = errorMessage(e);
@@ -111,7 +111,7 @@ export function StarterKitsPanel() {
       id="adopt-starter-kits"
       icon="clipboard"
       title="Vertical starter kits"
-      description="Package a recommended model set, MCP servers and a policy fragment into a workspace. Applying a kit writes .openllm/starter-kit.json and returns a checklist — nothing is downloaded or started for you."
+      description="Package a recommended model set, MCP servers and a policy fragment into a workspace. Applying a kit writes .openllm/starter-kit.json and returns a checklist. Nothing is downloaded or started for you."
     >
       {notice && (
         <div className="mb-4">

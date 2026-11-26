@@ -32,10 +32,10 @@ function HeaderToggle({
       aria-pressed={pressed}
       aria-label={label}
       title={label}
-      className={`flex h-9 w-9 items-center justify-center rounded-xl transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral ${
+      className={`flex h-8 w-8 items-center justify-center rounded-md transition-colors ${
         pressed
-          ? 'bg-coral-tint text-coral'
-          : 'text-ink-muted hover:bg-canvas-hairline hover:text-ink'
+          ? 'bg-canvas-elevated text-ink'
+          : 'text-ink-muted hover:bg-canvas-elevated hover:text-ink'
       }`}
     >
       {children}
@@ -57,22 +57,28 @@ export function AgentHeader({
   const hasTitle = Boolean(title);
   return (
     <header
-      className="relative z-10 flex h-14 shrink-0 items-center gap-3 border-b border-canvas-hairline bg-canvas-surface px-5 shadow-glow-sm"
+      className="relative z-10 flex h-14 shrink-0 items-center gap-3 border-b border-canvas-hairline bg-canvas-surface px-5"
       data-testid="agent-header"
     >
       {hasTitle ? (
         <>
           <AgentIdentity status={status} />
-          <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex min-w-0 items-center gap-3">
             <h1 className="min-w-0 truncate text-[15px] font-semibold text-ink" title={title}>
               {title}
             </h1>
-            <span className="chip hidden shrink-0 !font-mono !text-[11.5px] md:inline-flex" title={projectName}>
+            <span
+              className="hidden shrink-0 border-l border-canvas-hairline pl-3 font-mono text-[12px] text-ink-muted md:inline"
+              title={projectName}
+            >
               {projectName}
             </span>
             {branchName && (
-              <span className="chip hidden shrink-0 !font-mono !text-[11.5px] md:inline-flex" title={`Branch ${branchName}`}>
-                <svg className="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75} aria-hidden="true">
+              <span
+                className="hidden shrink-0 items-center gap-1.5 border-l border-canvas-hairline pl-3 font-mono text-[12px] text-ink-muted md:inline-flex"
+                title={`Branch ${branchName}`}
+              >
+                <svg className="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.7} aria-hidden="true">
                   <line x1="6" y1="3" x2="6" y2="15" />
                   <circle cx="18" cy="6" r="3" />
                   <circle cx="6" cy="18" r="3" />
@@ -84,28 +90,20 @@ export function AgentHeader({
           </div>
         </>
       ) : (
-        <span className="chip min-w-0 truncate !font-mono !text-[12px]">{projectName}</span>
+        <span className="min-w-0 truncate font-mono text-[13px] text-ink-muted">{projectName}</span>
       )}
 
-      <div className="ml-auto flex shrink-0 items-center gap-2">
+      <div className="ml-auto flex shrink-0 items-center gap-3">
         {statusLabel && (
           <span
             data-testid="agent-phase-indicator"
             role="status"
-            className={`flex items-center gap-2 rounded-full px-3 py-1 text-[12.5px] font-medium ${
-              status === 'error'
-                ? 'bg-accent-crail-tint text-coral'
-                : 'bg-coral-tint text-coral'
-            }`}
+            className={`text-[12.5px] ${status === 'error' ? 'font-medium text-ink' : 'text-ink-muted'}`}
           >
-            <span
-              aria-hidden="true"
-              className={`h-1.5 w-1.5 rounded-full ${status === 'error' ? 'bg-coral' : 'bg-coral motion-safe:animate-pulse'}`}
-            />
             {statusLabel}
           </span>
         )}
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-0.5 border-l border-canvas-hairline pl-2">
           <HeaderToggle pressed={showTerminal} label="Toggle terminal" onClick={onToggleTerminal}>
             <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5} aria-hidden="true">
               <path strokeLinecap="round" strokeLinejoin="round" d="M5 7l4 4-4 4M12 17h7" />

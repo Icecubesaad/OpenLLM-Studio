@@ -41,8 +41,8 @@ export function HfModelCard({ model, onSelect, isSelected, hardware }: HfModelCa
             <span className="text-ink">{name}</span>
           </span>
           <span className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-0.5 text-[12px] text-ink-faint">
-            <span className="font-mono tabular-nums">{model.downloads.toLocaleString()} downloads</span>
-            <span className="font-mono tabular-nums">{model.likes.toLocaleString()} likes</span>
+            <span className="tabular-nums"><span className="font-mono">{model.downloads.toLocaleString()}</span> downloads</span>
+            <span className="tabular-nums"><span className="font-mono">{model.likes.toLocaleString()}</span> likes</span>
             <span>Updated {formatTimestamp(model.last_modified)}</span>
             {gated && <span className="text-warning">Needs a token</span>}
             {fit && (

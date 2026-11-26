@@ -1,5 +1,6 @@
 import type { ClusterWorker, ClusterNodeStatus } from '../../lib/types';
-import { Button, EmptyState, Section, SettingsGroup, StatStrip, StatusPill, cx } from '../settings/SettingsKit';
+import { Button, EmptyState, Section, SettingsGroup, StatusPill, cx } from '../settings/SettingsKit';
+import { KpiRow } from '../Enterprise/MetricsPrimitives';
 
 interface ClusterOverviewPanelProps {
   workers: ClusterWorker[];
@@ -76,13 +77,14 @@ export function ClusterOverviewPanel({ workers, enabled, loading, onToggleEnable
         </button>
       </div>
 
-      <div className="mt-6">
-        <StatStrip
+      <div className="mt-5">
+        <KpiRow
+          columns={4}
           items={[
-            { label: 'Workers', value: totalWorkers },
-            { label: 'Combined VRAM', value: `${totalVram} GB` },
-            { label: 'Online', value: onlineCount },
-            { label: 'Offline', value: offlineCount },
+            { label: 'Workers', value: totalWorkers, note: 'no prior period' },
+            { label: 'Combined VRAM', value: `${totalVram} GB`, note: 'no prior period' },
+            { label: 'Online', value: onlineCount, hint: `${workers.length ? Math.round((onlineCount / workers.length) * 100) : 0}% of registered`, note: 'no prior period' },
+            { label: 'Offline', value: offlineCount, note: 'no prior period' },
           ]}
         />
       </div>
@@ -103,7 +105,7 @@ export function ClusterOverviewPanel({ workers, enabled, loading, onToggleEnable
         }
       >
         {workers.length === 0 ? (
-          <div className="rounded-[10px] border border-dashed border-canvas-hairline-strong">
+          <div className="border border-canvas-hairline">
             <EmptyState
               title="No workers connected"
               description="Add a worker by address, or scan your local network, to start distributing inference."
@@ -114,7 +116,7 @@ export function ClusterOverviewPanel({ workers, enabled, loading, onToggleEnable
             {workers.map((worker) => {
               const freeRatio = worker.vramTotalGb > 0 ? Math.min(1, Math.max(0, worker.vramFreeGb / worker.vramTotalGb)) : 0;
               return (
-                <div key={worker.id} className="border-t border-canvas-hairline py-4 first:border-t-0">
+                <div key={worker.id} className="border-t border-canvas-hairline py-3 first:border-t-0">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0 flex-1 basis-[240px]">
                       <div className="flex flex-wrap items-center gap-2">
@@ -142,14 +144,14 @@ export function ClusterOverviewPanel({ workers, enabled, loading, onToggleEnable
                         </span>
                       </div>
                       <div
-                        className="h-1.5 overflow-hidden rounded-full bg-[rgba(248, 248, 248,0.1)]"
+                        className="h-1.5 w-full bg-canvas-elevated"
                         role="meter"
                         aria-label="Free VRAM"
                         aria-valuemin={0}
                         aria-valuemax={worker.vramTotalGb}
                         aria-valuenow={worker.vramFreeGb}
                       >
-                        <div className="h-full rounded-full bg-signal" style={{ width: `${freeRatio * 100}%` }} />
+                        <div className="h-full bg-ink-muted" style={{ width: `${freeRatio * 100}%` }} />
                       </div>
                     </div>
                     <div className="text-[12px]">

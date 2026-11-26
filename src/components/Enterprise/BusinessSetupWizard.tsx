@@ -387,7 +387,7 @@ export function BusinessSetupWizard() {
         return (
           <div>
             <p className="mb-4 max-w-[64ch] text-[13px] leading-relaxed text-ink-muted">
-              A client key lets a local script call the gateway. The raw key is shown here once only and is not stored — copy it now. The Quickstart snippets use a placeholder instead.
+              A client key lets a local script call the gateway. The raw key is shown here once only and is not stored. Copy it now. The Quickstart snippets use a placeholder instead.
             </p>
             <Field label="Key name" htmlFor="setup-key-name" hint="Something recognisable, like 'my-laptop'.">
               <div className="flex gap-2">
@@ -429,7 +429,7 @@ export function BusinessSetupWizard() {
         return (
           <div>
             <Notice tone="warn" title="Add your key before running these">
-              The snippets use a placeholder. Replace &lt;YOUR_KEY&gt; with the key you copied in the previous step. That key is not stored or shown again here — create a new one if you lost it.
+              The snippets use a placeholder. Replace &lt;YOUR_KEY&gt; with the key you copied in the previous step. That key is not stored or shown again here. Create a new one if you lost it.
             </Notice>
             <div className="mt-4 space-y-4">
               {([
@@ -463,7 +463,7 @@ export function BusinessSetupWizard() {
       id="adopt-setup"
       icon="bolt"
       title="Business setup"
-      description="An optional, guided path from a fresh install to a working local gateway. Every action is explicit — nothing here runs on its own."
+      description="An optional, guided path from a fresh install to a working local gateway. Every action is explicit. Nothing here runs on its own."
       action={<StatusPill tone={complete.filter(Boolean).length === STEPS.length ? 'ok' : 'neutral'}>{complete.filter(Boolean).length}/{STEPS.length} steps</StatusPill>}
     >
       <ol className="flex flex-wrap gap-1.5" aria-label="Setup steps">

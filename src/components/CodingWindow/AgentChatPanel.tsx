@@ -2,8 +2,6 @@ import React, { useState, useRef, useEffect, useCallback, useMemo, forwardRef, u
 import { listen } from '@tauri-apps/api/event';
 import { Streamdown } from 'streamdown';
 import { BrandMark } from '../brand/BrandMark';
-import { ThinkingOrb } from 'thinking-orbs';
-import { usePrefersReducedMotion, useDelayedFlag } from '../brand/motion';
 import { readAttachmentFile, readImageAttachment, isImageFile, buildImageAttachmentContent, extractImageAttachment, stripImageAttachment, ATTACHMENT_ACCEPT, type ChatAttachment } from '../../lib/attachments';
 import {
   resolveAttachmentName,
@@ -363,7 +361,7 @@ function ContextStatusBar({
   const pct = Math.min(100, Math.round((tokens / budget) * 100));
   const danger = pct >= 85;
   const warn = pct >= 70 && !danger;
-  const tokenColor = danger ? 'text-coral' : warn ? 'text-warning' : 'text-ink-faint';
+  const tokenColor = danger ? 'font-medium text-ink' : warn ? 'text-ink-soft' : 'text-ink-faint';
 
   return (
     <div className="w-full mt-1 mb-2 px-1 flex items-center gap-2">
@@ -371,9 +369,9 @@ function ContextStatusBar({
         className="h-[2px] flex-1 bg-canvas-hairline rounded-full overflow-hidden" 
         title={`~${tokens.toLocaleString()} / ${budget.toLocaleString()} estimated tokens (chars÷4)`}
       >
-        <div 
-          className={`h-full ${danger ? 'bg-coral' : warn ? 'bg-warning' : 'bg-coral'}`} 
-          style={{ width: `${pct}%` }} 
+        <div
+          className="h-full bg-ink-muted"
+          style={{ width: `${pct}%` }}
         />
       </div>
       <span className={`text-[9px] font-mono shrink-0 ${tokenColor}`} title="Estimate: character count ÷ 4">
@@ -383,22 +381,16 @@ function ContextStatusBar({
   );
 }
 
-/** One status line: a dot for short waits, a thinking orb once the wait passes 2s. */
+/** One compact status line: a drawn spinner and the current phase as text. */
 function WaitingIndicator({ label = 'Thinking…' }: { label?: string }) {
-  const longWait = useDelayedFlag(true, 2000);
-  const reduced = usePrefersReducedMotion();
   return (
     <div
-      className="inline-flex items-center gap-2.5 rounded-full bg-canvas-hairline px-3.5 py-2 mt-1 mb-1"
+      className="inline-flex items-center gap-2.5 rounded-[8px] border border-canvas-hairline bg-canvas-surface px-3 py-1.5"
       data-testid="agent-thinking"
       role="status"
     >
-      {longWait ? (
-        <ThinkingOrb state={label.startsWith('Thinking') ? 'breathing' : 'working'} size={20} theme="dark" paused={reduced} />
-      ) : (
-        <span className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-coral motion-safe:animate-pulse" aria-hidden />
-      )}
-      <span className="text-[13.5px] text-ink-dim">{label}</span>
+      <Spinner className="h-3.5 w-3.5 text-ink-muted" />
+      <span className="text-[13px] text-ink-muted">{label}</span>
     </div>
   );
 }
@@ -415,7 +407,7 @@ function getToolDedupKey(call: { tool: string; args: Record<string, unknown> }):
   const newPath = (args.new_path as string) || '';
 
   if (path) {
-    if (newPath) return `${tool}:${path}\u2192${newPath}`;
+    if (newPath) return `${tool}:${path}~to~${newPath}`;
     return `${tool}:${path}`;
   }
   if (command) return `${tool}:${command}`;
@@ -441,7 +433,7 @@ function ThinkingBlock({ text, live }: { text: string; live?: boolean }) {
 
   return (
     <div
-      className="mb-3 rounded-2xl bg-canvas-hairline border border-canvas-hairline overflow-hidden"
+      className="mb-3 rounded-[10px] bg-canvas-surface border border-canvas-hairline overflow-hidden"
       data-testid="thinking-block"
     >
       <button
@@ -460,6 +452,7 @@ function ThinkingBlock({ text, live }: { text: string; live?: boolean }) {
           stroke="currentColor"
           viewBox="0 0 24 24"
           strokeWidth={2}
+          aria-hidden="true"
         >
           <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
         </svg>
@@ -540,24 +533,24 @@ function ChatCodeBlock({ language, children }: { language?: string; children: Re
   };
 
   return (
-    <div className="group relative my-4 flex flex-col rounded-2xl border border-canvas-hairline bg-canvas-inset overflow-hidden shadow-glow-sm">
-      <div className="flex items-center justify-between px-4 py-2 bg-canvas-hairline">
+    <div className="group relative my-4 flex flex-col rounded-[10px] border border-canvas-hairline bg-canvas-inset overflow-hidden">
+      <div className="flex items-center justify-between border-b border-canvas-hairline px-4 py-2">
         <span className="text-[12px] font-mono text-ink-muted">{language || 'code'}</span>
         <button
           onClick={handleCopy}
           title={copied ? 'Copied!' : 'Copy code'}
-          className="click-scale flex items-center gap-1.5 px-2.5 py-1 text-[11.5px] font-medium rounded-lg text-ink-muted hover:text-ink hover:bg-canvas-hairline transition-all"
+          className="click-scale flex items-center gap-1.5 rounded-[6px] px-2.5 py-1 text-[11.5px] font-medium text-ink-muted transition-colors hover:bg-canvas-elevated hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
         >
           {copied ? (
             <>
-              <svg className="w-3 h-3 text-signal" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <svg className="w-3 h-3 text-ink-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
               </svg>
               Copied
             </>
           ) : (
             <>
-              <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
               </svg>
               Copy
@@ -566,7 +559,7 @@ function ChatCodeBlock({ language, children }: { language?: string; children: Re
         </button>
       </div>
       <pre className="px-4 py-3.5 overflow-x-auto select-text">
-        <code ref={codeRef} className={`text-ink-soft select-text text-[12.5px] leading-[1.65] ${language ? `language-${language}` : ''}`}>
+        <code ref={codeRef} className={`text-ink-soft select-text text-[12.5px] leading-[1.65] [&_span]:!text-ink-soft ${language ? `language-${language}` : ''}`}>
           {children}
         </code>
       </pre>
@@ -576,7 +569,7 @@ function ChatCodeBlock({ language, children }: { language?: string; children: Re
 
 export function MarkdownContent({ content }: { content: string }) {
   return (
-    <div className="prose-invert break-words select-text text-ink-soft text-[15px] leading-[1.7] [&_:not(pre)>code]:text-coral [&_:not(pre)>code]:text-[13px] [&_:not(pre)>code]:bg-canvas-hairline [&_:not(pre)>code]:border [&_:not(pre)>code]:border-canvas-hairline [&_:not(pre)>code]:px-1.5 [&_:not(pre)>code]:py-0.5 [&_:not(pre)>code]:rounded-md [&_:not(pre)>code]:before:content-[''] [&_:not(pre)>code]:after:content-[''] [&_p]:my-2.5 [&_ul]:my-2.5 [&_ul]:list-disc [&_ul]:pl-6 [&_ul]:marker:text-coral [&_ol]:my-2.5 [&_ol]:list-decimal [&_ol]:pl-6 [&_ol]:marker:text-coral [&_li]:my-1 [&_li]:pl-0.5 [&_h1]:font-display [&_h1]:text-[24px] [&_h1]:font-semibold [&_h1]:mt-5 [&_h1]:mb-2 [&_h2]:font-display [&_h2]:text-[20px] [&_h2]:font-semibold [&_h2]:mt-4 [&_h2]:mb-1.5 [&_h3]:text-[15.5px] [&_h3]:font-semibold [&_h3]:mt-3.5 [&_h3]:mb-1 [&_strong]:text-ink [&_strong]:font-semibold [&_a]:text-coral [&_a]:underline [&_a]:underline-offset-2 [&_a]:decoration-[rgba(139, 139, 139,0.4)] [&_a]:hover:text-coral [&_blockquote]:border-l-2 [&_blockquote]:border-coral-tint [&_blockquote]:pl-4 [&_blockquote]:text-ink-muted [&_blockquote]:italic [&_table]:text-[13px] [&_table]:w-full [&_table]:my-3 [&_th]:bg-canvas-hairline [&_th]:px-3 [&_th]:py-1.5 [&_th]:text-left [&_th]:font-semibold [&_td]:px-3 [&_td]:py-1.5 [&_td]:border [&_td]:border-canvas-hairline [&_th]:border [&_th]:border-canvas-hairline">
+    <div className="prose-invert break-words select-text text-ink-soft text-[15px] leading-[1.7] [&_pre_span]:!text-ink-soft [&_:not(pre)>code]:text-ink [&_:not(pre)>code]:text-[13px] [&_:not(pre)>code]:bg-canvas-hairline [&_:not(pre)>code]:border [&_:not(pre)>code]:border-canvas-hairline [&_:not(pre)>code]:px-1.5 [&_:not(pre)>code]:py-0.5 [&_:not(pre)>code]:rounded-md [&_:not(pre)>code]:before:content-[''] [&_:not(pre)>code]:after:content-[''] [&_p]:my-2.5 [&_ul]:my-2.5 [&_ul]:list-disc [&_ul]:pl-6 [&_ul]:marker:text-ink-muted [&_ol]:my-2.5 [&_ol]:list-decimal [&_ol]:pl-6 [&_ol]:marker:text-ink-muted [&_li]:my-1 [&_li]:pl-0.5 [&_h1]:font-display [&_h1]:text-[24px] [&_h1]:font-semibold [&_h1]:mt-5 [&_h1]:mb-2 [&_h2]:font-display [&_h2]:text-[20px] [&_h2]:font-semibold [&_h2]:mt-4 [&_h2]:mb-1.5 [&_h3]:text-[15.5px] [&_h3]:font-semibold [&_h3]:mt-3.5 [&_h3]:mb-1 [&_strong]:text-ink [&_strong]:font-semibold [&_a]:text-ink [&_a]:underline [&_a]:underline-offset-2 [&_a]:hover:text-ink [&_blockquote]:border-l-2 [&_blockquote]:border-canvas-hairline-strong [&_blockquote]:pl-4 [&_blockquote]:text-ink-muted [&_blockquote]:italic [&_table]:text-[13px] [&_table]:w-full [&_table]:my-3 [&_th]:bg-canvas-hairline [&_th]:px-3 [&_th]:py-1.5 [&_th]:text-left [&_th]:font-semibold [&_td]:px-3 [&_td]:py-1.5 [&_td]:border [&_td]:border-canvas-hairline [&_th]:border [&_th]:border-canvas-hairline">
       <Streamdown
         components={{
           // Intercept <pre> tags (which wrap block-level code in react-markdown)
@@ -642,7 +635,7 @@ function FileEditSummaryCard({
               unknown > 0 ? `${unknown} other` : null,
             ]
               .filter(Boolean)
-              .join(' · ')
+              .join(', ')
           : // No kinds: use create heuristic (added>0, removed=0) else "Changed"
             createdCount === edits.length && createdCount > 0
             ? `Created ${edits.length} file${edits.length === 1 ? '' : 's'}`
@@ -652,17 +645,17 @@ function FileEditSummaryCard({
     <div className="panel my-4 overflow-hidden max-w-lg">
       <div className="flex items-center justify-between gap-3 px-4 py-3">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-[10px] bg-coral-tint flex items-center justify-center flex-shrink-0">
-            <svg className="w-4 h-4 text-coral" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
+          <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-[8px] border border-canvas-hairline">
+            <svg className="w-4 h-4 text-ink-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75} aria-hidden="true">
               <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
             </svg>
           </div>
           <div className="min-w-0">
             <span className="text-[14px] font-semibold text-ink">{title}</span>
             <span className="text-[12.5px] font-mono ml-2">
-              <span className="text-signal">+{totalAdded}</span>
+              <span className="text-ink-soft">+{totalAdded}</span>
               {' '}
-              <span className="text-coral">-{totalRemoved}</span>
+              <span className="text-ink-muted">-{totalRemoved}</span>
             </span>
           </div>
         </div>
@@ -670,10 +663,10 @@ function FileEditSummaryCard({
           {onUndo && (
             <button
               onClick={onUndo}
-              className="btn-ghost !rounded-full !px-3 !py-1.5 !text-[12.5px] !font-medium bg-canvas-hairline focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+              className="btn-ghost !rounded-[6px] !px-3 !py-1.5 !text-[12.5px] !font-medium border border-canvas-hairline focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
               title="Revert these files to before this turn"
             >
-              <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+              <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2} aria-hidden="true">
                 <path strokeLinecap="round" strokeLinejoin="round" d="M3 10h10a4 4 0 014 4v2M3 10l4-4m-4 4l4 4" />
               </svg>
               Undo
@@ -682,7 +675,7 @@ function FileEditSummaryCard({
           {onReview && (
             <button
               onClick={onReview}
-              className="btn-secondary !rounded-full !px-3.5 !py-1.5 !text-[12.5px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+              className="btn-secondary !rounded-[6px] !px-3.5 !py-1.5 !text-[12.5px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
             >
               Review
             </button>
@@ -701,15 +694,15 @@ function FileEditSummaryCard({
           const fileRow = (
             <>
               <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
-                <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold bg-coral-tint text-coral shrink-0">
+                <span className="shrink-0 rounded-md border border-canvas-hairline px-1.5 py-0.5 font-mono text-[10px] font-medium text-ink-muted">
                   {ext}
                 </span>
                 <span className="text-ink-soft font-medium truncate font-mono">{fileName}</span>
                 {dirPath && <span className="text-ink-muted font-mono text-[11.5px] truncate">{dirPath}</span>}
               </div>
               <span className="text-[12px] font-mono flex-shrink-0 tabular-nums">
-                {edit.added > 0 && <span className="text-signal">+{edit.added}</span>}
-                {edit.removed > 0 && <span className="text-coral ml-1">-{edit.removed}</span>}
+                {edit.added > 0 && <span className="text-ink-soft">+{edit.added}</span>}
+                {edit.removed > 0 && <span className="ml-1 text-ink-muted">-{edit.removed}</span>}
               </span>
             </>
           );
@@ -1814,7 +1807,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           onFileModified?.(edit.path);
           if (lintIssues && lintIssues.length > 0) {
             const lintMsg = lintIssues
-              .map((i) => `${i.severity}: ${i.path}${i.line ? `:${i.line}` : ''} — ${i.message}`)
+              .map((i) => `${i.severity}: ${i.path}${i.line ? `:${i.line}` : ''} - ${i.message}`)
               .join('\n');
             const lintNotif: AgentMessage = {
               id: `lint-${Date.now()}`,
@@ -2051,7 +2044,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           payload.command.startsWith('__DELETE__')
             ? `Delete ${String(payload.args.path ?? 'path')}`
             : payload.command.startsWith('__RENAME__')
-            ? `Rename ${String(payload.args.old_path ?? 'path')} → ${String(payload.args.new_path ?? 'path')}`
+            ? `Rename ${String(payload.args.old_path ?? 'path')} to ${String(payload.args.new_path ?? 'path')}`
             : ['write_file', 'edit_file', 'apply_patch', 'batch_patch', 'create_directory'].includes(payload.toolName)
             ? `Approve ${payload.toolName.replace(/_/g, ' ')}`
             : `Run command: ${payload.command}`,
@@ -2205,7 +2198,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       clearTurnChanges();
       // Persist the truncation so a reload does not resurrect rewound turns.
       truncateAgentSessionMessages(sessionId, keepCount).catch(() => {});
-      setRewindNotice({ tone: 'ok', text: `Rewound to "${result.point.label}" — files and conversation restored.` });
+      setRewindNotice({ tone: 'ok', text: `Rewound to "${result.point.label}". Files and conversation restored.` });
       onFileExplorerRefreshProp?.();
       onEditsUpdate?.([]);
       return { success: true };
@@ -2233,7 +2226,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       setRewindNotice({ tone: 'ok', text: 'Checkpoint created.' });
       return true;
     }
-    setRewindNotice({ tone: 'error', text: 'Checkpoint failed — requires a git workspace.' });
+    setRewindNotice({ tone: 'error', text: 'Checkpoint failed. Requires a git workspace.' });
     return false;
   }, [resolveSessionId, workspaceRoot, sessions, hasActiveWorkspaceRun]);
   createCheckpointNowRef.current = createCheckpointNow;
@@ -2249,7 +2242,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         logFlow('rewind', 'rewind requested but NO snapshot for message', { messageIndex });
         setRewindNotice({
           tone: 'error',
-          text: 'Rewind unavailable for this message — snapshots are created per turn when the workspace is a git repo (see console [flow:rewind] for details).',
+          text: 'Rewind unavailable for this message. Snapshots are created per turn when the workspace is a git repo (see console [flow:rewind] for details).',
         });
         return;
       }
@@ -2316,7 +2309,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           setSessions((prev) =>
             prev.map((s) => (s.id === sessionId ? { ...s, messages: preRunMessages } : s)),
           );
-          setRewindNotice({ tone: 'error', text: 'Failed to trim history in the database — original messages were restored.' });
+          setRewindNotice({ tone: 'error', text: 'Failed to trim history in the database. Original messages were restored.' });
         });
       }
       setRewindNotice({ tone: 'ok', text: 'Re-running from this point…' });
@@ -2377,10 +2370,10 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
             s.id === sessionId ? { ...s, messages: preTruncateMessages } : s,
           ),
         );
-        setRewindNotice({ tone: 'error', text: 'Failed to remove later messages from the database — history was restored. The edited text is in the composer.' });
+        setRewindNotice({ tone: 'error', text: 'Failed to remove later messages from the database. History was restored. The edited text is in the composer.' });
       });
       setInput(stripAttachmentMarker(payload.prompt));
-      setRewindNotice({ tone: 'ok', text: 'Editing this message — later replies were removed. Update the text and send.' });
+      setRewindNotice({ tone: 'ok', text: 'Editing this message. Later replies were removed. Update the text and send.' });
       // Defer so React commits the truncated state before the composer focuses.
       setTimeout(() => inputRefA3.current?.focus(), 0);
     },
@@ -2398,7 +2391,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       const slice = buildForkSlice(session.messages, assistantIndex);
       if (slice.length === 0) return;
       const ok = window.confirm(
-        `Fork from here? A new chat will be created with the conversation up to this message — this chat stays untouched.`,
+        `Fork from here? A new chat will be created with the conversation up to this message. This chat stays untouched.`,
       );
       if (!ok) return;
       try {
@@ -4059,9 +4052,9 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       setAttachment(att);
       pendingAttachmentRef.current = att;
       if (att.text.startsWith('[Attachment "') && att.text.includes('cannot extract text')) {
-        setAttachError(`Cannot extract text from ${file.name} — the model will be told it is unreadable.`);
+        setAttachError(`Cannot extract text from ${file.name}. The model will be told it is unreadable.`);
       } else if (att.text.startsWith('[Attachment "') && (att.text.includes('failed to read') || att.text.includes('no extractable text'))) {
-        setAttachError(`Limited read of ${file.name} — a note will still be sent to the model.`);
+        setAttachError(`Limited read of ${file.name}. A note will still be sent to the model.`);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -4192,7 +4185,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                   id: `msg-${Date.now()}-compact-notice`,
                   role: 'assistant',
                   content:
-                    `Context compacted for the model: ~${beforeTokens.toLocaleString()} → ~${afterTokens.toLocaleString()} tokens (budget ${contextBudget.toLocaleString()}). ` +
+                    `Context compacted for the model: ~${beforeTokens.toLocaleString()} to ~${afterTokens.toLocaleString()} tokens (budget ${contextBudget.toLocaleString()}). ` +
                     `Composer dial now uses model context (~${afterTokens.toLocaleString()}). Chat history stays visible.`,
                   createdAt: new Date().toISOString(),
                 };
@@ -4215,7 +4208,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           }
         } else if (lcCmd === '/help') {
           feedbackText =
-            'Available commands:\n  /compact — shrink model context (dial drops; chat history stays)\n  /mcp — pick an MCP server (like /skills)\n  /skills — pick a skill\n  /lsp [on|off|status] — linter diagnostics\n  /help — this help';
+            'Available commands:\n  /compact: shrink model context (dial drops; chat history stays)\n  /mcp: pick an MCP server (like /skills)\n  /skills: pick a skill\n  /lsp [on|off|status]: linter diagnostics\n  /help: this help';
         } else if (lcCmd === '/mcp' || lcCmd === '/skills' || lcCmd === '/plan' || lcCmd === '/build' || lcCmd === '/auto') {
           // Incomplete composer pickers / mode switches — ignore if they leak here.
           feedbackText = '';
@@ -4460,8 +4453,8 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         // an image exists; local GGUF models can't see images regardless.
         attachedSystemBlock =
           `The user attached an image named "${effectiveAttachment.name}". ` +
-          `The image itself is not included in this context (vision models only) — ` +
-          `acknowledge the attachment and respond to the user's message.`;
+          `The image itself is not included in this context (vision models only). ` +
+          `Acknowledge the attachment and respond to the user's message.`;
       } else {
       const body = effectiveAttachment.text;
       // Notes from the parser already explain unreadable formats; don't wrap
@@ -5518,7 +5511,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         <div className="flex items-center gap-2 px-3 py-1.5 border-b border-canvas-hairline bg-canvas">
           <span
             className={`text-[11px] ${
-              rewindNotice.tone === 'ok' ? 'text-signal' : 'text-coral'
+              rewindNotice.tone === 'ok' ? 'text-ink-muted' : 'font-medium text-ink'
             }`}
           >
             {rewindNotice.text}
@@ -5535,13 +5528,13 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         >
           <div className="flex items-center justify-between px-3 py-2 border-b border-canvas-hairline bg-canvas-raised">
             <span className="text-xs text-ink-soft">
-              {activeDiffEdit.path.split(/[\\/]/).pop()} — {activeDiffEdit.description}
+              {activeDiffEdit.path.split(/[\\/]/).pop()}: {activeDiffEdit.description}
             </span>
             <button
               onClick={() => setShowDiff(null)}
-              className="click-scale p-1.5 bg-canvas-elevated hover:bg-canvas-surface rounded-lg text-ink-dim hover:text-white transition-all"
+              className="click-scale rounded-lg bg-canvas-elevated p-1.5 text-ink-dim transition-colors hover:bg-canvas-surface hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
             >
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
               </svg>
             </button>
@@ -5553,12 +5546,12 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       )}
 
       {/* Messages */}
-      <div ref={messagesContainerRef} data-testid={TEST_IDS.messagesContainer} className="flex-1 overflow-y-auto overflow-x-hidden px-6 pb-6 pt-8 space-y-7 relative min-w-0" style={{ overflowAnchor: 'auto' }}>
+      <div ref={messagesContainerRef} data-testid={TEST_IDS.messagesContainer} className="mx-auto w-full max-w-[880px] flex-1 overflow-y-auto overflow-x-hidden px-6 pb-6 pt-8 space-y-7 relative min-w-0" style={{ overflowAnchor: 'auto' }}>
         {sessionLoadError ? (
           <div className="flex-1 flex items-center justify-center min-h-[200px]">
             <div className="flex flex-col items-center gap-3 text-center max-w-sm px-4">
-              <div className="w-10 h-10 rounded-full bg-accent-crail-tint flex items-center justify-center text-coral">
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <div className="flex h-10 w-10 items-center justify-center rounded-full border border-canvas-hairline text-ink-muted">
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v4m0 4h.01M10.29 3.86l-8.48 14.7A1 1 0 002.71 20h18.58a1 1 0 00.86-1.44l-8.48-14.7a1 1 0 00-1.74 0z" />
                 </svg>
               </div>
@@ -5582,7 +5575,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         ) : isLoadingSession ? (
           <div className="flex-1 flex items-center justify-center min-h-[200px]">
             <div className="flex flex-col items-center gap-3 text-ink-faint">
-              <div className="w-6 h-6 border-2 border-coral border-t-transparent rounded-full motion-safe:animate-spin" />
+              <div className="h-6 w-6 rounded-full border-2 border-canvas-hairline-strong border-t-ink-muted motion-safe:animate-spin" />
               <p className="text-[13px] text-ink-muted">Loading conversation…</p>
             </div>
           </div>
@@ -5630,15 +5623,15 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                       aria-label="Rewind to before this message"
                       title={
                         point
-                          ? `Rewind to before this message — files and conversation restored to "${point.label}"`
-                          : 'Rewind unavailable — no snapshot exists for this message (needs a git workspace)'
+                          ? `Rewind to before this message. Files and conversation restored to "${point.label}"`
+                          : 'Rewind unavailable. No snapshot exists for this message (needs a git workspace)'
                       }
                       // Always visible — the user asked for the rewind button
                       // attached to EVERY message, not hidden behind hover.
                       className="flex h-8 w-8 items-center justify-center rounded-lg text-ink-muted opacity-50 hover:opacity-100 hover:text-ink hover:bg-canvas-hairline transition-colors focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                       onClick={() => handleRewindToMessage(index)}
                     >
-                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2} aria-hidden="true">
                         <path strokeLinecap="round" strokeLinejoin="round" d="M3 12a9 9 0 109-9 9.75 9.75 0 00-6.74 2.74L3 8" />
                         <path strokeLinecap="round" strokeLinejoin="round" d="M3 3v5h5" />
                       </svg>
@@ -5648,11 +5641,11 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                 <button
                       type="button"
                       aria-label="Edit and re-run this message"
-                      title="Edit this message — later replies are removed and you can send a corrected version"
+                      title="Edit this message. Later replies are removed and you can send a corrected version"
                       className="flex h-8 w-8 items-center justify-center rounded-lg text-ink-muted hover:text-ink hover:bg-canvas-hairline transition-colors opacity-0 group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                       onClick={() => handleEditUserMessage(index)}
                     >
-                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2} aria-hidden="true">
                         <path strokeLinecap="round" strokeLinejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
                       </svg>
                     </button>
@@ -5662,7 +5655,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                       <img
                         src={attachedImageDataUrl}
                         alt={attachmentLabel || 'Attached image'}
-                        className="mb-2 max-w-sm rounded-2xl border border-canvas-hairline-strong shadow-md cursor-zoom-in"
+                        className="mb-2 max-w-sm rounded-[10px] border border-canvas-hairline cursor-zoom-in"
                         onClick={() => {
                           // Full-size preview in a new inspector-style window/tab.
                           const w = window.open();
@@ -5676,7 +5669,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                       />
                       <span
                         className="chip mb-2"
-                        title="Local GGUF models cannot see images — only vision models receive image content"
+                        title="Local GGUF models cannot see images. Only vision models receive image content"
                       >
                         Image attached (vision models only)
                       </span>
@@ -5687,7 +5680,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                     </div>
                   )}
                   {userBody ? (
-                    <div className="max-w-full rounded-[20px] rounded-br-lg border border-coral-tint bg-canvas-surface px-[18px] py-3 text-ink text-[15px] leading-[1.6] shadow-[0_10px_26px_-16px_coral-tint] select-text whitespace-pre-wrap break-words">
+                    <div className="max-w-full rounded-[10px] border border-canvas-hairline bg-canvas-surface px-4 py-3 text-[15px] leading-[1.6] text-ink select-text whitespace-pre-wrap break-words">
                       {userBody}
                     </div>
                   ) : null}
@@ -5725,8 +5718,8 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                               : 'The model stopped before finishing. Retry, or try a different model.';
                       const linkBtn = 'click-scale px-3.5 py-1.5 text-[12.5px] font-medium rounded-full border border-canvas-hairline-strong text-ink-soft hover:bg-canvas-hairline transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral';
                       return (
-                      <div className="mt-3 flex flex-wrap items-center gap-2.5 rounded-2xl border border-hairline-coral bg-accent-crail-tint px-4 py-3" role="alert">
-                        <span className="text-[13px] text-coral">{hint}</span>
+                      <div className="mt-3 flex flex-wrap items-center gap-2.5 rounded-[10px] border border-canvas-hairline-strong px-4 py-3" role="alert">
+                        <span className="text-[13px] font-medium text-ink">{hint}</span>
                         {authIssue && (
                           <button type="button" className={linkBtn} onClick={() => window.dispatchEvent(new CustomEvent('navigate-to-settings'))}>
                             Open settings
@@ -5930,24 +5923,24 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                     />
                   );
                 })()}
-                <div className="absolute -top-3 right-0 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-0.5 rounded-xl border border-canvas-hairline bg-canvas-surface p-1 shadow-glow-sm">
+                <div className="absolute -top-3 right-0 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-0.5 rounded-xl border border-canvas-hairline bg-canvas-surface p-1">
                   <button
                     className="flex h-7 w-7 items-center justify-center rounded-lg hover:bg-canvas-hairline text-ink-muted hover:text-ink transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
-                    title="Re-run from here — truncates after this reply and resends the original prompt"
+                    title="Re-run from here. Truncates after this reply and resends the original prompt"
                     aria-label="Re-run from here"
                     onClick={() => void handleReRunFromAssistant(index)}
                   >
-                    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
+                    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75} aria-hidden="true">
                       <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
                     </svg>
                   </button>
                   <button
                     className="flex h-7 w-7 items-center justify-center rounded-lg hover:bg-canvas-hairline text-ink-muted hover:text-ink transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
-                    title="Fork from here — copies the conversation up to this reply into a new chat"
+                    title="Fork from here. Copies the conversation up to this reply into a new chat"
                     aria-label="Fork from here"
                     onClick={() => void handleForkFromAssistant(index)}
                   >
-                    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
+                    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75} aria-hidden="true">
                       <path strokeLinecap="round" strokeLinejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
                     </svg>
                   </button>
@@ -5956,7 +5949,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                     title="Copy"
                     onClick={() => navigator.clipboard.writeText(msg.content).catch(() => {})}
                   >
-                    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
+                    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75} aria-hidden="true">
                       <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
                       <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1" />
                     </svg>
@@ -5992,7 +5985,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                 <WaitingIndicator
                   label={
                     agentStuck
-                      ? 'Stuck — recovering…'
+                      ? 'Stuck. Recovering…'
                       : prepStatus || PHASE_LABELS[agentPhase] || 'Thinking…'
                   }
                 />
@@ -6014,8 +6007,8 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
             {uniqueExecutingTools.map((tool) => (
                 <div key={tool.id} data-testid={TEST_IDS.toolExecutionCard}>
                   {tool.name === '__pending__' ? (
-                  <div className="flex items-center gap-2.5 px-4 py-2.5 bg-canvas-hairline border border-canvas-hairline rounded-2xl">
-                    <Spinner className="w-3.5 h-3.5 text-coral" />
+                  <div className="flex items-center gap-2.5 rounded-[10px] border border-canvas-hairline bg-canvas-surface px-4 py-2.5">
+                    <Spinner className="w-3.5 h-3.5 text-ink-muted" />
                     <span className="text-[12.5px] text-ink-muted">Preparing tool call…</span>
                   </div>
                 ) : tool.name === 'run_command' || tool.name === 'run_tests' ? (
@@ -6050,7 +6043,14 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                     onClick={() => onOpenInspectorView?.({ type: 'tasks' })}
                   />
                 ) : (
-                  <UnifiedToolCard toolName={tool.name} args={tool.args} status={tool.status} onOpenFile={handleOpenToolFile} onSelect={handleOpenToolFile} />
+                  <UnifiedToolCard
+                    toolName={tool.name}
+                    args={tool.args}
+                    status={tool.status}
+                    durationMs={tool.elapsedSecs != null ? tool.elapsedSecs * 1_000 : undefined}
+                    onOpenFile={handleOpenToolFile}
+                    onSelect={handleOpenToolFile}
+                  />
                 )}
                 </div>
               ))}
@@ -6078,10 +6078,10 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
             <button
               data-testid={TEST_IDS.jumpToLatest}
               onClick={jumpToLatest}
-              className="click-scale pointer-events-auto inline-flex items-center gap-2 px-4 py-2 rounded-full bg-canvas-surface/95  border border-coral/40 text-[12.5px] font-medium text-ink hover:border-coral hover:bg-canvas-elevated transition-all shadow-lg shadow-black/50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+              className="click-scale pointer-events-auto inline-flex items-center gap-2 rounded-[8px] border border-canvas-hairline-strong bg-canvas-surface px-3 py-2 text-[12.5px] font-medium text-ink transition-colors hover:bg-canvas-elevated focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
               title="Jump to latest"
             >
-              <svg className="w-3.5 h-3.5 text-coral" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <svg className="w-3.5 h-3.5 text-ink-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 14l-7 7m0 0l-7-7m7 7V3" />
               </svg>
               <span>Jump to latest</span>
@@ -6109,7 +6109,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         />
         {/* A4: Slash command picker dropdown */}
         {slashQuery !== null && (
-          <div className="absolute left-2 bottom-full mb-1 min-w-[240px] max-w-[340px] bg-canvas border border-canvas-hairline rounded-xl shadow-2xl overflow-hidden z-20 flex flex-col max-h-[240px]">
+          <div className="absolute left-2 bottom-full mb-1 min-w-[240px] max-w-[340px] bg-canvas border border-canvas-hairline rounded-xl overflow-hidden z-20 flex flex-col max-h-[240px]">
             {slashMenuEntries.filter(
               (entry) =>
                 entry.id.includes(slashQuery.toLowerCase()) ||
@@ -6135,7 +6135,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                   }
                 }}
                 className={`flex items-center gap-3 px-3 py-2 text-left text-[13px] ${
-                  idx === slashIndex ? 'bg-coral-tint text-ink-soft' : 'text-ink-muted hover:bg-canvas-hairline'
+                  idx === slashIndex ? 'bg-canvas-elevated text-ink font-medium' : 'text-ink-muted hover:bg-canvas-hairline'
                 }`}
               >
                 <div className="flex flex-col overflow-hidden">
@@ -6155,7 +6155,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           );
           if (filteredSkills.length === 0) return null;
           return (
-            <div className="absolute left-2 bottom-full mb-1 min-w-[240px] max-w-[320px] bg-canvas border border-canvas-hairline rounded-xl shadow-2xl overflow-hidden z-20 flex flex-col max-h-[200px] overflow-y-auto">
+            <div className="absolute left-2 bottom-full mb-1 min-w-[240px] max-w-[320px] bg-canvas border border-canvas-hairline rounded-xl overflow-hidden z-20 flex flex-col max-h-[200px] overflow-y-auto">
               {filteredSkills.map((skill, idx) => (
                   <button
                     key={skill.id}
@@ -6163,7 +6163,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                     onClick={(e) => { e.preventDefault(); insertSkillAtCaret(skill.id); }}
                     onMouseDown={(e) => { e.preventDefault(); insertSkillAtCaret(skill.id); }}
                     className={`flex items-center gap-3 px-3 py-2 text-left text-[13px] ${
-                      idx === skillIndex ? 'bg-coral-tint text-ink-soft' : 'text-ink-muted hover:bg-canvas-hairline'
+                      idx === skillIndex ? 'bg-canvas-elevated text-ink font-medium' : 'text-ink-muted hover:bg-canvas-hairline'
                     }`}
                   >
                     <div className="flex flex-col overflow-hidden">
@@ -6178,17 +6178,17 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
 
         {/* A3: @-mention picker dropdown */}
         {mentionQuery !== null && mentionResults.length > 0 && (
-          <div className="mb-2 max-h-[180px] overflow-y-auto rounded-lg border border-canvas-elevated bg-[#171717] shadow-lg">
+          <div className="mb-2 max-h-[180px] overflow-y-auto rounded-lg border border-canvas-elevated bg-canvas-surface">
             {mentionResults.map((suggestion, idx) => (
               <button
                 key={`${suggestion.type}:${suggestion.value}`}
                 type="button"
                 onMouseDown={(e) => { e.preventDefault(); insertMentionAtCaret(suggestion.value); }}
                 className={`click-scale w-full text-left px-3 py-1.5 text-[12px] font-mono truncate transition-colors ${
-                  idx === mentionIndex ? 'bg-canvas-elevated text-[#dcdcdc]' : 'text-ink-dim hover:bg-[#212121]'
+                  idx === mentionIndex ? 'bg-canvas-elevated text-ink-soft' : 'text-ink-dim hover:bg-canvas-elevated'
                 }`}
               >
-                <span className="text-coral">@</span>
+                <span className="text-ink-muted">@</span>
                 {suggestionLabel(suggestion)}
                 {suggestion.type !== 'file' && (
                   <span className="ml-2 text-[11px] text-ink-faint">{suggestion.type}</span>
@@ -6202,18 +6202,18 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           {queuedMessages.length > 0 && (
             <div className="flex flex-wrap gap-1.5 px-1 animate-in fade-in slide-in-from-bottom-1">
               {queuedMessages.map((msg, idx) => (
-                <span key={idx} className="px-2.5 py-1 bg-canvas-surface border border-coral/30 text-ink-soft rounded-lg text-[11px] flex items-center gap-2 shadow-sm group">
-                  <svg className="w-3 h-3 text-coral flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <span key={idx} className="px-2.5 py-1 bg-canvas-surface border border-canvas-hairline text-ink-soft rounded-lg text-[11px] flex items-center gap-2 group">
+                  <svg className="w-3 h-3 text-ink-muted flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
                   </svg>
                   <span className="truncate max-w-[200px]">{msg.length > 40 ? msg.slice(0, 40) + '…' : msg}</span>
                   <span className="text-[9px] text-ink-faint font-mono">#{idx + 1}</span>
                   <button
                     onClick={() => setQueuedMessages((prev) => prev.filter((_, i) => i !== idx))}
-                    className="text-ink-faint hover:text-coral transition-colors flex-shrink-0"
+                    className="text-ink-faint transition-colors hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral flex-shrink-0"
                     title="Remove from queue"
                   >
-                    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
                     </svg>
                   </button>
@@ -6224,7 +6224,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           {attachedMentions.length > 0 && (
             <div className="flex flex-wrap gap-1.5 px-1 animate-in fade-in slide-in-from-bottom-1">
               {attachedMentions.map(path => (
-                <span key={path} className="px-2 py-1 bg-canvas-surface border border-coral/20 text-coral rounded-md text-[10px] font-mono flex items-center gap-1.5 shadow-sm">
+                <span key={path} className="flex items-center gap-1.5 rounded-md border border-canvas-hairline bg-canvas-surface px-2 py-1 font-mono text-[10px] text-ink-soft">
                   <FileIcon name={path.split(/[\\/]/).pop() || ''} size={10} />
                   {path.split(/[\\/]/).pop()}
                 </span>
@@ -6264,19 +6264,22 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
               <button
                 type="button"
                 onClick={() => setAttachment(null)}
-                className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-ink-muted hover:bg-ink-muted text-white flex items-center justify-center text-xs leading-none transition-colors"
+                className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full border border-canvas-hairline bg-canvas-elevated text-ink-muted transition-colors hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                 title="Remove attachment"
+                aria-label="Remove attachment"
               >
-                ×
+                <svg className="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8} aria-hidden="true">
+                  <path strokeLinecap="round" d="M6 6l12 12M18 6L6 18" />
+                </svg>
               </button>
             </div>
           )}
           {attachError && (
-            <div className="mb-2 px-1 text-[11px] text-coral">
+            <div className="mb-2 px-1 text-[11px] font-medium text-ink">
               {attachError}
             </div>
           )}
-          <div className="flex flex-col bg-canvas-raised border border-canvas-hairline rounded-2xl transition-all duration-200 focus-within:border-canvas-hairline-strong shadow-sm">
+          <div className="flex flex-col rounded-[10px] border border-canvas-hairline bg-canvas-surface transition-colors duration-150 focus-within:border-canvas-hairline-strong">
             <div className="flex items-end gap-2 p-3 pb-2 relative">
               <div className="flex-1 relative">
                 <textarea
@@ -6407,10 +6410,10 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                     <button
                       data-testid={TEST_IDS.stopBtn}
                       onClick={handleStop}
-                      className="w-8 h-8 flex items-center justify-center rounded-xl bg-canvas-raised border border-canvas-hairline-strong text-ink-soft hover:bg-canvas-elevated transition-all duration-150 focus:outline-none shadow-sm ml-2 mb-0.5 flex-shrink-0"
+                      className="ml-2 mb-0.5 flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-[8px] border border-canvas-hairline-strong bg-canvas-raised text-ink-soft transition-colors duration-150 hover:bg-canvas-elevated focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                       title="Stop"
                     >
-                      <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 24 24">
+                      <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                         <rect x="6" y="6" width="12" height="12" rx="1" />
                       </svg>
                     </button>
@@ -6421,10 +6424,10 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                     data-testid={TEST_IDS.sendBtn}
                     onClick={() => handleSend()}
                     disabled={(!input.trim() && !attachment) || allModelIds.length === 0}
-                    className="w-8 h-8 flex items-center justify-center rounded-xl bg-coral text-ink hover:bg-coral-strong disabled:opacity-30 disabled:cursor-not-allowed transition-all duration-150 focus:outline-none disabled:shadow-none shadow-[0_0_12px_coral-tint] ml-2 mb-0.5 flex-shrink-0"
+                    className="ml-2 mb-0.5 flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-[8px] bg-coral text-canvas transition-colors hover:bg-coral-strong disabled:cursor-not-allowed disabled:bg-canvas-elevated disabled:text-ink-faint focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral"
                     title={showLiveRunUi ? 'Queue message' : 'Send'}
                   >
-                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5}>
+                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5} aria-hidden="true">
                       <path strokeLinecap="round" strokeLinejoin="round" d="M5 12h14M12 5l7 7-7 7" />
                     </svg>
                   </button>
@@ -6440,17 +6443,17 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                   <button
                     type="button"
                     onClick={() => setModeDropdownOpen((o) => !o)}
-                    className="flex items-center gap-1 px-2 py-1 text-[11px] text-ink-faint hover:text-ink-muted hover:bg-canvas-hairline rounded-md transition-all duration-150 focus:outline-none"
+                    className="flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-ink-faint transition-colors duration-150 hover:bg-canvas-hairline hover:text-ink-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                     aria-expanded={modeDropdownOpen}
                     aria-haspopup="listbox"
                   >
                     <span className="capitalize">{agentMode}</span>
-                    <svg className={`w-3 h-3 transition-transform duration-150 ${modeDropdownOpen ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
+                    <svg className={`w-3 h-3 transition-transform duration-150 ${modeDropdownOpen ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75} aria-hidden="true">
                       <path strokeLinecap="round" strokeLinejoin="round" d="M6 9l6 6 6-6" />
                     </svg>
                   </button>
                   {modeDropdownOpen && (
-                    <div className="absolute left-0 bottom-full mb-1.5 w-40 bg-canvas-raised border border-canvas-hairline-strong rounded-xl shadow-glow-sm py-1 z-20 animate-rise-in">
+                    <div className="absolute left-0 bottom-full mb-1.5 w-40 bg-canvas-raised border border-canvas-hairline-strong rounded-xl py-1 z-20 animate-rise-in">
                       {[
                         { label: 'Plan', value: 'plan' as const, desc: 'Generate a step-by-step plan' },
                         { label: 'Build', value: 'build' as const, desc: 'Execute tasks with tools' },
@@ -6464,10 +6467,10 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                             setModeDropdownOpen(false);
                           }}
                           className={`w-full text-left px-3 py-2 hover:bg-canvas-hairline transition-colors focus:outline-none ${
-                            agentMode === value ? 'bg-coral-tint' : ''
+                            agentMode === value ? 'bg-canvas-elevated' : ''
                           }`}
                         >
-                          <div className={`text-[12px] ${agentMode === value ? 'text-coral' : 'text-ink-soft'}`}>{label}</div>
+                          <div className={`text-[12px] ${agentMode === value ? 'font-medium text-ink' : 'text-ink-soft'}`}>{label}</div>
                           <div className="text-[10px] text-ink-faint mt-0.5">{desc}</div>
                         </button>
                       ))}
@@ -6484,7 +6487,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                 >
                   Approval required
                 </span>
-                <div className="w-[1px] h-3 bg-[rgba(248, 248, 248,0.1)] mx-0.5" />
+                <div className="w-[1px] h-3 bg-canvas-hairline mx-0.5" />
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -6497,16 +6500,16 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
                   disabled={attaching}
-                  className={`w-7 h-7 flex items-center justify-center rounded-md transition-all duration-150 focus:outline-none flex-shrink-0 ${attaching ? 'opacity-40 pointer-events-none' : 'text-ink-muted hover:text-ink-soft hover:bg-canvas-hairline'}`}
+                  className={`flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md transition-colors duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral ${attaching ? 'pointer-events-none opacity-40' : 'text-ink-muted hover:bg-canvas-hairline hover:text-ink-soft'}`}
                   title={attaching ? 'Reading file…' : 'Attach file'}
                 >
                   {attaching ? (
-                    <svg className="w-3.5 h-3.5 animate-spin" fill="none" viewBox="0 0 24 24">
+                    <svg className="w-3.5 h-3.5 animate-spin" fill="none" viewBox="0 0 24 24" aria-hidden="true">
                       <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
                       <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
                     </svg>
                   ) : (
-                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75} aria-hidden="true">
                       <path strokeLinecap="round" strokeLinejoin="round" d="M21.44 11.05l-9.19 9.19a5.002 5.002 0 01-7.07-7.07l9.19-9.19a3.333 3.333 0 014.71 4.71l-9.2 9.19a1.667 1.667 0 01-2.36-2.36l8.49-8.48" />
                     </svg>
                   )}
@@ -6515,17 +6518,17 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                   <button
                     type="button"
                     onClick={() => setModelDropdownOpen((open) => !open)}
-                    className="flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-ink-muted hover:text-ink-soft hover:bg-canvas-hairline rounded-md transition-all duration-150 focus:outline-none"
+                    className="flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-ink-muted transition-colors duration-150 hover:bg-canvas-hairline hover:text-ink-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                     aria-expanded={modelDropdownOpen}
                     aria-haspopup="listbox"
                   >
                     <span className="truncate max-w-[120px]">{selectedModelDisplayName}</span>
-                    <svg className={`w-3 h-3 text-ink-faint transition-transform duration-150 ${modelDropdownOpen ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
+                    <svg className={`w-3 h-3 text-ink-faint transition-transform duration-150 ${modelDropdownOpen ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75} aria-hidden="true">
                       <path strokeLinecap="round" strokeLinejoin="round" d="M6 9l6 6 6-6" />
                     </svg>
                   </button>
                   {modelDropdownOpen && (
-                    <div className="absolute right-0 bottom-full mb-1.5 w-56 max-h-72 overflow-auto bg-canvas border border-canvas-hairline-strong rounded-xl shadow-glow-sm py-1 z-20 animate-rise-in">
+                    <div className="absolute right-0 bottom-full mb-1.5 w-56 max-h-72 overflow-auto bg-canvas border border-canvas-hairline-strong rounded-xl py-1 z-20 animate-rise-in">
                       {categorizedModels.local.length > 0 && (
                         <div className="px-1.5 py-1">
                           <div className="px-2 py-1 text-[11px] font-medium text-ink-faint">Local</div>
@@ -6539,7 +6542,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                               }}
                               className={`w-full text-left px-2 py-1.5 text-[11px] rounded-lg transition-colors focus:outline-none ${
                                 model === selectedModel
-                                  ? 'bg-coral-tint text-ink-soft'
+                                  ? 'bg-canvas-elevated text-ink font-medium'
                                   : 'text-ink-muted hover:bg-canvas-hairline hover:text-ink-soft'
                               }`}
                             >
@@ -6564,7 +6567,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                                 }}
                                 className={`w-full text-left px-2 py-1.5 text-[11px] rounded-lg transition-colors focus:outline-none ${
                                   model.id === selectedModel
-                                    ? 'bg-coral-tint text-ink-soft'
+                                    ? 'bg-canvas-elevated text-ink font-medium'
                                     : 'text-ink-muted hover:bg-canvas-hairline hover:text-ink-soft'
                                 }`}
                               >

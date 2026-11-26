@@ -124,7 +124,7 @@ export function McpInstalledTab({
         parts.push(`Failed: ${failNames}`);
         setErrorMsg(failNames);
       }
-      const msg = parts.join(' — ') || 'No servers configured.';
+      const msg = parts.join(', ') || 'No servers configured.';
       setInfoMsg(msg);
       onShowToast?.(result.failed.length > 0 ? 'error' : 'info', msg);
       await refresh();
@@ -252,11 +252,11 @@ export function McpInstalledTab({
           try {
             const result = await mcpStartAll(workspaceRoot);
             const msg = result.failed.length > 0
-              ? `Installed ${entry.name} — ${result.started.length} started, ${result.failed.length} failed`
-              : `Installed ${entry.name} — started successfully`;
+              ? `Installed ${entry.name}: ${result.started.length} started, ${result.failed.length} failed`
+              : `Installed ${entry.name} and started successfully`;
             onShowToast?.(result.failed.length > 0 ? 'error' : 'info', msg);
           } catch (err) {
-            const msg = `Installed ${entry.name} — failed to start: ${String(err)}`;
+            const msg = `Installed ${entry.name} but failed to start: ${String(err)}`;
             onShowToast?.('error', msg);
           }
           await refresh();
@@ -331,7 +331,7 @@ export function McpInstalledTab({
         <div className="flex items-center gap-3">
           <button
             onClick={toggleTelemetry}
-            className="click-scale flex items-center gap-1.5 text-[11px] text-ink-muted hover:text-white transition-all"
+            className="click-scale flex items-center gap-1.5 text-[11px] text-ink-muted hover:text-white transition-colors motion-reduce:transition-none"
             title="Opt-in: count MCP server start success/failure locally (no payloads, no network)"
             aria-label="Toggle MCP telemetry"
           >
@@ -343,7 +343,7 @@ export function McpInstalledTab({
           <div className="flex items-center gap-0.5">
           <button
             onClick={refresh}
-            className="click-scale p-1.5 rounded-lg text-ink-muted hover:text-white hover:bg-canvas-raised transition-all"
+            className="click-scale p-1.5 rounded-lg text-ink-muted hover:text-white hover:bg-canvas-raised transition-colors motion-reduce:transition-none"
             title="Refresh status"
             aria-label="Refresh status"
             disabled={isLoading}
@@ -364,7 +364,7 @@ export function McpInstalledTab({
           </button>
           <button
             onClick={importFromClaudeCursor}
-            className="click-scale p-1.5 rounded-lg text-ink-muted hover:text-white hover:bg-canvas-raised transition-all"
+            className="click-scale p-1.5 rounded-lg text-ink-muted hover:text-white hover:bg-canvas-raised transition-colors motion-reduce:transition-none"
             title="Import MCP servers from a Claude Desktop / Cursor mcp.json"
             aria-label="Import from Claude/Cursor"
           >
@@ -376,7 +376,7 @@ export function McpInstalledTab({
           </button>
           <button
             onClick={startAll}
-            className="click-scale p-1.5 rounded-lg text-ink-muted hover:text-white hover:bg-canvas-raised transition-all"
+            className="click-scale p-1.5 rounded-lg text-ink-muted hover:text-white hover:bg-canvas-raised transition-colors motion-reduce:transition-none"
             title="Start all servers"
             aria-label="Start all servers"
           >
@@ -386,7 +386,7 @@ export function McpInstalledTab({
           </button>
           <button
             onClick={beginAdd}
-            className="click-scale p-1.5 rounded-lg text-ink-muted hover:text-white hover:bg-canvas-raised transition-all"
+            className="click-scale p-1.5 rounded-lg text-ink-muted hover:text-white hover:bg-canvas-raised transition-colors motion-reduce:transition-none"
             title="Add server manually"
             aria-label="Add server manually"
           >

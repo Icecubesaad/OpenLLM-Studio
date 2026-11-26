@@ -17,6 +17,16 @@ vi.mock('@tauri-apps/plugin-opener', () => ({
   open: vi.fn(),
 }));
 
+// Recharts' ResponsiveContainer needs ResizeObserver, which jsdom does not ship.
+class ResizeObserverStub {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+if (typeof globalThis.ResizeObserver === 'undefined') {
+  globalThis.ResizeObserver = ResizeObserverStub as unknown as typeof ResizeObserver;
+}
+
 // Mock window.matchMedia in browser-like environments only
 if (typeof window !== 'undefined') {
   Object.defineProperty(window, 'matchMedia', {

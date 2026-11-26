@@ -143,7 +143,7 @@ Based on the user's instruction and the project context, generate a set of well-
 Guidelines:
 - If the user's request is specific (e.g. "Always use TypeScript interfaces"), generate 1-3 concise rules that capture the intent.
 - If the user's request is broad (e.g. "generate rules for this project"), analyze the project context (tech stack, frameworks, file structure) and generate 5-12 rules that are genuinely useful for this specific project. Cover: naming conventions, file organization, testing approach, code style, framework-specific patterns, error handling, and any other conventions visible from the project structure.
-- Keep each rule concise and actionable — one sentence max per rule.
+- Keep each rule concise and actionable: one sentence max per rule.
 - Do not over-generate. Only add rules that are genuinely relevant to THIS project.
 - Do not repeat rules that would already be obvious to a competent developer.`;
 
@@ -199,14 +199,14 @@ Guidelines:
             value={newRuleInput}
             onChange={(e) => { setNewRuleInput(e.target.value); setGenerateError(null); }}
             disabled={isGenerating}
-            placeholder="Add a rule — e.g. &quot;Always use TypeScript interfaces&quot;"
-            className="w-full bg-canvas-hairline border border-canvas-hairline rounded-lg pl-3 pr-3 py-2 text-[12px] text-ink-soft placeholder:text-ink-faint focus:outline-none focus:border-hairline-strong focus:bg-canvas-hairline disabled:opacity-50 transition-all"
+            placeholder="Add a rule, e.g. &quot;Always use TypeScript interfaces&quot;"
+            className="w-full bg-canvas-hairline border border-canvas-hairline rounded-lg pl-3 pr-3 py-2 text-[12px] text-ink-soft placeholder:text-ink-faint focus:outline-none focus:border-hairline-strong focus:bg-canvas-hairline disabled:opacity-50 transition-colors motion-reduce:transition-none"
           />
         </div>
         <button
           type="submit"
           disabled={!newRuleInput.trim() || isGenerating}
-          className="flex-shrink-0 px-3 py-2 rounded-lg bg-canvas-hairline text-ink-muted hover:text-ink-soft hover:bg-canvas-hairline-strong disabled:opacity-30 disabled:cursor-not-allowed transition-all text-[11px] font-medium flex items-center gap-1.5"
+          className="flex-shrink-0 px-3 py-2 rounded-lg bg-canvas-hairline text-ink-muted hover:text-ink-soft hover:bg-canvas-hairline-strong disabled:opacity-30 disabled:cursor-not-allowed transition-colors motion-reduce:transition-none text-[11px] font-medium flex items-center gap-1.5"
           title="Add rule to AGENTS.md"
         >
           {isGenerating ? (

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, lazy, Suspense, type ReactNode } from 'react';
+import { useState, useEffect, useRef, useCallback, lazy, Suspense, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useOllamaHealth } from './hooks/useOllamaHealth';
 import { useAppStore } from './store/appStore';
@@ -16,6 +16,7 @@ import { ProofRail } from './components/ProofRail';
 import { BrandMark } from './components/brand/BrandMark';
 import { BootScreen, BootButton } from './components/brand/BootScreen';
 import { useDelayedFlag } from './components/brand/motion';
+import { CommandPalette, COMMAND_PALETTE_OPEN_EVENT } from './components/CommandPalette';
 
 const ModelLibraryPage = lazy(() => import('./pages/ModelLibraryPage').then(m => ({ default: m.ModelLibraryPage })));
 const ChatPage = lazy(() => import('./pages/ChatPage').then(m => ({ default: m.ChatPage })));
@@ -47,6 +48,13 @@ function App() {
   const [dbVitals, setDbVitals] = useState<DbVitals | null>(null);
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [showPrivateAiSetup, setShowPrivateAiSetup] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  // Mirrors palette state so the keydown listener never goes stale.
+  const commandPaletteOpenRef = useRef(false);
+  const setPalette = useCallback((next: boolean) => {
+    commandPaletteOpenRef.current = next;
+    setCommandPaletteOpen(next);
+  }, []);
   // The Private AI wizard follows the legacy first-run flow rather than
   // stacking on top of it. Existing installations that already finished that
   // flow are not interrupted; the localStorage flag keeps it a one-time path.
@@ -212,6 +220,33 @@ function App() {
     };
   }, []);
 
+  // Global command palette (Ctrl/Cmd+K). The Agent session sidebar owns the
+  // same chord while its workspace is mounted; when that surface handles the
+  // key it calls preventDefault, so we skip it and keep that shortcut intact.
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey || event.shiftKey) return;
+      if (!(event.ctrlKey || event.metaKey)) return;
+      if (event.key.toLowerCase() !== 'k') return;
+      // Defer to the next task so surfaces that own this chord (the Agent
+      // session sidebar) get first say. If one of them called preventDefault,
+      // we leave its shortcut alone and do not open the palette.
+      const shouldToggle = !commandPaletteOpenRef.current;
+      queueMicrotask(() => {
+        if (event.defaultPrevented) return;
+        event.preventDefault();
+        setPalette(shouldToggle);
+      });
+    };
+    const handleOpen = () => setPalette(true);
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener(COMMAND_PALETTE_OPEN_EVENT, handleOpen);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener(COMMAND_PALETTE_OPEN_EVENT, handleOpen);
+    };
+  }, [setPalette]);
+
   // BE-02: one-time toast when Rust falls back on default optimization settings.
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -328,6 +363,7 @@ function App() {
   return (
     <div className="h-full overflow-hidden bg-canvas">
       <ToastContainer toasts={toasts} onRemove={removeToast} />
+      <CommandPalette open={commandPaletteOpen} onClose={() => setPalette(false)} />
       {/* P1-3: surfaces the upgrade modal when a Rust gate error fires. */}
       <UpgradeModal />
       {showOnboarding && (

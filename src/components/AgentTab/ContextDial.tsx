@@ -36,7 +36,13 @@ export function ContextDial({ used, budget, size = 34 }: ContextDialProps) {
       style={{ width: size, height: size }}
       title={`Context (estimate): ≈${used.toLocaleString()} / ${budget.toLocaleString()} tokens · ${Math.round(pct)}%`}
     >
-      <svg width={size} height={size} className="-rotate-90">
+      <svg
+        width={size}
+        height={size}
+        className="-rotate-90"
+        role="img"
+        aria-label={`Context usage: ${Math.round(pct)} percent`}
+      >
         <circle
           cx={size / 2}
           cy={size / 2}
@@ -59,6 +65,7 @@ export function ContextDial({ used, budget, size = 34 }: ContextDialProps) {
         />
       </svg>
       <span
+        aria-hidden="true"
         className="absolute inset-0 flex items-center justify-center font-mono tabular-nums"
         style={{ fontSize: Math.max(8, Math.round(size / 4.2)), color }}
       >

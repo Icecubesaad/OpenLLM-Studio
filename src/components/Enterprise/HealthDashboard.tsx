@@ -19,10 +19,10 @@ import {
   Section,
   SettingsGroup,
   SettingsRow,
-  StatStrip,
   StatusPill,
   errorMessage,
 } from '../settings/SettingsKit';
+import { KpiRow } from './MetricsPrimitives';
 import { RawErrorDetail, presentBackendError } from './ReceiptsPanel';
 import { shortHash } from './enterpriseUtils';
 
@@ -148,27 +148,37 @@ export function HealthDashboard() {
         </div>
       )}
 
-      <StatStrip
+      <KpiRow
+        columns={4}
+        className="mt-4"
         items={[
           {
             label: 'Local runtime',
-            value: loadedModel ? 'Model loaded' : 'Idle',
+            value: loadedModel ? 'Loaded' : 'Idle',
             hint: loadedModel ? loadedModel.name : 'No model currently loaded',
+            numeric: false,
+            note: 'no prior period',
           },
           {
             label: 'Gateway',
-            value: gateway ? (gateway.ok ? 'Healthy' : 'Unreachable') : 'Unknown',
+            value: gateway ? (gateway.ok ? 'Healthy' : 'Down') : 'No data',
             hint: host ? `127.0.0.1:${host.port}` : 'Host status unavailable',
+            numeric: false,
+            note: 'no prior period',
           },
           {
             label: 'Receipt chain',
-            value: chain ? (chain.valid ? 'Valid' : 'Failed') : 'Unknown',
+            value: chain ? (chain.valid ? 'Valid' : 'Failed') : 'No data',
             hint: chain ? `${chain.checked} records checked` : 'Not checked',
+            numeric: false,
+            note: 'no prior period',
           },
           {
             label: 'Egress guard',
-            value: egress ? (egress.enabled ? 'Enforced' : 'Permissive') : 'Unknown',
-            hint: egress ? (egress.deny_all ? 'Deny all' : `${egress.allowlist.length} allowed host(s)`) : 'Not loaded',
+            value: egress ? (egress.enabled ? 'Enforced' : 'Permissive') : 'No data',
+            hint: egress ? (egress.deny_all ? 'Deny all' : `${egress.allowlist.length} allowed`) : 'Not loaded',
+            numeric: false,
+            note: 'no prior period',
           },
         ]}
       />
@@ -241,11 +251,16 @@ export function HealthDashboard() {
         {completed === steps.length ? (
           <Notice tone="ok" title="Ready to use locally">All four setup milestones are present.</Notice>
         ) : (
-          <div className="grid gap-2 sm:grid-cols-2">
+          <div className="border-y border-canvas-hairline">
             {steps.map((step) => (
-              <div key={step.label} className="flex items-center justify-between gap-3 rounded-xl border border-canvas-hairline bg-canvas-inset px-3.5 py-2.5">
-                <span className="text-[13px] text-ink-soft">{step.label}</span>
-                <StatusPill tone={step.done ? 'ok' : 'neutral'}>{step.done ? 'Done' : 'Pending'}</StatusPill>
+              <div key={step.label} className="flex items-center justify-between gap-3 border-b border-canvas-hairline py-2 last:border-b-0">
+                <span className="flex items-center gap-2 text-[13px] text-ink-soft">
+                  <span aria-hidden="true" className={`inline-block h-1.5 w-1.5 ${step.done ? 'bg-signal' : 'bg-canvas-hairline-strong'}`} />
+                  {step.label}
+                </span>
+                <span className={`font-mono text-[11px] tabular-nums ${step.done ? 'text-ink-soft' : 'text-ink-muted'}`}>
+                  {step.done ? 'Done' : 'Pending'}
+                </span>
               </div>
             ))}
           </div>

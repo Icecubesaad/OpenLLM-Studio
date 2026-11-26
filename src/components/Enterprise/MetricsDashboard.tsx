@@ -23,7 +23,8 @@ import {
   type UsageStatsView,
 } from '../../lib/enterpriseIpc';
 import { Button, errorMessage } from '../settings/SettingsKit';
-import { LoadingLine, SimpleTable, Subhead, ViewHeading, type TableColumn } from '../Personas/PersonaBits';
+import { LoadingLine, SimpleTable, ViewHeading, type TableColumn } from '../Personas/PersonaBits';
+import { KpiRow } from './MetricsPrimitives';
 import {
   FAMILIES,
   METRIC_DEFINITIONS,
@@ -104,14 +105,14 @@ function ValueCell({ value }: { value: MetricValue }) {
     return (
       <span className="text-[12px] text-ink-muted">
         Unavailable
-        <span className="mt-0.5 block leading-relaxed">{value.why}</span>
+        <span className="mt-0.5 block leading-snug text-ink-faint">{value.why}</span>
       </span>
     );
   }
   return (
     <span className="text-[12px] text-ink-soft">
       Not measured yet
-      <span className="mt-0.5 block leading-relaxed text-ink-muted">{value.why}</span>
+      <span className="mt-0.5 block leading-snug text-ink-muted">{value.why}</span>
     </span>
   );
 }
@@ -134,7 +135,7 @@ function columnsFor(sources: Sources): TableColumn<MetricDefinition>[] {
       header: '2026 research target — not your value',
       render: (metric) => metric.researchTarget
         ? <span className="text-[12px] text-ink-muted">{metric.researchTarget}</span>
-        : <span className="text-[12px] text-ink-muted">—</span>,
+        : <span className="text-[12px] text-ink-muted">None</span>,
     },
     {
       key: 'source',
@@ -160,6 +161,14 @@ export function MetricsDashboard() {
 
   const refresh = useCallback(() => setNonce((value) => value + 1), []);
 
+  const valueRows = sources
+    ? METRIC_DEFINITIONS.map((metric) => ({ id: metric.id, value: metric.value(sources) }))
+    : [];
+  const measuredCount = valueRows.filter((row) => row.value.kind === 'measured').length;
+  const unmeasuredCount = valueRows.filter((row) => row.value.kind === 'unmeasured').length;
+  const unavailableCount = valueRows.filter((row) => row.value.kind === 'unavailable').length;
+  const sourceErrors = sources ? Object.keys(sources.errors ?? {}).length : 0;
+
   return (
     <section aria-labelledby="metrics-title">
       <ViewHeading
@@ -173,24 +182,43 @@ export function MetricsDashboard() {
 
       {!loading && sources && (
         <>
-          <p role="note" className="mb-6 rounded-xl border border-canvas-hairline bg-canvas-inset px-4 py-3 text-[12px] leading-relaxed text-ink-muted">
+          <KpiRow
+            columns={4}
+            className="mb-5"
+            items={[
+              { label: 'Measured', value: measuredCount, hint: `of ${METRIC_DEFINITIONS.length} definitions`, note: 'no prior period' },
+              { label: 'Not measured', value: unmeasuredCount, hint: 'no local command produces these', note: 'no prior period' },
+              { label: 'Unavailable', value: unavailableCount, hint: 'sources returned an error', note: 'no prior period' },
+              { label: 'Source errors', value: sourceErrors, hint: `${SOURCE_KEYS.length} sources read`, note: 'no prior period' },
+            ]}
+          />
+
+          <p role="note" className="mb-5 border-y border-canvas-hairline bg-canvas-raised px-3 py-2 text-[12px] leading-snug text-ink-muted">
             The target column contains published 2026 research targets. It is not a measurement of this installation.
-            “Not measured yet” means no local command produces the value — it is never shown as zero.
+            “Not measured yet” means no local command produces the value. It is never shown as zero.
           </p>
 
-          {FAMILIES.map((family) => (
-            <div key={family}>
-              <Subhead hint={`${METRIC_DEFINITIONS.filter((metric) => metric.family === family).length} metrics in this family.`}>
-                {family}
-              </Subhead>
-              <SimpleTable
-                caption={`${family} metrics with definitions, measured values and research targets`}
-                columns={columnsFor(sources)}
-                rows={METRIC_DEFINITIONS.filter((metric) => metric.family === family)}
-                rowKey={(metric) => metric.id}
-              />
-            </div>
-          ))}
+          <div className="grid gap-4 xl:grid-cols-2">
+            {FAMILIES.map((family) => {
+              const rows = METRIC_DEFINITIONS.filter((metric) => metric.family === family);
+              return (
+                <section key={family} className="min-w-0 border border-canvas-hairline bg-canvas">
+                  <header className="flex items-baseline justify-between gap-3 border-b border-canvas-hairline px-3 py-2">
+                    <h3 className="text-[13px] font-semibold text-ink">{family}</h3>
+                    <span className="font-mono text-[11px] tabular-nums text-ink-muted">{rows.length} metrics</span>
+                  </header>
+                  <div className="max-h-[320px] overflow-auto [&_td]:py-2 [&_th]:py-2 [&_td]:text-[12px]">
+                    <SimpleTable
+                      caption={`${family} metrics with definitions, measured values and research targets`}
+                      columns={columnsFor(sources)}
+                      rows={rows}
+                      rowKey={(metric) => metric.id}
+                    />
+                  </div>
+                </section>
+              );
+            })}
+          </div>
         </>
       )}
     </section>

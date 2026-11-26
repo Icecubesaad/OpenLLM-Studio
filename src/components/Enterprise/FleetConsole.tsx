@@ -20,15 +20,13 @@ import {
   Notice,
   Section,
   Select,
-  StatStrip,
   StatusPill,
   TableShell,
   TextArea,
   TextInput,
   errorMessage,
-  tdClass,
-  thClass,
 } from '../settings/SettingsKit';
+import { KpiRow, VolumeBar, denseTh, denseThRight, denseTd, denseTdRight } from './MetricsPrimitives';
 import { RawErrorDetail, presentBackendError } from './ReceiptsPanel';
 import { formatTimestamp, shortHash } from './enterpriseUtils';
 
@@ -91,7 +89,7 @@ export function FleetConsole() {
     if (statsResult.status === 'fulfilled') {
       setStats(statsResult.value);
     } else {
-      // A failed stats command must not disappear silently — surface it.
+      // A failed stats command must not disappear silently. Surface it.
       setStats(null);
       setStatsError(errorMessage(statsResult.reason));
     }
@@ -200,12 +198,31 @@ export function FleetConsole() {
       )}
 
       {stats && (
-        <StatStrip items={[
-          { label: 'Queued', value: stats.queued },
-          { label: 'Running', value: stats.running },
-          { label: 'Completed', value: stats.completed },
-          { label: 'Failed / cancelled', value: `${stats.failed} / ${stats.cancelled}` },
-        ]} />
+        <>
+          <KpiRow
+            columns={4}
+            className="mt-4"
+            items={[
+              { label: 'Queued', value: stats.queued, note: 'no prior period' },
+              { label: 'Running', value: stats.running, note: 'no prior period' },
+              { label: 'Completed', value: stats.completed, note: 'no prior period' },
+              { label: 'Failed / cancelled', value: `${stats.failed} / ${stats.cancelled}`, note: 'no prior period' },
+            ]}
+          />
+          <div className="mt-3">
+            <p className="mb-2 text-[11px] text-ink-muted">Request volume by status</p>
+            <VolumeBar
+              label="Task volume by status"
+              segments={[
+                { label: 'Queued', value: stats.queued },
+                { label: 'Running', value: stats.running },
+                { label: 'Completed', value: stats.completed },
+                { label: 'Failed', value: stats.failed },
+                { label: 'Cancelled', value: stats.cancelled },
+              ]}
+            />
+          </div>
+        </>
       )}
 
       <div className="mt-5 grid gap-5 lg:grid-cols-2">
@@ -260,30 +277,31 @@ export function FleetConsole() {
         {loading && tasks === null ? (
           <LoadingRows rows={4} label="Loading fleet tasks" />
         ) : tasks && tasks.length > 0 ? (
-          <TableShell caption="Fleet tasks">
+          <div className="max-h-[340px] overflow-auto">
+            <TableShell caption="Fleet tasks">
             <thead>
-              <tr className="border-b border-canvas-hairline">
-                <th className={thClass}>Task</th>
-                <th className={thClass}>Status</th>
-                <th className={thClass}>Node</th>
-                <th className={thClass}>Attempts</th>
-                <th className={thClass}>Updated</th>
-                <th className={thClass}>Actions</th>
+              <tr>
+                <th className={denseTh}>Task</th>
+                <th className={denseTh}>Status</th>
+                <th className={denseTh}>Node</th>
+                <th className={denseThRight}>Attempts</th>
+                <th className={denseTh}>Updated</th>
+                <th className={denseTh}>Actions</th>
               </tr>
             </thead>
             <tbody>
               {tasks.map((task) => (
-                <tr key={task.id} className="border-t border-canvas-hairline align-top">
-                  <td className={tdClass}>
+                <tr key={task.id} className="align-top">
+                  <td className={denseTd}>
                     <span className="font-medium text-ink">{task.title}</span>
                     <span className="mt-0.5 block max-w-[260px] truncate text-[12px] text-ink-faint" title={task.prompt}>{task.prompt}</span>
                     <span className="mt-0.5 block font-mono text-[11px] text-ink-faint">{shortHash(task.id, 8, 4)}</span>
                   </td>
-                  <td className={tdClass}><StatusPill tone={statusTone(task.status)}>{task.status}</StatusPill></td>
-                  <td className={`${tdClass} max-w-[140px] truncate`}>{task.assignedNode || '—'}</td>
-                  <td className={`${tdClass} tabular-nums`}>{task.attempts}/{task.maxAttempts}</td>
-                  <td className={`${tdClass} whitespace-nowrap`}>{formatTimestamp(task.updatedAt)}</td>
-                  <td className={tdClass}>
+                  <td className={denseTd}><StatusPill tone={statusTone(task.status)}>{task.status}</StatusPill></td>
+                  <td className={`${denseTd} max-w-[140px] truncate font-mono`}>{task.assignedNode || 'Unassigned'}</td>
+                  <td className={denseTdRight}>{task.attempts}/{task.maxAttempts}</td>
+                  <td className={`${denseTd} whitespace-nowrap font-mono`}>{formatTimestamp(task.updatedAt)}</td>
+                  <td className={denseTd}>
                     <div className="flex flex-col gap-2">
                       {!TERMINAL.has(task.status) && (
                         <input
@@ -304,14 +322,15 @@ export function FleetConsole() {
                         {!TERMINAL.has(task.status) && (
                           <Button size="sm" variant="ghost" onClick={() => rowAction(task, 'cancel')} disabled={busyId === task.id}>Cancel</Button>
                         )}
-                        {TERMINAL.has(task.status) && <span className="text-[12px] text-ink-faint">—</span>}
+                        {TERMINAL.has(task.status) && <span className="text-[12px] text-ink-faint">None</span>}
                       </div>
                     </div>
                   </td>
                 </tr>
               ))}
             </tbody>
-          </TableShell>
+            </TableShell>
+          </div>
         ) : (
           <EmptyState title="No tasks found" description={filter ? 'Try clearing the filter.' : 'Create a task above to get started.'} icon="inbox" compact />
         )}

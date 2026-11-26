@@ -2,8 +2,16 @@ import { useState, type ReactNode } from 'react';
 import { getWhopCheckoutUrl } from '../lib/tauri';
 import { openExternalUrl } from '../lib/coding/tauri';
 import { useAppStore } from '../store/appStore';
-import { PLAN_INCLUDES, PLAN_LABEL, checkoutTierFor, parseTier, type PlanTier } from '../lib/licenseState';
-import { Button, CheckIcon, IconTile, Notice, errorMessage } from './settings/SettingsKit';
+import {
+  PLAN_INCLUDE_DETAILS,
+  PLAN_INCLUDES,
+  PLAN_LABEL,
+  checkoutTierFor,
+  parseTier,
+  tierAtLeast,
+  type PlanTier,
+} from '../lib/licenseState';
+import { Button, Notice, errorMessage } from './settings/SettingsKit';
 import { SUPPORT_EMAIL } from './LicenseActivation';
 import { openSettingsTab } from './UpgradeModal';
 
@@ -14,7 +22,14 @@ export interface WhopPaywallProps {
   children?: ReactNode;
 }
 
-/** Full-surface gate shown where a whole screen needs a higher plan. */
+/** "Everything in Pro" is a tier statement, not a literal feature name. */
+function planIncludesLine(tier: PlanTier, line: string): boolean {
+  if (line === 'Everything in Pro') return tierAtLeast(tier, 'pro');
+  if (line === 'Everything in Team') return tierAtLeast(tier, 'team');
+  return PLAN_INCLUDES[tier].includes(line);
+}
+
+/** Full-surface gate rendered inside the page shell, not as a floating card. */
 export function WhopPaywall({ tier, feature, children }: WhopPaywallProps) {
   const plan: PlanTier = tier === 'pro_plus' ? 'pro' : tier;
   const licenseTier = useAppStore((s) => s.licenseTier);
@@ -35,25 +50,48 @@ export function WhopPaywall({ tier, feature, children }: WhopPaywallProps) {
     }
   };
 
+  const currentPlan = parseTier(licenseTier);
+  const rows = PLAN_INCLUDES[plan];
+
   return (
-    <div className="panel-warm w-full max-w-[520px] p-6 text-left sm:p-7">
-      <IconTile name="lock" size="lg" />
-      <h2 className="mt-5 font-display text-[30px] leading-[1.1] tracking-display text-ink">
+    <div className="w-full max-w-[720px] text-left">
+      <h2 className="font-display text-[26px] leading-tight tracking-display text-ink">
         {feature} is part of the {PLAN_LABEL[plan]} plan
       </h2>
-      <p className="mt-3 text-[14px] leading-relaxed text-ink-muted">
-        You’re on the {PLAN_LABEL[parseTier(licenseTier)]} plan. {PLAN_LABEL[plan]} adds:
+      <p className="mt-1.5 text-[13px] leading-snug text-ink-muted">
+        You’re on the {PLAN_LABEL[currentPlan]} plan. The table shows what changes.
       </p>
-      <ul className="mt-4 space-y-2">
-        {PLAN_INCLUDES[plan].map((line) => (
-          <li key={line} className="flex items-start gap-2.5 text-[13.5px] text-ink-soft">
-            <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-canvas-elevated">
-              <CheckIcon className="h-3 w-3 text-signal" />
-            </span>
-            {line}
-          </li>
-        ))}
-      </ul>
+
+      <div className="mt-5">
+        <table className="w-full border-collapse text-left">
+          <caption className="sr-only">What {PLAN_LABEL[currentPlan]} and {PLAN_LABEL[plan]} include</caption>
+          <thead>
+            <tr className="border-b border-canvas-hairline-strong text-[12px] text-ink-muted">
+              <th scope="col" className="py-2 pr-4 font-medium">Feature</th>
+              <th scope="col" className="w-[136px] py-2 pr-4 font-medium">Included on {PLAN_LABEL[currentPlan]}</th>
+              <th scope="col" className="w-[136px] py-2 font-medium">Included on {PLAN_LABEL[plan]}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((line) => {
+              const onCurrent = planIncludesLine(currentPlan, line);
+              return (
+                <tr key={line} className="border-b border-canvas-hairline last:border-b-0">
+                  <th scope="row" className="py-2.5 pr-4 text-[13px] font-normal leading-snug text-ink-soft">
+                    {line}
+                    <span className="mt-0.5 block text-[12px] leading-snug text-ink-muted">{PLAN_INCLUDE_DETAILS[line]}</span>
+                  </th>
+                  <td className="py-2.5 pr-4 text-[12.5px] leading-snug text-ink-muted">
+                    {onCurrent ? 'Included' : 'Not on this plan'}
+                  </td>
+                  <td className="py-2.5 text-[12.5px] font-medium leading-snug text-ink-soft">Included</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
       {children}
       {error && (
         <div className="mt-4">
@@ -62,13 +100,20 @@ export function WhopPaywall({ tier, feature, children }: WhopPaywallProps) {
           </Notice>
         </div>
       )}
-      <div className="mt-6 flex flex-wrap items-center gap-3">
-        <Button variant="primary" onClick={() => void handlePurchase()} loading={opening}>
+
+      <div className="mt-5">
+        <Button variant="primary" onClick={() => void handlePurchase()} disabled={opening}>
           {opening ? 'Opening checkout…' : plan === 'enterprise' ? 'Contact sales' : `Upgrade to ${PLAN_LABEL[plan]}`}
         </Button>
-        <Button variant="secondary" onClick={() => openSettingsTab('team')}>
+      </div>
+      <div className="mt-3">
+        <button
+          type="button"
+          onClick={() => openSettingsTab('team')}
+          className="text-[12px] text-ink-muted underline-offset-4 transition-colors hover:text-ink-soft hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral motion-reduce:transition-none"
+        >
           I have a license key
-        </Button>
+        </button>
       </div>
     </div>
   );

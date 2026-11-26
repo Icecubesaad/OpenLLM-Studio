@@ -15,14 +15,12 @@ import {
   LoadingRows,
   Notice,
   Section,
-  StatStrip,
   StatusPill,
   TableShell,
   TextInput,
   errorMessage,
-  tdClass,
-  thClass,
 } from '../settings/SettingsKit';
+import { KpiRow, ShareBar, denseTh, denseThRight, denseTd, denseTdRight } from './MetricsPrimitives';
 import { formatTimestamp, shortHash } from './enterpriseUtils';
 
 /**
@@ -117,7 +115,7 @@ export function GpuPoolPanel() {
       id="adopt-gpu-pool"
       icon="server"
       title="GPU capacity pool"
-      description="Registered nodes, VRAM capacity and health, model-sync drift, scheduled work and per-department chargeback — all from the local pool registry."
+      description="Registered nodes, VRAM capacity and health, model-sync drift, scheduled work and per-department chargeback, all from the local pool registry."
       action={<Button size="sm" onClick={() => void refresh()} loading={loading}>Refresh</Button>}
     >
       {notice && (
@@ -134,13 +132,17 @@ export function GpuPoolPanel() {
       )}
 
       {stats && (
-        <StatStrip items={[
-          { label: 'Nodes', value: stats.nodeCount },
-          { label: 'Healthy', value: stats.healthyNodes },
-          { label: 'Total VRAM', value: `${stats.totalVramGb} GB` },
-          { label: 'Scheduled jobs', value: stats.scheduledJobs },
-          { label: 'Usage events', value: stats.usageEvents },
-        ]} />
+        <KpiRow
+          columns={5}
+          className="mt-4"
+          items={[
+            { label: 'Nodes', value: stats.nodeCount, note: 'no prior period' },
+            { label: 'Healthy', value: stats.healthyNodes, hint: `of ${stats.nodeCount} registered`, note: 'no prior period' },
+            { label: 'Total VRAM', value: `${stats.totalVramGb} GB`, note: 'no prior period' },
+            { label: 'Scheduled jobs', value: stats.scheduledJobs, note: 'no prior period' },
+            { label: 'Usage events', value: stats.usageEvents, note: 'no prior period' },
+          ]}
+        />
       )}
 
       <div className="mt-5 grid gap-5 lg:grid-cols-2">
@@ -169,20 +171,24 @@ export function GpuPoolPanel() {
           {stats && stats.chargeback.length > 0 ? (
             <TableShell caption="Chargeback by department">
               <thead>
-                <tr className="border-b border-canvas-hairline">
-                  <th className={thClass}>Department</th>
-                  <th className={thClass}>Tokens</th>
-                  <th className={thClass}>Seconds</th>
-                  <th className={thClass}>Events</th>
+                <tr>
+                  <th className={denseTh}>Department</th>
+                  <th className={denseThRight}>Tokens</th>
+                  <th className={denseTh}>Share</th>
+                  <th className={denseThRight}>Seconds</th>
+                  <th className={denseThRight}>Events</th>
                 </tr>
               </thead>
               <tbody>
                 {stats.chargeback.map((row) => (
-                  <tr key={row.department} className="border-t border-canvas-hairline">
-                    <td className={tdClass}>{row.department}</td>
-                    <td className={`${tdClass} tabular-nums`}>{row.tokens.toLocaleString()}</td>
-                    <td className={`${tdClass} tabular-nums`}>{row.seconds.toLocaleString()}</td>
-                    <td className={`${tdClass} tabular-nums`}>{row.events}</td>
+                  <tr key={row.department}>
+                    <td className={denseTd}>{row.department}</td>
+                    <td className={denseTdRight}>{row.tokens.toLocaleString()}</td>
+                    <td className={`${denseTd} w-20`}>
+                      <span className="block w-16"><ShareBar value={row.tokens} max={Math.max(0, ...stats.chargeback.map((r) => r.tokens))} /></span>
+                    </td>
+                    <td className={denseTdRight}>{row.seconds.toLocaleString()}</td>
+                    <td className={denseTdRight}>{row.events}</td>
                   </tr>
                 ))}
               </tbody>
@@ -205,35 +211,35 @@ export function GpuPoolPanel() {
         ) : nodes && nodes.length > 0 ? (
           <TableShell caption="GPU pool nodes">
             <thead>
-              <tr className="border-b border-canvas-hairline">
-                <th className={thClass}>Node</th>
-                <th className={thClass}>VRAM</th>
-                <th className={thClass}>Health</th>
-                <th className={thClass}>Model hashes</th>
-                <th className={thClass}>Last seen</th>
-                <th className={thClass}>Sync check</th>
+              <tr>
+                <th className={denseTh}>Node</th>
+                <th className={denseThRight}>VRAM</th>
+                <th className={denseTh}>Health</th>
+                <th className={denseTh}>Model hashes</th>
+                <th className={denseTh}>Last seen</th>
+                <th className={denseTh}>Sync check</th>
               </tr>
             </thead>
             <tbody>
               {nodes.map((node) => (
-                <tr key={node.id} className="border-t border-canvas-hairline align-top">
-                  <td className={tdClass}>
+                <tr key={node.id} className="align-top">
+                  <td className={denseTd}>
                     <span className="font-medium text-ink">{node.name}</span>
                     <span className="mt-0.5 block font-mono text-[11px] text-ink-faint">{shortHash(node.id, 8, 4)}</span>
                   </td>
-                  <td className={`${tdClass} tabular-nums`}>{node.vramGb} GB</td>
-                  <td className={tdClass}>
+                  <td className={denseTdRight}>{node.vramGb} GB</td>
+                  <td className={denseTd}>
                     <StatusPill tone={node.healthy ? 'ok' : 'danger'}>{node.healthy ? 'Healthy' : 'Unhealthy'}</StatusPill>
                   </td>
-                  <td className={`${tdClass} max-w-[220px]`}>
+                  <td className={`${denseTd} max-w-[220px]`}>
                     {node.modelHashes.length > 0
                       ? node.modelHashes.map((hash) => (
                           <span key={hash} className="mr-1 block truncate font-mono text-[11px] text-ink-muted" title={hash}>{shortHash(hash, 10, 6)}</span>
                         ))
-                      : <span className="text-[12px] text-ink-faint">—</span>}
+                      : <span className="text-[12px] text-ink-faint">None</span>}
                   </td>
-                  <td className={`${tdClass} whitespace-nowrap`}>{formatTimestamp(node.lastSeen)}</td>
-                  <td className={tdClass}>
+                  <td className={`${denseTd} whitespace-nowrap`}>{formatTimestamp(node.lastSeen)}</td>
+                  <td className={denseTd}>
                     <div className="flex flex-col gap-1.5">
                       <input
                         aria-label={`Expected model hashes for ${node.name}`}
@@ -246,7 +252,7 @@ export function GpuPoolPanel() {
                       {drift[node.id] && (
                         <span
                           data-testid={`gpu-sync-drift-${node.id}`}
-                          className={`text-[11px] ${drift[node.id]!.length === 0 ? 'text-signal' : 'text-[#afafaf]'}`}
+                          className={`text-[11px] ${drift[node.id]!.length === 0 ? 'text-signal' : 'text-ink-muted'}`}
                         >
                           {drift[node.id]!.length === 0
                             ? 'In sync'

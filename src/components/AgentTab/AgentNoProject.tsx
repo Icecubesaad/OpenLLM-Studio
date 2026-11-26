@@ -1,5 +1,5 @@
-import { AgentIdentity } from './AgentIdentity';
 import type { Project } from '../../lib/coding/tauri';
+import { AGENT_CAPABILITIES, AGENT_STARTERS } from './AgentWelcome';
 
 interface AgentNoProjectProps {
   onOpenFolder: () => void;
@@ -7,72 +7,80 @@ interface AgentNoProjectProps {
   onSelectProject: (root: string) => void;
 }
 
-const REASSURANCES = ['Runs on this machine', 'Asks before risky commands', 'Local or hosted models'];
+const focusRing = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral';
 
-function FolderGlyph() {
-  return (
-    <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75} aria-hidden="true">
-      <path strokeLinecap="round" strokeLinejoin="round" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
-    </svg>
-  );
-}
-
-/** Nothing open yet: one action (open a folder), plus a way back into recent projects. */
+/** Nothing open yet: the same empty-state anatomy as an open project — one
+ *  statement, factual capabilities, one primary action, and four concrete
+ *  starters — plus a quiet way back into recent projects. */
 export function AgentNoProject({ onOpenFolder, recentProjects, onSelectProject }: AgentNoProjectProps) {
   const recent = recentProjects.slice(0, 4);
   return (
-    <div className="glow-hero relative flex min-w-0 flex-1 overflow-y-auto" data-testid="agent-no-project">
-      <div className="relative z-[1] mx-auto flex min-h-full w-full max-w-[600px] flex-col items-center justify-center px-6 py-12 text-center">
-        <div className="relative mb-6 flex h-[112px] w-[112px] items-center justify-center rounded-full bg-canvas-surface">
-          <AgentIdentity status="idle" size={96} />
-        </div>
-        <h1 className="font-display text-[40px] font-semibold leading-[1.08] tracking-[-0.02em] text-ink">
+    <div className="flex min-w-0 flex-1 flex-col overflow-hidden" data-testid="agent-no-project">
+      <div className="mx-auto flex h-full w-full max-w-[720px] flex-col justify-center px-6 py-10">
+        <h1 className="text-[34px] font-semibold leading-[1.1] tracking-[-0.025em] text-ink">
           Open a folder to start
         </h1>
-        <p className="mt-3 max-w-[460px] text-[15px] leading-[1.65] text-ink-muted">
-          The agent reads, edits and tests code inside the folder you choose. Your code and your models stay on this machine.
+        <p className="mt-3 max-w-[62ch] text-[15px] leading-[1.6] text-ink-muted">
+          The agent reads, edits and tests code in the folder you choose. Code and models stay on this machine.
         </p>
-        <button
-          type="button"
-          onClick={onOpenFolder}
-          className="btn-primary mt-7 !px-6 !py-3 !text-[14.5px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral"
-        >
-          <FolderGlyph />
-          Open folder
-        </button>
-        <ul className="mt-5 flex flex-wrap items-center justify-center gap-2" aria-label="What to expect">
-          {REASSURANCES.map((label) => (
-            <li key={label} className="chip">
-              {label}
-            </li>
+
+        <div className="mt-6 flex flex-wrap items-center gap-2 border-t border-canvas-hairline pt-5" aria-label="Agent capabilities">
+          {AGENT_CAPABILITIES.map((capability) => (
+            <span key={capability} className="rounded-[6px] border border-canvas-hairline px-2.5 py-1 text-[12.5px] font-medium text-ink-muted">
+              {capability}
+            </span>
           ))}
-        </ul>
+        </div>
+
+        <div className="mt-7">
+          <button
+            type="button"
+            onClick={onOpenFolder}
+            className={`rounded-[8px] bg-coral px-5 py-2.5 text-[14px] font-semibold text-canvas transition-colors hover:bg-coral-strong ${focusRing}`}
+          >
+            Open folder
+          </button>
+        </div>
+
+        <section className="mt-8 border-t border-canvas-hairline pt-4" aria-label="Starter prompts">
+          <h2 className="mb-1 px-0.5 text-[12px] font-medium text-ink-muted">Try a task</h2>
+          <p className="mb-2.5 px-0.5 text-[11.5px] text-ink-faint">Open a folder to run these.</p>
+          <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {AGENT_STARTERS.map((starter) => (
+              <li key={starter.prompt}>
+                <button
+                  type="button"
+                  disabled
+                  className={`flex h-full w-full cursor-not-allowed flex-col items-start gap-1 rounded-[8px] border border-canvas-hairline bg-canvas-inset px-3.5 py-3 text-left opacity-60 ${focusRing}`}
+                >
+                  <span className="text-[13px] font-medium text-ink-dim">{starter.title}</span>
+                  <span className="text-[12px] leading-snug text-ink-dim">{starter.description}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
 
         {recent.length > 0 && (
-          <div className="mt-10 w-full text-left">
-            <h2 className="mb-2.5 px-1 text-[13px] font-semibold text-ink-soft">Recent projects</h2>
-            <ul className="panel space-y-0.5 p-2">
+          <section className="mt-8 border-t border-canvas-hairline pt-4" aria-label="Recent projects">
+            <h2 className="mb-2 px-0.5 text-[11px] font-medium text-ink-faint">Recent projects</h2>
+            <ul className="grid grid-cols-1 gap-x-6 sm:grid-cols-2">
               {recent.map((project) => (
                 <li key={project.workspace_root}>
                   <button
                     type="button"
                     onClick={() => onSelectProject(project.workspace_root)}
-                    className="row-soft flex w-full items-center gap-3 px-3 py-2.5 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+                    className={`flex w-full min-w-0 flex-col gap-0.5 rounded-[6px] px-1 py-1.5 text-left transition-colors hover:bg-canvas-elevated ${focusRing}`}
                   >
-                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-coral-tint text-coral">
-                      <FolderGlyph />
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[14px] font-medium text-ink">{project.name}</span>
-                      <span className="block truncate font-mono text-[11.5px] text-ink-muted" title={project.workspace_root}>
-                        {project.workspace_root}
-                      </span>
+                    <span className="truncate text-[13px] font-medium text-ink">{project.name}</span>
+                    <span className="truncate font-mono text-[11.5px] text-ink-faint" title={project.workspace_root}>
+                      {project.workspace_root}
                     </span>
                   </button>
                 </li>
               ))}
             </ul>
-          </div>
+          </section>
         )}
       </div>
     </div>

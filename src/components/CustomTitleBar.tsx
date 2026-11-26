@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useAppStore } from '../store/appStore';
 import { BrandMark } from './brand/BrandMark';
+import { COMMAND_PALETTE_OPEN_EVENT } from './CommandPalette';
 
 export interface CustomTitleBarProps {
   center?: ReactNode;
@@ -12,27 +13,45 @@ export interface CustomTitleBarProps {
   sidebarToggle?: boolean;
 }
 
-function UpdatePill() {
+function UpdateNotice() {
   const releaseUpdate = useAppStore((state) => state.releaseUpdate);
   if (!releaseUpdate) return null;
   return (
     <button
       type="button"
       onClick={() => window.open(releaseUpdate.downloadUrl, '_blank', 'noopener,noreferrer')}
-      className="chip chip-coral px-3 py-1 text-[12px] transition-colors hover:border-coral hover:bg-coral/25 focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+      className="text-[12px] text-ink-muted underline-offset-4 transition-colors hover:text-ink hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
     >
       Update {releaseUpdate.latestVersion} available
     </button>
   );
 }
 
+function SearchAffordance() {
+  return (
+    <button
+      type="button"
+      onClick={() => window.dispatchEvent(new Event(COMMAND_PALETTE_OPEN_EVENT))}
+      aria-label="Search"
+      title="Search (Ctrl K)"
+      className="pointer-events-auto flex h-7 min-w-0 max-w-[220px] items-center gap-2 rounded-md border border-canvas-hairline bg-canvas-raised px-2 text-ink-muted transition-colors hover:border-canvas-hairline-strong hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+    >
+      <svg className="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16ZM21 21l-4.3-4.3" />
+      </svg>
+      <span className="truncate text-[11.5px]">Search</span>
+      <kbd className="ml-auto shrink-0 rounded border border-canvas-hairline px-1 py-0.5 font-mono text-[10px] leading-none">⌘K</kbd>
+    </button>
+  );
+}
+
 function WindowButton({
   label,
-  hoverClass,
+  path,
   onClick,
 }: {
   label: string;
-  hoverClass: string;
+  path: string;
   onClick: () => void;
 }) {
   return (
@@ -41,9 +60,11 @@ function WindowButton({
       onClick={onClick}
       aria-label={label}
       title={label}
-      className="group/win flex h-7 w-7 items-center justify-center rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+      className="flex h-8 w-8 items-center justify-center text-ink-muted transition-colors hover:bg-canvas-elevated hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
     >
-      <span className={`h-3 w-3 rounded-full bg-ink-faint shadow-[inset_0_1px_0_canvas-hairline-strong] transition-colors ${hoverClass}`} />
+      <svg className="h-3.5 w-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.25} strokeLinecap="round" aria-hidden="true">
+        <path d={path} />
+      </svg>
     </button>
   );
 }
@@ -62,7 +83,7 @@ export function CustomTitleBar({ center, overlay = false, sidebarToggle = true }
       className={
         overlay
           ? 'absolute top-0 left-0 right-0 z-30 h-10 flex items-center justify-between px-3 select-none'
-          : 'h-10 shrink-0 bg-canvas-surface shadow-[0_1px_0_canvas-hairline] flex items-center justify-between px-3 select-none'
+          : 'h-10 shrink-0 border-b border-hairline bg-canvas-surface flex items-center justify-between px-3 select-none'
       }
     >
       {/* Non-interactive children get pointer-events-none so clicks pass
@@ -75,22 +96,9 @@ export function CustomTitleBar({ center, overlay = false, sidebarToggle = true }
             title={appSidebarOpen ? 'Close sidebar' : 'Open sidebar'}
             aria-label={appSidebarOpen ? 'Close sidebar' : 'Open sidebar'}
             aria-pressed={appSidebarOpen}
-            className="group/logo flex h-8 w-8 items-center justify-center rounded-xl transition-colors hover:bg-canvas-hairline focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral pointer-events-auto"
+            className="flex h-8 w-8 items-center justify-center rounded-md text-ink-soft transition-colors hover:bg-canvas-elevated hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral pointer-events-auto"
           >
-            <span className="pointer-events-none group-hover/logo:hidden group-focus-visible/logo:hidden">
-              <BrandMark size={20} />
-            </span>
-            <svg
-              className="pointer-events-none hidden h-5 w-5 text-ink-soft group-hover/logo:block group-focus-visible/logo:block"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-              strokeWidth={1.5}
-              aria-hidden="true"
-            >
-              <rect x="3" y="4" width="18" height="16" rx="2" />
-              <path strokeLinecap="round" d={appSidebarOpen ? 'M9 4v16' : 'M15 4v16'} />
-            </svg>
+            <BrandMark size={20} className="pointer-events-none" />
           </button>
         ) : (
           <span className="flex h-7 w-7 items-center justify-center">
@@ -103,16 +111,17 @@ export function CustomTitleBar({ center, overlay = false, sidebarToggle = true }
       {center !== undefined ? (
         <div className="flex min-w-0 flex-1 items-center justify-center gap-2 px-4 pointer-events-none [&>*]:pointer-events-auto">
           {center}
-          <UpdatePill />
+          <UpdateNotice />
         </div>
       ) : (
-        <div className="pointer-events-none flex flex-1 items-center justify-end px-3 [&>*]:pointer-events-auto">{releaseUpdate && <UpdatePill />}</div>
+        <div className="pointer-events-none flex flex-1 items-center justify-end px-3 [&>*]:pointer-events-auto">{releaseUpdate && <UpdateNotice />}</div>
       )}
 
-      <div className="flex items-center pl-1">
-        <WindowButton label="Minimize" hoverClass="group-hover/win:bg-warning" onClick={handleMinimize} />
-        <WindowButton label="Maximize" hoverClass="group-hover/win:bg-signal" onClick={handleMaximize} />
-        <WindowButton label="Close" hoverClass="group-hover/win:bg-coral" onClick={handleClose} />
+      <div className="flex min-w-0 items-center gap-2 pl-1">
+        <SearchAffordance />
+        <WindowButton label="Minimize" path="M3 8h10" onClick={handleMinimize} />
+        <WindowButton label="Maximize" path="M3.75 3.75h8.5v8.5h-8.5z" onClick={handleMaximize} />
+        <WindowButton label="Close" path="M4 4l8 8M12 4l-8 8" onClick={handleClose} />
       </div>
     </div>
   );

@@ -163,7 +163,7 @@ export function ClusterModelPicker({
                 </div>
                 <div className="mt-2 h-1.5 w-full rounded-full bg-canvas-raised overflow-hidden">
                   <div
-                    className={`h-full rounded-full transition-all ${
+                    className={`h-full rounded-full transition-[width] duration-150 motion-reduce:transition-none ${
                       hasEnoughVram ? 'bg-signal' : 'bg-coral'
                     }`}
                     style={{

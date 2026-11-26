@@ -261,7 +261,7 @@ export function McpServerForm({
               type="button"
               onClick={() => setTransport(t)}
               aria-pressed={transport === t}
-              className={`click-scale px-2 py-0.5 rounded border transition-all ${
+              className={`click-scale px-2 py-0.5 rounded border transition-colors motion-reduce:transition-none ${
                 transport === t
                   ? 'border-coral text-coral'
                   : 'border-canvas-hairline text-ink-muted hover:text-white'
@@ -383,7 +383,7 @@ export function McpServerForm({
               type="button"
               onClick={handleDelete}
               disabled={busy}
-              className="click-scale px-3 py-1 bg-transparent border border-coral-strong text-[#afafaf] hover:bg-coral-tint rounded text-[11px] font-medium transition-colors disabled:opacity-50"
+              className="click-scale px-3 py-1 bg-transparent border border-coral-strong text-ink-soft hover:bg-coral-tint hover:text-ink rounded text-[11px] font-medium transition-colors disabled:opacity-50"
             >
               Delete
             </button>

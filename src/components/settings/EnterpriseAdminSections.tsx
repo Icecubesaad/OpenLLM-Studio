@@ -32,6 +32,7 @@ import {
 import { PlanGate } from '../PlanGate';
 import {
   Button,
+  CodeWindow,
   Field,
   LoadingRows,
   Notice,
@@ -108,7 +109,6 @@ export function AirGapSection() {
   return (
     <Section
       id="air-gap"
-      icon="lock"
       title="Air-gap and network rules"
       description="For regulated environments: keep Studio from reaching anything outside an approved list of domains."
     >
@@ -167,7 +167,7 @@ export function AirGapSection() {
                   )}
                 </div>
               </Field>
-              {probeError && <p role="alert" className="mt-2 text-[12.5px] text-coral">{probeError}</p>}
+              {probeError && <p role="alert" className="mt-2 text-[12.5px] text-ink">{probeError}</p>}
             </div>
           </>
         )}
@@ -211,7 +211,7 @@ export function SsoSection() {
   const [flowError, setFlowError] = useState<string | null>(null);
   const oidcState = useRef(newOidcState());
   const save = useSaveState();
-  const showOrb = useDelayedFlag(flowBusy === 'finish', 1500);
+  const showSlowNotice = useDelayedFlag(flowBusy === 'finish', 1500);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -328,7 +328,6 @@ export function SsoSection() {
   return (
     <Section
       id="sso"
-      icon="id"
       title="Single sign-on"
       description="Let people sign in with your company identity provider (OpenID Connect) instead of separate passwords."
       action={session ? <StatusPill tone="ok">Signed in</StatusPill> : enabled ? <StatusPill tone="accent">Configured</StatusPill> : <StatusPill>Not configured</StatusPill>}
@@ -420,7 +419,7 @@ export function SsoSection() {
                   </Button>
                 </div>
               )}
-              {flowBusy === 'finish' && showOrb && <p className="mt-2 text-[13px] text-ink-muted" role="status">Checking the code with your provider…</p>}
+              {flowBusy === 'finish' && showSlowNotice && <p className="mt-2 text-[13px] text-ink-muted" role="status">Checking the code with your provider…</p>}
               {flowError && (
                 <div className="mt-3">
                   <Notice tone="danger">{flowError}</Notice>
@@ -540,7 +539,6 @@ export function ItAdminSection() {
   return (
     <Section
       id="it-admin"
-      icon="terminal"
       title="IT deployment"
       description="For IT teams rolling Studio out to many machines: shared configuration, update policy, Windows policy templates and usage reports."
     >
@@ -602,20 +600,22 @@ export function ItAdminSection() {
               <p className="mb-3 max-w-[64ch] text-[13px] leading-relaxed text-ink-muted">
                 One JSON file that sets the license key, model folders, disabled features, SSO, proxy and air-gap rules on a machine. Load the current config to start from, edit it, then apply.
               </p>
-              <TextArea
-                aria-label="Deployment config JSON"
-                value={deployJson}
-                onChange={(e) => {
-                  setDeployJson(e.target.value);
-                  setDeployError(null);
-                }}
-                rows={8}
-                spellCheck={false}
-                placeholder='{ "organization_name": "Acme", "air_gap": false, … }'
-                className="font-mono text-[12px]"
-                aria-invalid={deployError ? true : undefined}
-              />
-              {deployError && <p role="alert" className="mt-1.5 text-[12.5px] text-coral">{deployError}</p>}
+              <CodeWindow language="JSON" label="deployment config" value={deployJson}>
+                <TextArea
+                  aria-label="Deployment config JSON"
+                  value={deployJson}
+                  onChange={(e) => {
+                    setDeployJson(e.target.value);
+                    setDeployError(null);
+                  }}
+                  rows={8}
+                  spellCheck={false}
+                  placeholder='{ "organization_name": "Acme", "air_gap": false, … }'
+                  className="min-h-[220px] !border-0 font-mono text-[12px] hover:!border-0 focus:!border-0"
+                  aria-invalid={deployError ? true : undefined}
+                />
+              </CodeWindow>
+              {deployError && <p role="alert" className="mt-1.5 text-[12.5px] text-ink">{deployError}</p>}
               <div className="mt-3 flex flex-wrap items-center gap-3">
                 <Button onClick={() => void handleLoadDeploy()} loading={loadingDeploy}>
                   Load current config

@@ -87,7 +87,7 @@ export function PendingEditsList({
                   className="flex h-7 w-7 items-center justify-center rounded-lg text-ink-muted hover:text-coral hover:bg-accent-crail-tint transition-colors"
                   title="Reject"
                 >
-                  <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
                   </svg>
                 </button>
@@ -96,7 +96,7 @@ export function PendingEditsList({
                   className="flex h-7 w-7 items-center justify-center rounded-lg text-ink-muted hover:text-coral hover:bg-coral/15 transition-colors"
                   title="Accept"
                 >
-                  <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
                   </svg>
                 </button>

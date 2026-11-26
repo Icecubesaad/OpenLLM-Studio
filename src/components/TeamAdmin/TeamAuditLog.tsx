@@ -329,12 +329,17 @@ export function TeamAuditLog() {
                 <tr key={event.id} className="align-top">
                   <td className={`${tdClass} whitespace-nowrap tabular-nums text-[12px] text-ink-muted`}>{formatTimestamp(event.timestamp)}</td>
                   <td className={tdClass}>
-                    <StatusPill tone={SEVERITY_TONE[event.severity] ?? 'neutral'}>{event.severity}</StatusPill>
+                    <StatusPill
+                      tone={SEVERITY_TONE[event.severity] ?? 'neutral'}
+                      className={event.severity === 'critical' ? 'border-canvas-hairline-strong font-semibold' : undefined}
+                    >
+                      {event.severity}
+                    </StatusPill>
                   </td>
                   <td className={tdClass}>{label}</td>
-                  <td className={`${tdClass} text-[12px]`}>{event.user_id ?? '—'}</td>
+                  <td className={`${tdClass} text-[12px]`}>{event.user_id ?? 'No user'}</td>
                   <td className={`${tdClass} max-w-[140px] truncate font-mono text-[11px] text-ink-muted`} title={event.session_id ?? undefined}>
-                    {event.session_id ?? '—'}
+                    {event.session_id ?? 'No session'}
                   </td>
                   <td className={`${tdClass} max-w-[280px]`}>
                     <details>
@@ -359,7 +364,7 @@ export function TeamAuditLog() {
                         {verifyState === true ? 'Verified' : verifyState === false ? 'Mismatch' : 'Verify'}
                       </button>
                     ) : (
-                      <span className="text-ink-faint">—</span>
+                      <span className="text-ink-faint">No hash</span>
                     )}
                   </td>
                 </tr>

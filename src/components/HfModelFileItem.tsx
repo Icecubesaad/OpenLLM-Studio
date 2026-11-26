@@ -30,7 +30,7 @@ export function HfModelFileItem({ file, hardwareInfo, onDownload, downloadProgre
         <p className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-0.5 text-[12px] text-ink-faint">
           <span className="font-mono tabular-nums text-ink-soft">{formatBytes(file.size)}</span>
           {file.quantization && <span className="font-mono text-coral">{file.quantization}</span>}
-          <span className="font-mono tabular-nums">About {file.estimated_ram_gb.toFixed(1)} GB of memory</span>
+          <span className="tabular-nums">About <span className="font-mono">{file.estimated_ram_gb.toFixed(1)} GB</span> of memory</span>
           {fit && <span className={fit.cls}>{fit.label}</span>}
           {recommended && !isInstalled && <span className="text-coral">Recommended for your hardware</span>}
         </p>

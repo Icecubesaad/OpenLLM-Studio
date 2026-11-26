@@ -72,7 +72,7 @@ export function McpMarketplaceTab({ installedNames, onInstall }: McpMarketplaceT
             type="button"
             onClick={() => setCategory(c.id)}
             aria-pressed={category === c.id}
-            className={`click-scale flex-shrink-0 px-2.5 py-1 rounded-md text-[11px] transition-all ${
+            className={`click-scale flex-shrink-0 px-2.5 py-1 rounded-md text-[11px] transition-colors motion-reduce:transition-none ${
               category === c.id
                 ? 'bg-coral text-ink'
                 : 'bg-canvas-surface text-ink-muted hover:text-white hover:bg-canvas-elevated border border-canvas-hairline'

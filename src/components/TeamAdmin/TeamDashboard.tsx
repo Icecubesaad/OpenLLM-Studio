@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { useLicenseSnapshot } from '../../hooks/useLicenseSnapshot';
 import { PLAN_LABEL, UNLIMITED_SEATS, formatLicenseDate } from '../../lib/licenseState';
 import { fromWire } from '../../lib/enterpriseIpc';
-import { Button, Notice, PageHeader, Section, SettingsGroup, SettingsRow, StatStrip, StatusPill } from '../settings/SettingsKit';
+import { Button, Meter, Notice, PageHeader, Section, SettingsGroup, SettingsRow, StatStrip, StatusPill } from '../settings/SettingsKit';
 import { dateTime, useAdminData } from './teamKit';
 import type { AdminTab } from './adminTabs';
 
@@ -56,7 +56,7 @@ export function TeamDashboard({ teamHostStatus, onNavigate }: { teamHostStatus: 
 
   const seatLimit = license.snapshot?.seatLimit ?? null;
   const seatsUsed = data && data.members !== null ? data.members + (data.invited ?? 0) : null;
-  const value = (n: number | null | undefined) => (loading && !data ? '…' : n === null || n === undefined ? '—' : n);
+  const value = (n: number | null | undefined) => (loading && !data ? '…' : n === null || n === undefined ? 'Unavailable' : n);
   const unavailable = data && [data.members, data.models, data.sharedSessions].some((n) => n === null);
 
   const attention: Array<{ key: string; tone: 'warn' | 'danger'; title: string; body: string; tab?: AdminTab; action?: string }> = [];
@@ -127,7 +127,7 @@ export function TeamDashboard({ teamHostStatus, onNavigate }: { teamHostStatus: 
             value: value(data?.members),
             hint:
               seatLimit !== null && seatLimit < UNLIMITED_SEATS
-                ? `${seatsUsed ?? '—'} of ${seatLimit} seats used`
+                ? `${seatsUsed ?? 'Unknown'} of ${seatLimit} seats used`
                 : data?.invited
                   ? `${data.invited} pending ${data.invited === 1 ? 'invite' : 'invites'}`
                   : undefined,
@@ -140,7 +140,7 @@ export function TeamDashboard({ teamHostStatus, onNavigate }: { teamHostStatus: 
       {unavailable && (
         <div className="mt-4">
           <Notice tone="warn" title="Some figures couldn’t be loaded">
-            Figures shown as — are unavailable right now. Refresh to try again.
+            Figures with no value are unavailable right now. Refresh to try again.
           </Notice>
         </div>
       )}
@@ -184,11 +184,20 @@ export function TeamDashboard({ teamHostStatus, onNavigate }: { teamHostStatus: 
               </>
             )}
           </SettingsRow>
-          <SettingsRow title="Seats" description="Active members plus pending invites.">
-            <span className="font-mono text-[13px] tabular-nums text-ink">
-              {seatsUsed ?? '—'}
-              {seatLimit !== null ? (seatLimit >= UNLIMITED_SEATS ? ' · unlimited' : ` of ${seatLimit}`) : ''}
-            </span>
+          <SettingsRow title="Seats" description="Active members plus pending invites." stack>
+            {seatLimit !== null && seatLimit < UNLIMITED_SEATS ? (
+              <Meter
+                value={Math.min(seatsUsed ?? 0, seatLimit)}
+                max={seatLimit}
+                label="Team seats used"
+                caption={`${seatsUsed ?? 0} of ${seatLimit} seats used`}
+              />
+            ) : (
+              <span className="font-mono text-[13px] tabular-nums text-ink">
+                {seatsUsed ?? 'Unknown'}
+                {seatLimit !== null ? ' · unlimited' : ''}
+              </span>
+            )}
           </SettingsRow>
           {license.snapshot?.offlineUntil != null && (
             <SettingsRow title="Valid until" description="Renew by pasting your key again before this date.">

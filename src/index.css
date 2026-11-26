@@ -32,7 +32,6 @@
   --accent-crail-light: #ffffff;
   --accent-crail-dark: #d0d0d0;
   --accent-crail-tint: rgba(255, 255, 255, 0.09);
-  --accent-crail-glow: rgba(255, 255, 255, 0.06);
   --accent-ink: #101010;        /* text on bright fills */
   --signal: #c6c6c6;            /* verified / healthy */
   --warning: #d2d2d2;
@@ -50,8 +49,8 @@
   --ink: #f5f5f5;
   --ink-soft: #d0d0d0;
   --ink-muted: #9e9e9e;
-  --ink-faint: #747474;
-  --ink-dim: #747474;
+  --ink-faint: #8C8C8C;
+  --ink-dim: #8C8C8C;
 
   --hairline: #363636;
   --hairline-strong: #4d4d4d;
@@ -64,8 +63,6 @@
   --surface-dark-hover: var(--canvas-elevated);
   --text-primary: var(--ink);
   --text-muted: var(--ink-muted);
-  --glass-bg: var(--canvas-surface);
-  --glass-border: var(--hairline);
   --background: var(--canvas);
   --foreground: var(--ink);
   --card: var(--canvas-surface);
@@ -121,6 +118,7 @@ body {
 .proof-rail {
   border-left: 1px solid var(--hairline-strong);
   background: var(--canvas-raised);
+  color: var(--ink);
 }
 .proof-rail-seal {
   width: 9px; height: 9px; border-radius: 9999px;
@@ -202,94 +200,10 @@ code {
   scrollbar-color: var(--hairline-strong) transparent;
 }
 
-/* Anthropic spike-mark — used as a brand glyph throughout */
-.spike-mark {
-  display: inline-block;
-  width: 1em;
-  height: 1em;
-  background: currentColor;
-  -webkit-mask: radial-gradient(circle at 50% 50%, transparent 22%, black 22.5%, black 28%, transparent 28.5%),
-                conic-gradient(from 0deg,
-                  currentColor 0deg 8deg, transparent 8deg 82deg,
-                  currentColor 82deg 98deg, transparent 98deg 172deg,
-                  currentColor 172deg 188deg, transparent 188deg 262deg,
-                  currentColor 262deg 278deg, transparent 278deg 352deg,
-                  currentColor 352deg 360deg);
-          mask: conic-gradient(from 0deg,
-                  currentColor 0deg 8deg, transparent 8deg 82deg,
-                  currentColor 82deg 98deg, transparent 98deg 172deg,
-                  currentColor 172deg 188deg, transparent 188deg 262deg,
-                  currentColor 262deg 278deg, transparent 278deg 352deg,
-                  currentColor 352deg 360deg);
-}
-
 /* Hairline divider helper */
 .hairline { background: var(--hairline); height: 1px; width: 100%; }
 
-/* Glassmorphism utilities */
-.glass {
-  background: var(--glass-bg);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border: 1px solid var(--glass-border);
-}
-
-/* Animation delays for loading spinner */
-.delay-75 {
-  animation-delay: 75ms;
-}
-
-.delay-150 {
-  animation-delay: 150ms;
-}
-
-/* Toast slide-in animation */
-@keyframes slide-in {
-  from {
-    transform: translateX(100%);
-    opacity: 0;
-  }
-  to {
-    transform: translateX(0);
-    opacity: 1;
-  }
-}
-
-.animate-slide-in {
-  animation: slide-in 0.3s ease-out;
-}
-
-/* Fade in animation */
-@keyframes fade-in {
-  from {
-    opacity: 0;
-    transform: translateY(10px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.animate-fade-in {
-  animation: fade-in 0.3s ease-out;
-}
-
-/* Pulse glow animation */
-@keyframes pulse-glow {
-  0%, 100% {
-    box-shadow: 0 1px 2px var(--accent-crail-tint);
-  }
-  50% {
-    box-shadow: 0 1px 3px var(--hairline-coral);
-  }
-}
-
-.animate-pulse-glow {
-  animation: pulse-glow 2s ease-in-out infinite;
-}
-
-/* Typing indicator animation */
+/* Typing indicator animation — a functional loading cue, not decoration. */
 @keyframes typing-dot {
   0%, 60%, 100% {
     transform: translateY(0);
@@ -313,32 +227,6 @@ code {
   animation-delay: 0.4s;
 }
 
-/* Three-dot sequential loading animation */
-@keyframes dot-pulse {
-  0%, 100% {
-    opacity: 0.15;
-    transform: scale(0.85);
-  }
-  50% {
-    opacity: 1;
-    transform: scale(1.15);
-  }
-}
-
-/* Float animation for input bar */
-@keyframes float {
-  0%, 100% {
-    transform: translateY(0);
-  }
-  50% {
-    transform: translateY(-2px);
-  }
-}
-
-.animate-float {
-  animation: float 3s ease-in-out infinite;
-}
-
 /* Line clamp utilities */
 .line-clamp-2 {
   display: -webkit-box;
@@ -358,6 +246,7 @@ code {
 [data-streamdown='code-block'] {
   border-color: var(--hairline) !important;
   background: var(--canvas-surface) !important;
+  color: var(--ink) !important;
   border-radius: 12px !important;
   padding: 0.55rem !important;
 }
@@ -369,6 +258,7 @@ code {
 [data-streamdown='code-block-actions'] {
   border-color: var(--hairline) !important;
   background: var(--canvas-surface) !important;
+  color: var(--ink) !important;
 }
 
 [data-streamdown='code-block-body'] {
@@ -413,20 +303,23 @@ code {
 .tab-enter { animation: tab-in 150ms ease both; }
 
 /* ───────── The Notary's Ledger — shared component layer ─────────
-   Paper leaves, 1px rules, ink type, oxblood only where an action or proof lives. */
+   Flat surfaces, 1px rules, ink type. One bright neutral fill for actions and proof. */
 .panel {
   position: relative;
   background: var(--canvas-surface);
+  color: var(--ink);
   border: 1px solid var(--hairline);
   border-radius: 10px;
 }
 .panel-quiet {
   background: var(--canvas-raised);
+  color: var(--ink);
   border: 1px solid var(--hairline);
   border-radius: 8px;
 }
 .panel-warm {
   background: var(--canvas-elevated);
+  color: var(--ink);
   border: 1px solid var(--accent-crail-tint);
   border-radius: 10px;
 }
@@ -469,7 +362,7 @@ code {
 }
 .field::placeholder { color: var(--ink-faint); }
 .field:hover { border-color: var(--accent-crail); }
-.field:focus { outline: none; border-color: var(--accent-crail); box-shadow: 0 0 0 3px var(--accent-crail-tint); }
+.field:focus { border-color: var(--accent-crail); }
 .chip {
   display: inline-flex; align-items: center; gap: 0.35rem;
   border-radius: 9999px; padding: 0.2rem 0.65rem;
@@ -482,10 +375,10 @@ code {
 .row-soft { border-radius: 8px; transition: background-color 150ms ease; }
 .row-soft:hover { background: var(--canvas-raised); }
 .row-soft[aria-current="true"], .row-soft[data-active="true"] {
-  background: var(--canvas-surface);
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  background: var(--canvas-elevated);
+  outline: 1px solid var(--hairline-strong);
+  outline-offset: -1px;
 }
-.glow-hero::before { content: none; }
 @media (prefers-reduced-motion: reduce) {
   .btn-primary, .btn-secondary, .btn-ghost, .row-soft, .field { transition: none; }
 }
@@ -500,7 +393,7 @@ code {
 .chip-bad { color: var(--error); background: var(--accent-crail-tint); border-color: var(--hairline-coral); }
 .seg {
   display: inline-flex; gap: 4px; padding: 4px; border-radius: 8px;
-  background: var(--canvas-raised); border: 1px solid var(--hairline);
+  background: var(--canvas-raised); color: var(--ink); border: 1px solid var(--hairline);
 }
 .seg-item {
   display: inline-flex; align-items: center; gap: 0.5rem;
@@ -511,11 +404,13 @@ code {
 .seg-item:hover { color: var(--ink); }
 .seg-item[aria-selected="true"], .seg-item[aria-checked="true"] {
   color: var(--accent-crail); background: var(--canvas-elevated);
-  box-shadow: inset 0 0 0 1px var(--accent-crail-tint);
+  outline: 1px solid var(--hairline-strong);
+  outline-offset: -1px;
 }
 /* Popovers, menus and tooltips. */
 .menu-surface {
   background: var(--canvas-elevated);
+  color: var(--ink);
   border: 1px solid var(--hairline-strong);
   border-radius: 10px;
 }
@@ -538,6 +433,7 @@ code {
   overflow: hidden;
   border-radius: 9999px;
   background: var(--canvas-raised);
+  color: var(--ink);
   border: 1px solid var(--hairline);
 }
 .meter-fill {

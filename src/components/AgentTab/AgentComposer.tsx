@@ -18,8 +18,6 @@ import { useAppStore } from '../../store/appStore';
 import { globSearch, searchCode, lspWorkspaceSymbols } from '../../lib/coding/tauri';
 import { readAttachmentFile, readImageAttachment, isImageFile, ATTACHMENT_ACCEPT, type ChatAttachment } from '../../lib/attachments';
 import { EngineStrip } from './EngineStrip';
-import { BorderBeam } from 'border-beam';
-import { usePrefersReducedMotion } from '../brand/motion';
 import { loadAgentSkills, type Skill } from '../../lib/coding/skills';
 import type { AgentPersona } from '../../lib/coding/personas';
 import { FAST_SKILL_PATTERNS } from '../../lib/coding/agentPrepCache';
@@ -115,7 +113,6 @@ export function AgentComposer({
   queuedCount = 0,
   prefill = null,
 }: AgentComposerProps) {
-  const reducedMotion = usePrefersReducedMotion();
   const [text, setText] = useState('');
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
   const [personaDropdownOpen, setPersonaDropdownOpen] = useState(false);
@@ -215,9 +212,9 @@ export function AgentComposer({
       // Surface a soft warning when the backend returned an unreadable-note
       // instead of real content, so the user knows what the model will see.
       if (att.text.startsWith('[Attachment "') && att.text.includes('cannot extract text')) {
-        setAttachError(`Cannot extract text from ${file.name} — the model will be told it is unreadable.`);
+        setAttachError(`Cannot extract text from ${file.name}. The model will be told it is unreadable.`);
       } else if (att.text.startsWith('[Attachment "') && att.text.includes('failed to read')) {
-        setAttachError(`Could not fully read ${file.name} — a note will still be sent to the model.`);
+        setAttachError(`Could not fully read ${file.name}. A note will still be sent to the model.`);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -831,29 +828,14 @@ export function AgentComposer({
 
   const composerContent = (
     <>
-      {/* Main input box — single calm surface; all state lives in the footer row.
-          The beam is an overlay sibling, not a wrapper: BorderBeam clips its
-          children, which would cut off the slash/mention/model popovers. It runs
-          only while the agent runs and is skipped for reduced motion. */}
-      <div className="relative">
-        <BorderBeam
-          size="md"
-          colorVariant="sunset"
-          strength={0.7}
-          active={Boolean(isRunning) && !reducedMotion}
-          aria-hidden="true"
-          data-testid="composer-beam"
-          style={{ position: 'absolute', inset: 0, zIndex: 1, pointerEvents: 'none' }}
-        >
-          <div className="h-full w-full rounded-[22px]" />
-        </BorderBeam>
+      {/* Main input box — one calm surface; all state lives in the border and the
+          footer row. Popovers are absolutely positioned above it, never clipped. */}
+      <div className="relative" data-testid="composer-beam">
         <div
           data-testid="agent-composer-box"
           aria-busy={Boolean(isRunning)}
-          className={`rounded-[22px] border bg-canvas-surface shadow-glow-sm transition-[border-color,box-shadow] duration-150 ${
-            isRunning
-              ? 'border-coral-tint'
-              : 'border-hairline-strong focus-within:border-coral-tint focus-within:shadow-glow-sm'
+          className={`rounded-[12px] border bg-canvas-surface transition-colors duration-150 ${
+            isRunning ? 'border-canvas-hairline-strong' : 'border-canvas-hairline-strong focus-within:border-ink-muted'
           }`}
         >
           <div className="relative px-5 pt-4 pb-2">
@@ -880,7 +862,7 @@ export function AgentComposer({
               );
               if (filtered.length === 0) return null;
               return (
-                <div className="absolute left-3 bottom-full mb-2 w-[300px] bg-canvas-surface border border-hairline-strong rounded-2xl shadow-glow-sm overflow-hidden z-20 p-1.5 max-h-[280px] overflow-y-auto">
+                <div className="absolute left-3 bottom-full mb-2 w-[300px] bg-canvas-surface border border-canvas-hairline-strong rounded-[10px] overflow-hidden z-20 p-1.5 max-h-[280px] overflow-y-auto">
                   {filtered.map((entry, idx) => (
                     <button
                       key={entry.id}
@@ -895,7 +877,7 @@ export function AgentComposer({
                       }}
                       className={`w-full flex items-center justify-between gap-3 rounded-xl px-3 py-2 text-left transition-colors ${
                         idx === slashIndex
-                          ? 'bg-coral-tint text-ink'
+                          ? 'bg-canvas-elevated text-ink font-medium'
                           : 'text-ink-dim hover:bg-canvas-hairline hover:text-ink'
                       }`}
                     >
@@ -915,7 +897,7 @@ export function AgentComposer({
               );
               if (filteredSkills.length === 0) return null;
               return (
-                <div className="absolute left-3 bottom-full mb-2 min-w-[260px] max-w-[340px] bg-canvas-surface border border-hairline-strong rounded-2xl shadow-glow-sm overflow-hidden z-20 flex flex-col max-h-[220px] overflow-y-auto p-1.5">
+                <div className="absolute left-3 bottom-full mb-2 min-w-[260px] max-w-[340px] bg-canvas-surface border border-canvas-hairline-strong rounded-[10px] overflow-hidden z-20 flex flex-col max-h-[220px] overflow-y-auto p-1.5">
                   {filteredSkills.map((skill, idx) => (
                     <button
                       key={skill.id}
@@ -923,7 +905,7 @@ export function AgentComposer({
                       onClick={(e) => { e.preventDefault(); applySkill(skill.id); }}
                       onMouseDown={(e) => { e.preventDefault(); applySkill(skill.id); }}
                       className={`flex items-center gap-3 rounded-xl px-3 py-2 text-left text-[13px] ${
-                        idx === skillIndex ? 'bg-coral-tint text-ink' : 'text-ink-dim hover:bg-canvas-hairline'
+                        idx === skillIndex ? 'bg-canvas-elevated text-ink font-medium' : 'text-ink-dim hover:bg-canvas-hairline'
                       }`}
                     >
                       <div className="flex flex-col overflow-hidden">
@@ -943,14 +925,14 @@ export function AgentComposer({
                 (s) => (s.name ?? '').toLowerCase().includes(q) || (s.transport ?? '').toLowerCase().includes(q),
               );
               return (
-                <div className="absolute left-3 bottom-full mb-2 min-w-[280px] max-w-[360px] bg-canvas-surface border border-hairline-strong rounded-2xl shadow-glow-sm overflow-hidden z-20 flex flex-col max-h-[240px] p-1.5">
+                <div className="absolute left-3 bottom-full mb-2 min-w-[280px] max-w-[360px] bg-canvas-surface border border-canvas-hairline-strong rounded-[10px] overflow-hidden z-20 flex flex-col max-h-[240px] p-1.5">
                   <div className="px-3 py-2 flex items-center justify-between">
                     <span className="text-[12px] font-semibold text-ink-soft">
                       MCP servers
                     </span>
                     <button
                       type="button"
-                      className="rounded-md text-[12px] font-medium text-coral hover:text-ink"
+                      className="rounded-[6px] text-[12px] font-medium text-ink-muted hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                       onMouseDown={(e) => {
                         e.preventDefault();
                         setMcpQuery(null);
@@ -966,7 +948,7 @@ export function AgentComposer({
                       <div className="px-3 py-3 text-[12.5px] text-ink-muted">
                         {availableMcps.length === 0
                           ? 'No MCP servers configured. Open Manage to add one.'
-                          : 'No match — try another name.'}
+                          : 'No match. Try another name.'}
                       </div>
                     ) : (
                       filteredMcps.map((server, idx) => (
@@ -983,24 +965,21 @@ export function AgentComposer({
                           }}
                           className={`w-full flex items-center gap-3 rounded-xl px-3 py-2 text-left text-[13px] ${
                             idx === mcpIndex
-                              ? 'bg-coral-tint text-ink'
+                              ? 'bg-canvas-elevated text-ink font-medium'
                               : 'text-ink-dim hover:bg-canvas-hairline'
                           }`}
                         >
-                          <span
-                            className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
-                              server.running ? 'bg-signal' : 'bg-ink-dim'
-                            }`}
-                            title={server.running ? 'Running' : 'Stopped'}
-                          />
+                          <span className="w-[52px] flex-shrink-0 text-[11px] text-ink-muted" title={server.running ? 'Running' : 'Stopped'}>
+                            {server.running ? 'Running' : 'Stopped'}
+                          </span>
                           <div className="flex flex-col overflow-hidden min-w-0">
                             <span className="font-mono text-[12px] text-ink-soft leading-tight truncate">
                               {server.name}
                             </span>
                             <span className="text-[12px] text-ink-muted truncate mt-0.5">
                               {server.transport}
-                              {server.tool_count > 0 ? ` · ${server.tool_count} tools` : ''}
-                              {server.error ? ` · ${server.error}` : ''}
+                              {server.tool_count > 0 ? `, ${server.tool_count} tools` : ''}
+                              {server.error ? `, ${server.error}` : ''}
                             </span>
                           </div>
                         </button>
@@ -1013,7 +992,7 @@ export function AgentComposer({
 
             {mentionQuery !== null && mentionResults.length > 0 && (
               <ul
-                className="absolute left-3 right-12 bottom-full z-30 mb-2 max-h-52 overflow-y-auto rounded-2xl border border-hairline-strong bg-canvas-surface p-1.5 shadow-glow-sm"
+                className="absolute left-3 right-12 bottom-full z-30 mb-2 max-h-52 overflow-y-auto rounded-[10px] border border-canvas-hairline-strong bg-canvas-surface p-1.5"
                 role="listbox"
               >
                 {mentionResults.map((s, i) => (
@@ -1024,7 +1003,7 @@ export function AgentComposer({
                       aria-selected={i === mentionIndex}
                       className={`w-full text-left rounded-xl px-3 py-2 text-[12.5px] flex items-center gap-2 ${
                         i === mentionIndex
-                          ? 'bg-coral-tint text-ink'
+                          ? 'bg-canvas-elevated text-ink font-medium'
                           : 'text-ink-dim hover:bg-canvas-hairline'
                       }`}
                       onMouseDown={(ev) => {
@@ -1048,7 +1027,7 @@ export function AgentComposer({
             {(attachment || attachError) && (
               <div className="mt-2 flex items-center gap-2 flex-wrap">
                 {attachment && (
-                  <span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-coral-tint text-ink text-[12px] border border-coral-tint">
+                  <span className="inline-flex items-center gap-2 rounded-[6px] border border-canvas-hairline px-3 py-1.5 text-[12px] text-ink">
                     {attachment.dataUrl ? (
                       <img
                         src={attachment.dataUrl}
@@ -1056,7 +1035,7 @@ export function AgentComposer({
                         className="w-5 h-5 rounded object-cover flex-shrink-0 border border-canvas-hairline-strong"
                       />
                     ) : (
-                    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
+                    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75} aria-hidden="true">
                       <path strokeLinecap="round" strokeLinejoin="round" d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" />
                     </svg>
                     )}
@@ -1068,14 +1047,14 @@ export function AgentComposer({
                       title="Remove attachment"
                       aria-label="Remove attachment"
                     >
-                      <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                      <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2} aria-hidden="true">
                         <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
                       </svg>
                     </button>
                   </span>
                 )}
                 {attachError && (
-                  <span className="text-[12px] text-coral">{attachError}</span>
+                  <span className="text-[12px] font-medium text-ink">{attachError}</span>
                 )}
               </div>
             )}
@@ -1101,12 +1080,12 @@ export function AgentComposer({
               aria-label={attaching ? 'Reading file' : 'Attach file'}
             >
               {attaching ? (
-                <svg className="w-3.5 h-3.5 animate-spin" fill="none" viewBox="0 0 24 24">
+                <svg className="w-3.5 h-3.5 animate-spin" fill="none" viewBox="0 0 24 24" aria-hidden="true">
                   <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
                   <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
                 </svg>
               ) : (
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5} aria-hidden="true">
                   <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
                 </svg>
               )}
@@ -1125,7 +1104,7 @@ export function AgentComposer({
                 title={showTerminal ? 'Hide terminal' : 'Show terminal'}
                 aria-label="Toggle terminal"
               >
-                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5} aria-hidden="true">
                   <path strokeLinecap="round" strokeLinejoin="round" d="M5 7l4 4-4 4M12 17h7" />
                 </svg>
               </button>
@@ -1136,26 +1115,26 @@ export function AgentComposer({
                   <button
                     type="button"
                     onClick={() => setModeDropdownOpen((o) => !o)}
-                    className="flex items-center gap-1.5 rounded-full bg-canvas-hairline px-3 py-1.5 text-[12.5px] font-medium text-ink-dim hover:text-ink hover:bg-[rgba(248, 248, 248,0.1)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+                    className="flex items-center gap-1.5 rounded-[6px] px-2 py-1.5 text-[12.5px] font-medium text-ink-muted hover:text-ink hover:bg-canvas-elevated transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                     aria-label="Agent access mode"
                     aria-expanded={modeDropdownOpen}
                     aria-haspopup="listbox"
-                    title={agentMode === 'build' ? 'Full access — can read and change workspace files and run commands' : agentMode === 'plan' ? 'Plan only — writes a plan, makes no changes' : 'Autonomous — works through tasks on its own'}
+                    title={agentMode === 'build' ? 'Full access. Can read and change workspace files and run commands' : agentMode === 'plan' ? 'Plan only. Writes a plan, makes no changes' : 'Autonomous. Works through tasks on its own'}
                   >
                     <span>{agentMode === 'auto' ? 'Autonomous' : agentMode === 'build' ? 'Full access' : 'Plan only'}</span>
-                    <svg className={`w-2.5 h-2.5 text-ink-faint transition-transform duration-150 ${modeDropdownOpen ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                    <svg className={`w-2.5 h-2.5 text-ink-faint transition-transform duration-150 ${modeDropdownOpen ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2} aria-hidden="true">
                       <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
                     </svg>
                   </button>
                   {modeDropdownOpen && (
                     <div
-                      className="absolute left-0 bottom-full mb-2 w-64 bg-canvas-surface border border-hairline-strong rounded-2xl shadow-glow-sm p-1.5 z-20"
+                      className="absolute left-0 bottom-full mb-2 w-64 bg-canvas-surface border border-canvas-hairline-strong rounded-[10px] p-1.5 z-20"
                       role="listbox"
                       aria-label="Agent access modes"
                     >
                       {[
                         { label: 'Full access', value: 'build' as const, desc: 'Can edit files and run commands in this project' },
-                        { label: 'Plan only', value: 'plan' as const, desc: 'Writes a plan first — makes no changes' },
+                        { label: 'Plan only', value: 'plan' as const, desc: 'Writes a plan first. Makes no changes' },
                         { label: 'Autonomous', value: 'auto' as const, desc: 'Works through tasks without asking' },
                       ].map(({ label, value, desc }) => (
                         <button
@@ -1168,7 +1147,7 @@ export function AgentComposer({
                             setModeDropdownOpen(false);
                           }}
                           className={`w-full text-left rounded-xl px-3 py-2.5 hover:bg-canvas-hairline transition-colors ${
-                            agentMode === value ? 'bg-coral-tint' : ''
+                            agentMode === value ? 'bg-canvas-elevated' : ''
                           }`}
                         >
                           <div className={`text-[13px] ${agentMode === value ? 'text-ink font-medium' : 'text-ink-soft'}`}>{label}</div>
@@ -1207,13 +1186,13 @@ export function AgentComposer({
                       {activePersona ? (
                         <span className="truncate max-w-[100px]">{activePersona.name}</span>
                       ) : (
-                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5} aria-hidden="true">
                           <path strokeLinecap="round" strokeLinejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
                         </svg>
                       )}
                     </button>
                     {personaDropdownOpen && (
-                      <div className="absolute right-0 bottom-full mb-2 w-72 max-h-80 overflow-auto bg-canvas-surface border border-hairline-strong rounded-2xl shadow-glow-sm p-1.5 z-20" role="listbox" aria-label="Agent personas">
+                      <div className="absolute right-0 bottom-full mb-2 w-72 max-h-80 overflow-auto bg-canvas-surface border border-canvas-hairline-strong rounded-[10px] p-1.5 z-20" role="listbox" aria-label="Agent personas">
                         {/* No-persona option */}
                         <button
                           type="button"
@@ -1223,7 +1202,7 @@ export function AgentComposer({
                           }}
                           className={`w-full text-left rounded-xl px-3 py-2 text-[12.5px] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral ${
                             !activePersonaId
-                              ? 'bg-coral-tint text-ink'
+                              ? 'bg-canvas-elevated text-ink font-medium'
                               : 'text-ink-dim hover:bg-canvas-hairline hover:text-ink'
                           }`}
                           role="option"
@@ -1241,7 +1220,7 @@ export function AgentComposer({
                             }}
                             className={`w-full text-left rounded-xl px-3 py-2 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral ${
                               persona.id === activePersonaId
-                                ? 'bg-coral-tint'
+                                ? 'bg-canvas-elevated'
                                 : 'hover:bg-canvas-hairline'
                             }`}
                             role="option"
@@ -1279,20 +1258,21 @@ export function AgentComposer({
                   <button
                     type="button"
                     onClick={() => setModelDropdownOpen((open) => !open)}
-                    className="flex items-center gap-1.5 rounded-full bg-canvas-hairline px-3 py-1.5 text-[12.5px] font-medium text-ink-dim hover:text-ink hover:bg-[rgba(248, 248, 248,0.1)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+                    disabled={disabled}
+                    className="flex items-center gap-1.5 rounded-[6px] px-2 py-1.5 text-[12.5px] font-medium text-ink-muted transition-colors hover:text-ink hover:bg-canvas-elevated active:bg-canvas-hairline focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-ink-muted"
                     aria-expanded={modelDropdownOpen}
                     aria-haspopup="listbox"
                     aria-label={`Model: ${selectedModelDisplayName}`}
                     title={selectedModel || selectedModelDisplayName}
                   >
                     <span className="truncate max-w-[150px]">{selectedModelDisplayName}</span>
-                    <svg className={`w-2.5 h-2.5 text-ink-faint transition-transform duration-150 ${modelDropdownOpen ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                    <svg className={`w-2.5 h-2.5 text-ink-faint transition-transform duration-150 ${modelDropdownOpen ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2} aria-hidden="true">
                       <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
                     </svg>
                   </button>
                   {modelDropdownOpen && (
                     <div
-                      className="absolute right-0 bottom-full mb-2 w-72 max-h-80 overflow-auto bg-canvas-surface border border-hairline-strong rounded-2xl shadow-glow-sm p-1.5 z-20"
+                      className="absolute right-0 bottom-full mb-2 w-72 max-h-80 overflow-auto bg-canvas-surface border border-canvas-hairline-strong rounded-[10px] p-1.5 z-20"
                       role="listbox"
                       aria-label="Models"
                     >
@@ -1328,7 +1308,7 @@ export function AgentComposer({
                               }}
                               className={`w-full text-left px-3 py-2 text-[12.5px] rounded-xl transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral ${
                                 model === selectedModel
-                                  ? 'bg-coral-tint text-ink'
+                                  ? 'bg-canvas-elevated text-ink font-medium'
                                   : 'text-ink-muted hover:bg-canvas-hairline hover:text-ink'
                               }`}
                               role="option"
@@ -1356,7 +1336,7 @@ export function AgentComposer({
                                 }}
                                 className={`w-full text-left px-3 py-2 text-[12.5px] rounded-xl transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral ${
                                   model.id === selectedModel
-                                    ? 'bg-coral-tint text-ink'
+                                    ? 'bg-canvas-elevated text-ink font-medium'
                                     : 'text-ink-muted hover:bg-canvas-hairline hover:text-ink'
                                 }`}
                                 role="option"
@@ -1379,7 +1359,7 @@ export function AgentComposer({
                   <button
                     type="button"
                     onClick={onStop}
-                    className="ml-1 flex h-9 items-center gap-2 rounded-full border border-hairline-coral bg-accent-crail-tint px-4 text-[13px] font-medium text-coral transition-colors hover:bg-accent-crail-tint focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+                    className="ml-1 flex h-9 items-center gap-2 rounded-[8px] border border-canvas-hairline-strong px-3.5 text-[13px] font-medium text-ink transition-colors hover:bg-canvas-elevated focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
                     title="Stop the agent (Esc)"
                     aria-label="Stop agent"
                   >
@@ -1395,7 +1375,7 @@ export function AgentComposer({
                     disabled={(!text.trim() && !attachment) || disabled || isRunning}
                     title="Send message (Enter)"
                     aria-label="Send message"
-                    className="ml-1 flex h-9 w-9 items-center justify-center rounded-full bg-coral text-ink shadow-[inset_0_1px_0_rgba(255, 255, 255,0.22),0_8px_20px_-8px_coral-tint] transition-[filter,transform] hover:brightness-110 active:scale-95 disabled:cursor-not-allowed disabled:bg-none disabled:bg-canvas-hairline disabled:text-ink-faint disabled:shadow-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral"
+                    className="ml-1 flex h-9 w-9 items-center justify-center rounded-[8px] bg-coral text-canvas transition-colors hover:bg-coral-strong active:bg-coral-soft disabled:cursor-not-allowed disabled:border disabled:border-canvas-hairline disabled:bg-canvas-inset disabled:text-ink-dim focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral"
                   >
                     <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5} aria-hidden="true">
                       <path strokeLinecap="round" strokeLinejoin="round" d="M5 10l7-7m0 0l7 7m-7-7v18" />
@@ -1421,7 +1401,7 @@ export function AgentComposer({
               <div className="relative shrink-0" ref={branchDropdownRef}>
                 <ContextPill
                   icon={
-                    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
+                    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75} aria-hidden="true">
                     <line x1="6" y1="3" x2="6" y2="15" />
                     <circle cx="18" cy="6" r="3" />
                     <circle cx="6" cy="18" r="3" />
@@ -1436,11 +1416,11 @@ export function AgentComposer({
                 } : onBranchClick}
               />
               {branchDropdownOpen && (
-                <div className="absolute right-0 bottom-full mb-2 w-60 max-h-64 overflow-y-auto bg-canvas-surface border border-hairline-strong rounded-2xl shadow-glow-sm p-1.5 z-20 animate-rise-in">
+                <div className="absolute right-0 bottom-full mb-2 w-60 max-h-64 overflow-y-auto bg-canvas-surface border border-canvas-hairline-strong rounded-[10px] p-1.5 z-20 animate-rise-in">
                   {branchLoading ? (
                     <div className="px-3 py-2 text-[12px] text-ink-muted">Loading branches…</div>
                   ) : branchError ? (
-                    <div className="px-3 py-2 text-[12px] text-coral break-words">
+                    <div className="px-3 py-2 text-[12px] font-medium text-ink break-words">
                       {branchError}
                     </div>
                   ) : branches.length === 0 ? (
@@ -1453,7 +1433,7 @@ export function AgentComposer({
                         onClick={() => switchBranch(b)}
                         className={`w-full text-left rounded-xl px-3 py-2 font-mono text-[12px] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral ${
                           b === branchName
-                            ? 'bg-coral-tint text-ink'
+                            ? 'bg-canvas-elevated text-ink font-medium'
                             : 'text-ink-dim hover:bg-canvas-hairline hover:text-ink'
                         }`}
                       >
@@ -1519,7 +1499,7 @@ function ContextPill({
       aria-haspopup="listbox"
       aria-expanded={expanded}
       title="Switch branch"
-      className="chip !font-mono !text-[12px] transition-colors hover:!bg-[rgba(248, 248, 248,0.1)] hover:!text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+      className="chip !font-mono !text-[12px] transition-colors hover:!bg-canvas-elevated hover:!text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
     >
       {content}
     </button>

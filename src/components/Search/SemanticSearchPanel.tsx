@@ -65,34 +65,30 @@ export function SemanticSearchPanel({ dbPath, workspacePath: initialWorkspacePat
   }
 
   if (!semanticSearchEnabled) {
+    // Quiet factual line, not a promo card. Kept separate from the chat empty
+    // state so the composer stays the only focal action on that screen.
     return (
-      <div className="rounded-[10px] border border-canvas-hairline bg-canvas-raised p-3" data-testid="semantic-search-upgrade">
-        <h3 className="text-[13px] font-medium text-ink">Semantic Search (Pro+)</h3>
-        <p className="mt-1 text-xs leading-relaxed text-ink-muted">
-          Unlock vector-based semantic code search across your workspace. Available on Pro, Team, and Enterprise tiers.
-        </p>
-        <div className="mt-3 flex items-center justify-between gap-2">
-          <span className="text-xs text-ink-faint">
-            Current tier: <span className="font-medium text-ink-soft" data-testid="current-tier">{tier}</span>
-          </span>
-          <button
-            onClick={() => {
-              window.open('https://openllm.studio/pricing', '_blank', 'noopener,noreferrer');
-            }}
-            className="rounded-md bg-coral px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-coral-strong"
-            data-testid="upgrade-cta-button"
-          >
-            Upgrade to Pro
-          </button>
-        </div>
+      <div className="px-1 py-2 text-[12px] leading-relaxed text-ink-faint" data-testid="semantic-search-upgrade">
+        <span>Semantic search is off on this plan. Current tier: </span>
+        <span className="text-ink-muted" data-testid="current-tier">{tier}</span>
+        <button
+          type="button"
+          onClick={() => {
+            window.open('https://openllm.studio/pricing', '_blank', 'noopener,noreferrer');
+          }}
+          className="ml-2 text-ink-muted underline-offset-2 transition-colors hover:text-ink hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+          data-testid="upgrade-cta-button"
+        >
+          Upgrade to Pro
+        </button>
       </div>
     );
   }
 
   return (
-    <div className="p-4 rounded-xl border border-canvas-hairline bg-canvas-raised" data-testid="semantic-search-panel">
+    <div className="p-4 rounded-[10px] border border-canvas-hairline bg-canvas-raised" data-testid="semantic-search-panel">
       <div className="flex items-center justify-between mb-4">
-        <h3 className="text-sm font-semibold text-ink">Semantic Search (Pro+)</h3>
+        <h3 className="text-[13px] font-medium text-ink">Semantic search</h3>
         <span className="text-xs text-ink-faint" data-testid="current-tier">{tier}</span>
       </div>
 
@@ -147,7 +143,7 @@ export function SemanticSearchPanel({ dbPath, workspacePath: initialWorkspacePat
           <button
             onClick={() => void handleIndex()}
             disabled={isIndexing}
-            className="mt-5 px-4 py-2 bg-canvas-raised hover:bg-canvas-raised text-ink rounded-lg text-sm font-medium transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+            className="mt-5 px-4 py-2 bg-canvas-raised hover:bg-canvas-elevated text-ink rounded-[8px] text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             data-testid="semantic-index-button"
           >
             {isIndexing ? 'Indexing...' : 'Index'}
@@ -156,7 +152,7 @@ export function SemanticSearchPanel({ dbPath, workspacePath: initialWorkspacePat
           <button
             onClick={() => void handleSearch()}
             disabled={isSearching || query.trim().length === 0}
-            className="mt-5 px-4 py-2 bg-coral hover:bg-coral-strong text-ink rounded-lg text-sm font-medium transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+            className="mt-5 px-4 py-2 bg-coral hover:bg-coral-strong text-canvas rounded-[8px] text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             data-testid="semantic-search-button"
           >
             {isSearching ? 'Searching...' : 'Search'}

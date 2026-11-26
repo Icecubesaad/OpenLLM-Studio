@@ -309,7 +309,7 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
         {tabState.map((tab) => (
           <div
             key={tab.id}
-            className={`click-scale group flex items-center gap-1 px-2.5 py-1 text-[11px] rounded-t cursor-pointer transition-all ${
+            className={`click-scale group flex items-center gap-1 px-2.5 py-1 text-[11px] rounded-t cursor-pointer transition-colors motion-reduce:transition-none ${
               tab.id === activeTabId
                 ? 'bg-canvas text-ink-soft border border-canvas-hairline-strong border-b-0'
                 : 'text-ink-muted hover:text-ink-dim hover:bg-canvas-surface'
@@ -333,11 +333,11 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
                 e.stopPropagation();
                 closeTab(tab.id);
               }}
-              className="click-scale ml-0.5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-coral transition-all focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral rounded"
+              className="click-scale ml-0.5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-coral transition-[opacity,color] motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral rounded"
               aria-label={`Close ${tab.title} terminal`}
               title="Close terminal"
             >
-              <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
               </svg>
             </button>
@@ -351,13 +351,13 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
               e.stopPropagation();
               setShowShellMenu(!showShellMenu);
             }}
-            className="click-scale p-1 text-ink-muted hover:text-ink hover:bg-canvas-elevated rounded transition-all focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+            className="click-scale p-1 text-ink-muted hover:text-ink hover:bg-canvas-elevated rounded transition-colors motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
             title="New terminal"
             aria-label="New terminal"
             aria-haspopup="menu"
             aria-expanded={showShellMenu}
           >
-            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
             </svg>
           </button>
@@ -403,7 +403,7 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
                 <button
                   key={shell.id}
                   onClick={() => createNewTab(shell.id)}
-                  className="click-scale flex items-center gap-1.5 px-3 py-1.5 bg-canvas-surface border border-canvas-hairline-strong rounded-lg text-[12px] text-ink-soft hover:text-ink hover:border-coral transition-all"
+                  className="click-scale flex items-center gap-1.5 px-3 py-1.5 bg-canvas-surface border border-canvas-hairline-strong rounded-lg text-[12px] text-ink-soft hover:text-ink hover:border-coral transition-colors motion-reduce:transition-none"
                 >
                   <span>{shell.label}</span>
                 </button>

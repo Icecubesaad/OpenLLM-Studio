@@ -17,6 +17,7 @@ import {
   SettingsRow,
   Select,
   StatusPill,
+  StatusText,
   TextInput,
   errorMessage,
   useSaveState,
@@ -204,15 +205,66 @@ export function ConnectionsTab(props: ConnectionsTabProps) {
   const status = (hasKey: boolean) => (hasKey ? <StatusPill tone="ok">Key saved</StatusPill> : <StatusPill>No key</StatusPill>);
   const wizardLabel: Record<ProviderId, string> = { openrouter: 'OpenRouter', claude: 'Claude', openai: 'OpenAI' };
 
+  /** Jump to the exact field that owns a connection instead of opening another dialog. */
+  const reveal = (sectionId: string, inputId?: string) => {
+    document.getElementById(sectionId)?.scrollIntoView?.({ block: 'start' });
+    if (inputId) document.getElementById(inputId)?.focus({ preventScroll: true });
+  };
+  const integration = (
+    id: string,
+    title: string,
+    description: string,
+    connected: boolean,
+    sectionId: string,
+    inputId: string,
+    onDisconnect: () => void,
+  ) => (
+    <SettingsRow key={id} title={title} description={description}>
+      <StatusText tone={connected ? 'ok' : 'neutral'}>{connected ? 'Connected' : 'Not connected'}</StatusText>
+      {connected ? (
+        <Button size="sm" variant="ghost" onClick={onDisconnect} disabled={keysBlocked}>
+          Disconnect
+        </Button>
+      ) : (
+        <Button size="sm" onClick={() => reveal(sectionId, inputId)} disabled={keysBlocked}>
+          Connect
+        </Button>
+      )}
+    </SettingsRow>
+  );
+
   return (
     <div>
       <PageHeader title="Connections" description="Link Hugging Face for model downloads, optional cloud providers, and web search for the agent." />
+
+      <Section
+        id="integrations"
+        title="Integrations"
+        description="Accounts this computer can use. Connect to open the provider's fields below; disconnect removes its saved key."
+      >
+        <SettingsGroup>
+          <SettingsRow title="Hugging Face" description="Model downloads and the public model list.">
+            <StatusText tone={hfToken ? 'ok' : 'neutral'}>{hfToken ? (hfUsername ? `Connected as ${hfUsername}` : 'Connected') : 'Not connected'}</StatusText>
+            {hfToken ? (
+              <Button size="sm" variant="ghost" onClick={onClearHf}>
+                Disconnect
+              </Button>
+            ) : (
+              <Button size="sm" onClick={() => reveal('huggingface', 'hf-token')}>
+                Connect
+              </Button>
+            )}
+          </SettingsRow>
+          {integration('openrouter', 'OpenRouter', 'Hosted models behind one key.', Boolean(openRouterApiKey), 'openrouter', 'key-openrouter', () => setOpenRouterApiKey(null))}
+          {integration('claude', 'Anthropic Claude', 'Claude models with your own key.', Boolean(claudeApiKey), 'claude', 'key-claude', () => setClaudeApiKey(null))}
+          {integration('openai', 'OpenAI', 'GPT models with your own key.', Boolean(openAiApiKey), 'openai', 'key-openai', () => setOpenAiApiKey(null))}
+        </SettingsGroup>
+      </Section>
 
       <HfTokenSection token={hfToken} username={hfUsername} isValidating={hfValidating} onValidate={onValidateHf} onClear={onClearHf} />
 
       <Section
         id="cloud-providers"
-        icon="cloud"
         title="Cloud providers"
         description="Optional. Local models stay the default; add a key only if you want to use a hosted model too."
       >
@@ -241,7 +293,7 @@ export function ConnectionsTab(props: ConnectionsTabProps) {
         </SettingsGroup>
       </Section>
 
-      <Section id="openrouter" icon="globe" title="OpenRouter" description="One key opens many hosted models, including free ones." action={status(Boolean(openRouterApiKey))}>
+      <Section id="openrouter" title="OpenRouter" description="One key opens many hosted models, including free ones." action={status(Boolean(openRouterApiKey))}>
         <SettingsGroup>
           <ProviderKeyRow
             id="key-openrouter"
@@ -287,7 +339,7 @@ export function ConnectionsTab(props: ConnectionsTabProps) {
                   aria-invalid={endpointError ? true : undefined}
                 />
                 {endpointError && (
-                  <p role="alert" className="mt-1.5 text-[12.5px] text-coral">
+                  <p role="alert" className="mt-1.5 text-[12.5px] text-ink">
                     {endpointError}
                   </p>
                 )}
@@ -313,7 +365,7 @@ export function ConnectionsTab(props: ConnectionsTabProps) {
         )}
       </Section>
 
-      <Section id="claude" icon="sparkle" title="Anthropic Claude" description="Use Claude models with your own Anthropic API key." action={status(Boolean(claudeApiKey))}>
+      <Section id="claude" title="Anthropic Claude" description="Use Claude models with your own Anthropic API key." action={status(Boolean(claudeApiKey))}>
         <SettingsGroup>
           <ProviderKeyRow id="key-claude" label="Claude" savedKey={claudeApiKey} placeholder="sk-ant-…" blocked={keysBlocked} onSave={setClaudeApiKey} />
           <SettingsRow title="Default model" labelFor="model-claude" description="The model the setup wizard picks first.">
@@ -328,7 +380,7 @@ export function ConnectionsTab(props: ConnectionsTabProps) {
         </SettingsGroup>
       </Section>
 
-      <Section id="openai" icon="bolt" title="OpenAI" description="Use GPT models with your own OpenAI API key." action={status(Boolean(openAiApiKey))}>
+      <Section id="openai" title="OpenAI" description="Use GPT models with your own OpenAI API key." action={status(Boolean(openAiApiKey))}>
         <SettingsGroup>
           <ProviderKeyRow id="key-openai" label="OpenAI" savedKey={openAiApiKey} placeholder="sk-…" blocked={keysBlocked} onSave={setOpenAiApiKey} />
           <SettingsRow title="Default model" labelFor="model-openai" description="The model the setup wizard picks first.">

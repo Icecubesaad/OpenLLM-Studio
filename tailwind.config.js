@@ -14,8 +14,8 @@ export default {
           DEFAULT: '#F5F5F5',     // primary text on dark ground
           soft: '#D0D0D0',        // secondary text
           muted: '#9E9E9E',       // tertiary / metadata
-          faint: '#747474',       // captions, hints
-          dim: '#747474',         // disabled
+          faint: '#8C8C8C',       // captions, hints (>=4.5:1 on dark surfaces)
+          dim: '#8C8C8C',         // disabled
         },
         canvas: {
           DEFAULT: '#101010',     // ground
@@ -89,14 +89,9 @@ export default {
         'hero': '16px',
       },
       boxShadow: {
-        // Ledger depth is a 1px rule, never a halo. Shadows are rare and faint.
-        'glow': '0 1px 2px rgba(0,0,0,0.35)',
-        'glow-sm': '0 1px 1px rgba(0,0,0,0.3)',
-        'lift': '0 6px 18px -10px rgba(0,0,0,0.55)',
-        'inner-soft': 'inset 0 1px 0 rgba(255,255,255,0.045)',
-      },
-      backdropBlur: {
-        'xs': '2px',
+        // Depth is a 1px rule. One flat, soft offset shadow is reserved for
+        // genuine elevation (menus and overlays); no halos or inset highlights.
+        'elevated': '0 6px 18px -10px rgba(0,0,0,0.55)',
       },
       transitionTimingFunction: {
         'editorial': 'cubic-bezier(0.22, 0.61, 0.36, 1)',
