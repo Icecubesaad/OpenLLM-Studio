@@ -8,9 +8,10 @@ export function isTauri(): boolean {
 }
 
 /**
- * Read-only admin commands that the headless host is willing to serve over
- * REST. The server keeps its own allowlist; this set only decides which browser
- * calls are eligible for the REST bridge instead of the in-memory mock.
+ * Admin commands that the headless host is willing to serve over REST. The
+ * server keeps its own allowlists (read and write are separate); these sets
+ * only decide which browser calls are eligible for the REST bridge instead of
+ * the in-memory mock. A write command is NEVER sent to the read-only route.
  */
 const ADMIN_REST_COMMANDS = new Set([
   'verify_audit_chain',
@@ -20,6 +21,15 @@ const ADMIN_REST_COMMANDS = new Set([
   'list_team_members',
   'passport_metadata',
   'evidence_due_list',
+  'evidence_retention_get',
+]);
+
+/** State-changing admin commands. They require a separate write token. */
+const ADMIN_REST_WRITE_COMMANDS = new Set([
+  'intake_triage',
+  'intake_decide',
+  'jit_approve',
+  'evidence_schedule_export',
 ]);
 
 function readStoredSetting(key: string): string | null {
@@ -40,9 +50,38 @@ function adminRestEndpoint(): string | null {
   return null;
 }
 
-async function invokeAdminRest<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  const endpoint = adminRestEndpoint() as string;
-  const token = readStoredSetting('openllm.admin.token') ?? '';
+/**
+ * Writes use a separate endpoint and token so a console that can only read
+ * admin data cannot accidentally gain write access. When no explicit write
+ * endpoint is configured, derive it from the read endpoint's `/invoke` suffix;
+ * the server still enforces its own write-token gate (and fails closed).
+ */
+function adminRestWriteEndpoint(): string | null {
+  const explicit = readStoredSetting('openllm.admin.writeApi');
+  if (explicit?.trim()) return explicit.trim();
+  const fromEnv = import.meta.env.VITE_OPENLLM_ADMIN_WRITE_API;
+  if (typeof fromEnv === 'string' && fromEnv.trim()) return fromEnv.trim();
+  const read = adminRestEndpoint();
+  return read ? read.replace(/\/invoke\/?$/, '/write') : null;
+}
+
+function adminRestToken(write: boolean): string {
+  if (write) {
+    const writeToken = readStoredSetting('openllm.admin.writeToken');
+    if (writeToken) return writeToken;
+    const fromEnv = import.meta.env.VITE_OPENLLM_ADMIN_WRITE_TOKEN;
+    if (typeof fromEnv === 'string' && fromEnv.trim()) return fromEnv.trim();
+  }
+  return readStoredSetting('openllm.admin.token') ?? '';
+}
+
+async function invokeAdminRest<T>(
+  cmd: string,
+  args: Record<string, unknown> | undefined,
+  write: boolean,
+): Promise<T> {
+  const endpoint = (write ? adminRestWriteEndpoint() : adminRestEndpoint()) as string;
+  const token = adminRestToken(write);
   const response = await fetch(endpoint, {
     method: 'POST',
     headers: {
@@ -71,14 +110,18 @@ async function invokeAdminRest<T>(cmd: string, args?: Record<string, unknown>): 
  * In the Tauri app it calls the real Rust backend. In browser dev mode
  * (npm run dev) it routes to in-memory mocks so the UI can be exercised
  * without the backend running. When an admin REST endpoint is configured,
- * allowlisted read-only admin commands go to that endpoint instead of the mock.
+ * allowlisted admin commands go to that endpoint instead of the mock;
+ * state-changing commands use the separate write endpoint and token.
  */
 async function invokeUnpinnedImpl<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (isTauri()) {
     return realInvoke<T>(cmd, args);
   }
+  if (ADMIN_REST_WRITE_COMMANDS.has(cmd) && adminRestWriteEndpoint()) {
+    return invokeAdminRest<T>(cmd, args, true);
+  }
   if (ADMIN_REST_COMMANDS.has(cmd) && adminRestEndpoint()) {
-    return invokeAdminRest<T>(cmd, args);
+    return invokeAdminRest<T>(cmd, args, false);
   }
   // Browser/E2E observability: record every mocked invoke so tests can assert
   // the exact IPC contract (arg names, promotion artifacts, scopes) without

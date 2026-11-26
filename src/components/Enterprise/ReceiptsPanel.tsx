@@ -31,8 +31,39 @@ type ReceiptEvent = AuditEvent & {
   receipt_sig?: string | null;
   chain_index?: number | null;
   actor_id?: string | null;
+  correlation_id?: string | null;
   tool_name?: string | null;
 };
+
+interface ReceiptIdentity {
+  modelId: string | null;
+  promptHash: string | null;
+  correlationId: string | null;
+}
+
+/**
+ * Identity fields added by the routing gate live inside the signed `details`
+ * JSON (except `correlation_id`, which is also a first-class receipt column).
+ * Only real values are displayed; an unattributed receipt shows a dash rather
+ * than a guessed actor or model.
+ */
+function receiptIdentity(event: ReceiptEvent): ReceiptIdentity {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(event.details);
+  } catch {
+    parsed = null;
+  }
+  const details = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+  const text = (value: unknown): string | null =>
+    typeof value === 'string' && value.trim() ? value.trim() : null;
+  return {
+    modelId: text(details.model_id) ?? text(details.modelId),
+    promptHash: text(details.prompt_hash) ?? text(details.promptHash),
+    correlationId:
+      text(event.correlation_id) ?? text(details.correlation_id) ?? text(details.correlationId),
+  };
+}
 
 interface AppliedFilter {
   type: string;
@@ -252,13 +283,19 @@ export function ReceiptsPanel() {
                 <th className={thClass}>Event</th>
                 <th className={thClass}>Severity</th>
                 <th className={thClass}>Actor</th>
+                <th className={thClass}>Model</th>
+                <th className={thClass}>Correlation</th>
+                <th className={thClass}>Prompt hash</th>
                 <th className={thClass}>Chain</th>
                 <th className={thClass}>Integrity</th>
                 <th className={thClass}>Signature</th>
               </tr>
             </thead>
             <tbody>
-              {events.map((event) => (
+              {events.map((event) => {
+                const identity = receiptIdentity(event);
+                const actor = event.actor_id || event.user_id || null;
+                return (
                 <tr key={event.id} className="border-t border-canvas-hairline align-top">
                   <td className={`${tdClass} whitespace-nowrap`} title={event.timestamp}>{formatTimestamp(event.timestamp)}</td>
                   <td className={tdClass}>
@@ -272,8 +309,27 @@ export function ReceiptsPanel() {
                       {event.severity}
                     </StatusPill>
                   </td>
-                  <td className={`${tdClass} max-w-[180px] truncate`} title={event.user_id ?? event.actor_id ?? undefined}>
-                    {event.user_id || event.actor_id || '—'}
+                  <td className={`${tdClass} max-w-[180px] truncate`} title={[event.actor_id, event.user_id].filter(Boolean).join(' · ') || undefined}>
+                    <span data-testid={`receipt-actor-${event.id}`}>{actor ?? '—'}</span>
+                  </td>
+                  <td className={`${tdClass} max-w-[180px] truncate`}>
+                    <span data-testid={`receipt-model-id-${event.id}`} className="font-mono text-[12px]" title={identity.modelId ?? undefined}>
+                      {identity.modelId ?? '—'}
+                    </span>
+                  </td>
+                  <td className={`${tdClass} max-w-[180px] truncate`}>
+                    <span data-testid={`receipt-correlation-id-${event.id}`} className="font-mono text-[12px]" title={identity.correlationId ?? undefined}>
+                      {identity.correlationId ? shortHash(identity.correlationId, 8, 4) : '—'}
+                    </span>
+                  </td>
+                  <td className={tdClass}>
+                    {identity.promptHash ? (
+                      <span data-testid={`receipt-prompt-hash-${event.id}`} className="font-mono text-[12px]" title={identity.promptHash}>
+                        {shortHash(identity.promptHash, 8, 4)}
+                      </span>
+                    ) : (
+                      <span data-testid={`receipt-prompt-hash-${event.id}`}>—</span>
+                    )}
                   </td>
                   <td className={`${tdClass} tabular-nums`}>{event.chain_index ?? 'legacy'}</td>
                   <td className={tdClass}>
@@ -289,7 +345,8 @@ export function ReceiptsPanel() {
                     )}
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </TableShell>
         ) : (

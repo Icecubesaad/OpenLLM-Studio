@@ -173,23 +173,37 @@ pub async fn tool_semantic_search(
         "results": results,
     });
 
-    // Audit log emission for Team/Enterprise tiers.
+    // Identity-bound receipt for the tool call. The actor comes from the RBAC
+    // resolver (signed licence on governed installs), never from a renderer
+    // argument. This command has no server-side session/conversation context,
+    // so those fields stay unset; the generated correlation id ties the call
+    // to any later receipts emitted for the same tool invocation.
+    let correlation_id = uuid::Uuid::new_v4().to_string();
     let audit_details = serde_json::json!({
         "tool": "semantic_search",
         "query": query,
         "result_count": result_count,
         "workspace_path": resolved_workspace,
+        "correlation_id": correlation_id,
+        "identity_omitted": ["session_id", "conversation_id"],
     })
     .to_string();
-    log_audit_event_at_path(
-        db_path.as_path(),
-        "agent_tool_call",
-        AuditSeverity::Info,
-        None,
-        None,
-        None,
-        &audit_details,
-    );
+    if let Ok(conn) = Connection::open(db_path.as_path()) {
+        let claim = crate::team_host::rbac::resolve_authoritative_claim(&conn);
+        let actor = (!claim.trim().is_empty()).then_some(claim);
+        let _ = crate::audit_logger::log_receipt(
+            &conn,
+            "agent_tool_call",
+            AuditSeverity::Info,
+            actor.as_deref(),
+            None,
+            None,
+            Some(&correlation_id),
+            Some("semantic_search"),
+            Some("completed"),
+            &audit_details,
+        );
+    }
 
     Ok(payload)
 }
@@ -1037,11 +1051,18 @@ pub async fn coding_agent_chat(
         .map(|message| message.content.as_str())
         .collect::<Vec<_>>()
         .join("\n");
-    crate::classification::enforce_model_call_routing(
+    // `model_name` is the server-selected model for this call. `request_id`
+    // and `stream_id` arrive over IPC from the renderer and are not treated as
+    // authoritative correlation ids; a fresh one is minted by the gate.
+    crate::classification::enforce_model_call_routing_with_identity(
         Some(db_path.as_path()),
         &prompt_text,
         if cloud_call { "cloud" } else { "local" },
         if provider.is_empty() { "local" } else { provider },
+        crate::classification::RoutingIdentity {
+            model_id: Some(model_name.as_str()),
+            ..Default::default()
+        },
     )
     .map_err(|error| error.to_string())?;
 

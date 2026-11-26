@@ -1667,8 +1667,15 @@ pub async fn send_evidence_to_siem(
         .await
         .map_err(|e| format!("SIEM delivery failed: {e}"))?;
     let status = response.status().as_u16();
-    let sent = response.status().is_success();
-    Ok(SiemDelivery {
+    Ok(siem_delivery_for_status(status))
+}
+
+/// Shared status interpretation for both the interactive and the scheduled
+/// delivery path. A non-2xx response is reported as not sent; it is never
+/// treated as success.
+fn siem_delivery_for_status(status: u16) -> SiemDelivery {
+    let sent = (200..300).contains(&status);
+    SiemDelivery {
         sent,
         status: Some(status),
         reason: if sent {
@@ -1676,7 +1683,30 @@ pub async fn send_evidence_to_siem(
         } else {
             Some(format!("SIEM webhook returned HTTP {status}"))
         },
-    })
+    }
+}
+
+/// Blocking SIEM delivery for the background evidence scheduler, which has no
+/// Tauri `State` and no interactive user. Delivery still goes ONLY to the
+/// configured webhook (never to an untrusted schedule recipient string), still
+/// re-runs the egress policy, and still re-checks the redirect targets.
+pub fn deliver_evidence_blocking(db_path: &Path, json: &str) -> Result<SiemDelivery, String> {
+    let url = get_siem_webhook_url(db_path)?
+        .ok_or_else(|| "No SIEM webhook URL configured".to_string())?;
+    crate::egress::ensure_egress_allowed(&url).map_err(|e| e.to_string())?;
+    // Fail fast on malformed JSON so we never POST a garbage evidence package.
+    let body: Value = serde_json::from_str(json).map_err(|e| format!("Invalid evidence JSON: {e}"))?;
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .redirect(crate::egress::egress_checked_redirect_policy())
+        .build()
+        .map_err(|e| format!("Cannot build SIEM client: {e}"))?;
+    let response = client
+        .post(&url)
+        .json(&body)
+        .send()
+        .map_err(|e| format!("SIEM delivery failed: {}", crate::egress::describe_reqwest_error(&e)))?;
+    Ok(siem_delivery_for_status(response.status().as_u16()))
 }
 
 #[cfg(test)]

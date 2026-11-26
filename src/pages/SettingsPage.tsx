@@ -61,6 +61,10 @@ const TAB_IDS = new Set<string>(TABS.map((t) => t.id));
  *  these are local tools and every user can inspect their own receipts. */
 type AdoptSection = 'health' | 'receipts' | 'passport' | 'setup' | 'readiness' | 'fleet' | 'gpu-pool' | 'tax' | 'kits' | 'connect' | 'classification' | 'evidence-templates' | 'metrics' | 'persona';
 
+/** One-shot handoff for the ADOPT sub-section, set beside SETTINGS_TAB_HANDOFF_KEY.
+ *  Mirrored by the pages/commands that link into a specific section. */
+export const SETTINGS_ADOPT_HANDOFF_KEY = 'openllm-settings-adopt-section';
+
 const ADOPT_SECTIONS: { id: AdoptSection; label: string }[] = [
   { id: 'health', label: 'Health' },
   { id: 'receipts', label: 'Receipts' },
@@ -89,6 +93,17 @@ function takeRequestedTab(): SettingsTab | null {
   }
 }
 
+/** Read (and consume) a one-shot request to open a specific ADOPT section. */
+function takeRequestedAdoptSection(): AdoptSection | null {
+  try {
+    const section = sessionStorage.getItem(SETTINGS_ADOPT_HANDOFF_KEY);
+    if (section) sessionStorage.removeItem(SETTINGS_ADOPT_HANDOFF_KEY);
+    return section && ADOPT_SECTIONS.some((s) => s.id === section) ? (section as AdoptSection) : null;
+  } catch {
+    return null;
+  }
+}
+
 function sameSettings(a: OptimizationSettings, b: OptimizationSettings): boolean {
   const keys = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<keyof OptimizationSettings>;
   for (const k of keys) {
@@ -106,7 +121,11 @@ export function SettingsPage() {
   const [activeTab, setActiveTab] = useState<SettingsTab>(() => takeRequestedTab() ?? 'general');
   const [draft, setDraft] = useState<OptimizationSettings | null>(null);
   const [enforcement, setEnforcement] = useState<Enforcement | null>(null);
-  const [adoptSection, setAdoptSection] = useState<AdoptSection>('health');
+  const [requestedAdoptSection] = useState<AdoptSection | null>(takeRequestedAdoptSection);
+  const [adoptSection, setAdoptSection] = useState<AdoptSection>(requestedAdoptSection ?? 'health');
+  // The nested breadcrumb only appears once the user (or a handoff) has chosen
+  // a section; the default landing on ADOPT is not a navigation.
+  const [adoptSectionPicked, setAdoptSectionPicked] = useState(requestedAdoptSection !== null);
   const save = useSaveState(4000);
   const contentRef = useRef<HTMLElement>(null);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -129,7 +148,12 @@ export function SettingsPage() {
   useEffect(() => {
     const onNavigate = () => {
       const t = takeRequestedTab();
+      const adopt = takeRequestedAdoptSection();
       if (t) setActiveTab(t);
+      if (adopt) {
+        setAdoptSection(adopt);
+        setAdoptSectionPicked(true);
+      }
     };
     window.addEventListener('navigate-to-settings', onNavigate);
     return () => window.removeEventListener('navigate-to-settings', onNavigate);
@@ -195,23 +219,17 @@ export function SettingsPage() {
     if (next < 0) return;
     e.preventDefault();
     setAdoptSection(ADOPT_SECTIONS[next].id);
+    setAdoptSectionPicked(true);
     adoptTabRefs.current[next]?.focus();
   };
 
   const showSaveBar = activeTab === 'performance' || activeTab === 'connections';
   const currentTabLabel = TABS.find((t) => t.id === activeTab)?.label ?? 'General';
-  const breadcrumbs =
-    activeTab === 'team'
-      ? [
-          { label: 'Settings', onClick: () => setActiveTab('general' as SettingsTab) },
-          { label: 'Team & Enterprise' },
-          { label: 'ADOPT tools' },
-          { label: ADOPT_SECTIONS.find((s) => s.id === adoptSection)?.label ?? '' },
-        ]
-      : [
-          { label: 'Settings', onClick: () => setActiveTab('general' as SettingsTab) },
-          { label: currentTabLabel },
-        ];
+  const breadcrumbs = [
+    { label: 'Settings', onClick: () => setActiveTab('general' as SettingsTab) },
+    { label: currentTabLabel },
+  ];
+  const adoptSectionLabel = ADOPT_SECTIONS.find((s) => s.id === adoptSection)?.label ?? '';
 
   return (
     <div className="relative flex h-full min-h-0 flex-col bg-canvas min-[1100px]:flex-row">
@@ -385,6 +403,9 @@ export function SettingsPage() {
               </div>
               <section className="mt-10 border-t border-canvas-hairline pt-8" aria-label="ADOPT tools">
                 <div className="mb-4">
+                  {adoptSectionPicked && (
+                    <Breadcrumb items={[{ label: 'ADOPT tools' }, { label: adoptSectionLabel }]} />
+                  )}
                   <h2 className="font-display text-[24px] leading-tight tracking-display text-ink">ADOPT tools</h2>
                   <p className="mt-1 max-w-[64ch] text-[13px] leading-snug text-ink-muted">
                     Local receipts, evidence, readiness and fleet tools. Available on every plan.
@@ -406,7 +427,10 @@ export function SettingsPage() {
                         aria-controls="adopt-panel"
                         tabIndex={active ? 0 : -1}
                         data-testid={`adopt-tab-${section.id}`}
-                        onClick={() => setAdoptSection(section.id)}
+                        onClick={() => {
+                          setAdoptSection(section.id);
+                          setAdoptSectionPicked(true);
+                        }}
                         onKeyDown={(e) => handleAdoptTabKeyDown(e, i)}
                         className={cx(
                           '-mb-px border-b-2 px-0 py-2.5 text-[12.5px] transition-colors motion-reduce:transition-none',

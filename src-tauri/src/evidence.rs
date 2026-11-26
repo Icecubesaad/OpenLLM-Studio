@@ -6,7 +6,7 @@
 //! This is evidence for an assessor, not a certification.
 
 use crate::audit_logger::{
-    self, AuditEvent, AuditExportFormat, AuditSeverity, ChainVerification,
+    self, AuditEvent, AuditExportFormat, AuditSeverity, ChainVerification, GENESIS_HASH,
 };
 use crate::compliance_reports;
 use crate::egress;
@@ -205,7 +205,14 @@ pub struct CompliancePassport {
     pub data_inventory: Value,
     pub posture: Value,
     pub controls: Vec<ComplianceControl>,
+    /// Verdict computed by the generator. A verifier must NOT trust this alone;
+    /// `audit_ledger` carries the rows needed to recompute it independently.
     pub audit_chain: ChainVerification,
+    /// The complete signed receipt ledger embedded at generation time. Every
+    /// row is covered by the passport signature as well as its own receipt
+    /// signature, so a verifier can replay the chain without the source DB.
+    #[serde(default)]
+    pub audit_ledger: Vec<AuditEvent>,
     /// Raw SBOM digest. Meaningless while `sbom_generated` is false.
     pub sbom_hash: String,
     /// `"generated"` only when a real, reproducible SBOM was produced.
@@ -242,6 +249,10 @@ pub struct PassportVerification {
     pub valid: bool,
     pub signature_valid: bool,
     pub chain_valid: bool,
+    /// `true` only when the chain verdict was recomputed from embedded rows.
+    /// A passport without rows is reported as self-reported, never verified.
+    #[serde(default)]
+    pub chain_independently_verified: bool,
     /// `pinned` when verification used the configured trust anchor.
     #[serde(default)]
     pub trust: String,
@@ -266,7 +277,10 @@ pub struct PdfVerification {
 }
 
 /// Deterministic JSON serialization: objects sorted by key, arrays in order.
-fn canonical_json(value: &Value) -> String {
+///
+/// Public so the standalone verifier can reproduce the signed digest without
+/// depending on this process's environment or signing key.
+pub fn canonical_json(value: &Value) -> String {
     match value {
         Value::Object(map) => {
             let mut keys: Vec<&String> = map.keys().collect();
@@ -523,6 +537,10 @@ pub fn build_compliance_passport(db_path: &Path) -> Result<String, AppError> {
     audit_logger::ensure_table(&conn)?;
 
     let chain = audit_logger::verify_chain(&conn)?;
+    // Embed the actual rows so a verifier can replay every hash / link /
+    // signature instead of trusting the `chain.valid` claim below.
+    let mut audit_ledger = audit_logger::query_audit_events(&conn, None)?;
+    audit_ledger.sort_by_key(|event| event.id);
     let public_key = audit_logger::receipt_public_key_hex()?;
     // Generate a REAL, reproducible SBOM from the embedded Cargo.lock and sign
     // its digest into the passport. On the unlikely event of a BOM failure we
@@ -570,6 +588,7 @@ pub fn build_compliance_passport(db_path: &Path) -> Result<String, AppError> {
         }),
         controls: control_list(&chain, &signature_trust, egress_enabled),
         audit_chain: chain,
+        audit_ledger,
         sbom_hash,
         sbom_status,
         sbom_generated,
@@ -602,11 +621,110 @@ pub fn build_compliance_passport(db_path: &Path) -> Result<String, AppError> {
     Ok(serde_json::to_string_pretty(&passport)?)
 }
 
-/// Verify a passport's signature and the self-reported chain result.
+/// Replay the chain checks from an embedded ledger instead of trusting the
+/// generator's `audit_chain.valid` claim.
+///
+/// The checks mirror `audit_logger::verify_chain`: chained hash, prev-hash
+/// link, Ed25519 receipt signature, legacy-row fallback and the contiguous
+/// 1..N chain-index sequence. The verifying key is passed in so an off-device
+/// verifier can use the passport's key or, when configured, the pinned anchor.
+pub fn verify_ledger_rows(
+    rows: &[AuditEvent],
+    public_key_hex: &str,
+) -> Result<ChainVerification, AppError> {
+    let mut events = rows.to_vec();
+    events.sort_by_key(|event| event.id);
+
+    let mut failed_indexes = Vec::new();
+    let mut signature_valid = true;
+    let mut previous_hash: Option<String> = None;
+    let mut hash_preimage: Vec<String> = Vec::with_capacity(events.len());
+
+    for event in &events {
+        let stored = event.integrity_hash.clone().unwrap_or_default();
+        hash_preimage.push(stored.clone());
+        let index = event.chain_index.unwrap_or(event.id);
+        let mut ok = true;
+
+        if event.chain_index.is_some() {
+            ok &= stored == event.compute_integrity_hash();
+            let expected_prev = previous_hash
+                .as_deref()
+                .filter(|hash| !hash.is_empty())
+                .unwrap_or(GENESIS_HASH);
+            ok &= event.prev_hash.as_deref() == Some(expected_prev);
+
+            match (&event.receipt_sig, event.integrity_hash.as_deref()) {
+                (Some(sig), Some(hash)) => {
+                    match audit_logger::verify_signature_with_public_key(public_key_hex, hash, sig) {
+                        Ok(true) => {}
+                        _ => {
+                            ok = false;
+                            signature_valid = false;
+                        }
+                    }
+                }
+                _ => {
+                    ok = false;
+                    signature_valid = false;
+                }
+            }
+        } else if !stored.is_empty() && stored != GENESIS_HASH {
+            let mut legacy_ok = stored == event.compute_legacy_hash()
+                || stored == event.compute_integrity_hash();
+            if !legacy_ok {
+                let mut probe = event.clone();
+                for candidate in 0..=(events.len() as i64 + 1) {
+                    probe.chain_index = Some(candidate);
+                    if stored == probe.compute_integrity_hash() {
+                        legacy_ok = true;
+                        break;
+                    }
+                }
+            }
+            ok &= legacy_ok;
+        }
+
+        if !ok {
+            failed_indexes.push(index);
+        }
+        previous_hash = Some(stored);
+    }
+
+    let mut indexes: Vec<i64> = events.iter().filter_map(|event| event.chain_index).collect();
+    indexes.sort_unstable();
+    for (position, index) in indexes.iter().copied().enumerate() {
+        if index != position as i64 + 1 && !failed_indexes.contains(&index) {
+            failed_indexes.push(index);
+        }
+    }
+
+    Ok(ChainVerification {
+        checked: events.len(),
+        valid: failed_indexes.is_empty(),
+        failed_indexes,
+        root_hash: sha256_hex(hash_preimage.join("\u{1f}").as_bytes()),
+        signature_valid,
+    })
+}
+
+/// Verify a passport's signature, pinned trust and *recomputed* chain.
 ///
 /// Every field except `signature` is covered by the signature, so changing any
-/// field invalidates the passport.
+/// field invalidates the passport. `audit_chain` from the generator is only
+/// compared against the recomputed result — it is never taken at face value.
 pub fn verify_passport(json: &str) -> Result<PassportVerification, AppError> {
+    let configured = crate::signature_trust::pinned_public_key_hex().ok();
+    verify_passport_with_anchor(json, configured.as_deref())
+}
+
+/// Portable form of [`verify_passport`] used by the standalone verifier.
+/// `pinned_anchor` overrides the process environment with an explicitly
+/// supplied trust anchor; `None` falls back to the configured one.
+pub fn verify_passport_with_anchor(
+    json: &str,
+    pinned_anchor: Option<&str>,
+) -> Result<PassportVerification, AppError> {
     let mut value: Value = serde_json::from_str(json)?;
     let signature = value
         .get("signature")
@@ -650,7 +768,9 @@ pub fn verify_passport(json: &str) -> Result<PassportVerification, AppError> {
 
     // P2 — pinned trust check. With no configured anchor we keep the original
     // self-consistency verification and label the result accordingly.
-    let configured_trust = crate::signature_trust::pinned_public_key_hex().ok();
+    let configured_trust = pinned_anchor
+        .map(str::to_string)
+        .or_else(|| crate::signature_trust::pinned_public_key_hex().ok());
     let trust = if configured_trust.is_some() {
         "pinned"
     } else {
@@ -678,14 +798,75 @@ pub fn verify_passport(json: &str) -> Result<PassportVerification, AppError> {
         }
     }
 
-    let chain_valid = value
-        .get("audit_chain")
-        .and_then(|c| c.get("valid"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    if !chain_valid {
-        reasons.push("Passport reports a failed audit chain".to_string());
+    // A pinned anchor that does not match the embedded signer downgrades the
+    // whole document, including the chain: receipts signed by another key
+    // cannot be attributed to the pinned trust anchor.
+    if let (Some(pinned), Some(embedded)) = (configured_trust.as_ref(), public_key.as_ref()) {
+        if pinned != embedded {
+            reasons.push(
+                "Pinned trust anchor does not match the passport's receipt signer".to_string(),
+            );
+            trust_ok = false;
+        }
     }
+
+    // Independent chain check: replay the embedded rows; never accept the
+    // generator's `audit_chain.valid` as the verdict.
+    let claimed_chain: Option<ChainVerification> = value
+        .get("audit_chain")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .ok()
+        .flatten();
+    let ledger_rows: Vec<AuditEvent> = value
+        .get("audit_ledger")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .cloned()
+                .map(serde_json::from_value::<AuditEvent>)
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()
+        .unwrap_or_default()
+        .unwrap_or_default();
+    let verification_key = configured_trust
+        .clone()
+        .or_else(|| public_key.clone())
+        .unwrap_or_default();
+    let (chain_valid, chain_independently_verified) = if ledger_rows.is_empty() {
+        reasons.push(
+            "Passport carries no embedded receipt rows; chain is self-reported only".to_string(),
+        );
+        (false, false)
+    } else {
+        match verify_ledger_rows(&ledger_rows, &verification_key) {
+            Ok(recomputed) => {
+                let agrees = claimed_chain
+                    .as_ref()
+                    .map(|claimed| {
+                        claimed.valid == recomputed.valid
+                            && claimed.checked == recomputed.checked
+                            && claimed.root_hash == recomputed.root_hash
+                    })
+                    .unwrap_or(false);
+                if !agrees {
+                    reasons.push(
+                        "Embedded chain result disagrees with the recomputed ledger".to_string(),
+                    );
+                }
+                (
+                    agrees && recomputed.valid && recomputed.signature_valid,
+                    true,
+                )
+            }
+            Err(error) => {
+                reasons.push(format!("Embedded receipt ledger could not be verified: {error}"));
+                (false, false)
+            }
+        }
+    };
 
     let has_disclaimer = value
         .get("disclaimer")
@@ -742,6 +923,7 @@ pub fn verify_passport(json: &str) -> Result<PassportVerification, AppError> {
         valid: integrity_valid,
         signature_valid,
         chain_valid,
+        chain_independently_verified,
         trust,
         sbom_generated: sbom_is_evidence,
         reasons,
@@ -1538,9 +1720,10 @@ fn emit_schedule_receipt(
     }
 }
 
-/// Record a scheduled export intent. No network delivery is attempted here or
-/// anywhere else in the app: the schedule is stored so an external job can
-/// later pick it up, and a signed receipt documents the administrator's intent.
+/// Record a scheduled export intent. Nothing is delivered at creation time:
+/// the schedule is stored so the background job can later pick it up, and a
+/// signed receipt documents the administrator's intent. Network delivery only
+/// happens at run time, to a configured SIEM webhook, under egress policy.
 pub fn create_export_schedule(
     conn: &Connection,
     format: &str,
@@ -1754,6 +1937,23 @@ pub fn evidence_retention_policy(
     set_retention_policy(&conn, months, legal_hold, &actor)
 }
 
+/// Read the effective retention policy actually stored for this installation.
+///
+/// This is a real read of the policy row (or the documented floor when no row
+/// has ever been set). It exists so admin views never have to display a
+/// hard-coded default as if it were a live measurement.
+#[tauri::command(rename_all = "snake_case")]
+pub fn evidence_retention_get(
+    db_path: tauri::State<'_, PathBuf>,
+) -> Result<EvidenceRetentionPolicy, String> {
+    require_evidence_permission(
+        db_path.as_path(),
+        crate::team_host::rbac::Permission::AuditRead,
+    )?;
+    let conn = Connection::open(db_path.as_path()).map_err(|e| e.to_string())?;
+    effective_retention_policy(&conn)
+}
+
 /// List recorded export intents.
 #[tauri::command(rename_all = "snake_case")]
 pub fn evidence_scheduled_list(
@@ -1767,12 +1967,15 @@ pub fn evidence_scheduled_list(
     list_export_schedules(&conn)
 }
 
-// ── Real scheduled evidence delivery (local-only) ──────────────────────────
+// ── Real scheduled evidence delivery ───────────────────────────────────────
 //
 // A schedule is no longer just an intent: a background task claims due rows in
 // a transaction, generates the signed package, writes it under the app data
-// directory and appends a signed receipt recording the local delivery path.
-// There is deliberately NO network delivery — "recipient" stays an audit note.
+// directory and appends a signed receipt recording the local path. When the
+// recorded recipient is a webhook AND a SIEM webhook has been configured by an
+// administrator, the same package is also delivered to that configured URL
+// (never to an arbitrary recipient string) and a signed `evidence.delivered`
+// receipt records the outcome. Local recipients keep local-only delivery.
 
 const SCHEDULER_POLL_SECS: u64 = 60;
 const SCHEDULED_EVIDENCE_DIR: &str = "scheduled-evidence";
@@ -1788,6 +1991,7 @@ const ADMIN_READ_ALLOWLIST: &[&str] = &[
     "list_team_members",
     "passport_metadata",
     "evidence_due_list",
+    "evidence_retention_get",
 ];
 
 /// A schedule that is enabled, sane (>= 1 hour) and past its due time.
@@ -1815,7 +2019,9 @@ pub struct ScheduledEvidenceRun {
     pub bytes: u64,
     pub last_run_at: String,
     pub receipt_id: i64,
-    /// Always `local_file`; no network transport is implemented.
+    /// `local_file` for local recipients, `webhook` when the package was
+    /// accepted by the configured SIEM webhook. A failed webhook attempt stays
+    /// `local_file` — the failure is recorded in an `evidence.delivered` receipt.
     pub delivery: String,
 }
 
@@ -1873,6 +2079,48 @@ fn safe_schedule_component(id: &str) -> Result<String, AppError> {
         )));
     }
     Ok(id.to_string())
+}
+
+/// A recorded recipient counts as a webhook only when it is an absolute
+/// http(s) URL. It is never used as the delivery target: the target is always
+/// the administrator-configured SIEM webhook, re-checked against egress policy.
+fn is_webhook_recipient(recipient: &str) -> bool {
+    let value = recipient.trim().to_ascii_lowercase();
+    value.starts_with("http://") || value.starts_with("https://")
+}
+
+/// Build the JSON submitted to the configured SIEM webhook. Metadata comes
+/// from this run; the embedded passport is the real generated artifact (parsed
+/// from disk) when the schedule format is `json`. No field is invented — an
+/// artifact we cannot parse is reported as `null`.
+fn scheduled_delivery_payload(
+    schedule: &DueEvidenceSchedule,
+    id: &str,
+    claimed_at: &str,
+    sha256: &str,
+    bytes: u64,
+    file: &[u8],
+) -> String {
+    let artifact: Option<Value> = if schedule.format == "json" {
+        serde_json::from_slice(file).ok()
+    } else {
+        None
+    };
+    serde_json::to_string(&json!({
+        "product": {
+            "name": env!("CARGO_PKG_NAME"),
+            "version": env!("CARGO_PKG_VERSION"),
+        },
+        "event": "evidence.scheduled_delivery",
+        "schedule_id": id,
+        "generated_at": claimed_at,
+        "format": schedule.format,
+        "sha256": sha256,
+        "bytes": bytes,
+        "signature_trust": crate::signature_trust::trust_level(),
+        "passport": artifact,
+    }))
+    .unwrap_or_else(|_| "{}".to_string())
 }
 
 fn write_scheduled_artifact(
@@ -1993,19 +2241,17 @@ fn run_one_schedule(
     let bytes = file.len() as u64;
     let sha256 = sha256_hex(&file);
 
-    // The receipt is the delivery record: it carries the local path and the
-    // digest, signed with the same device key as every other action receipt.
+    // Every run leaves a local artifact. The generation receipt carries its
+    // path and digest, signed with the same device key as every other receipt.
     let details = format!(
         "delivery=local_file path={} sha256={sha256} format={} bytes={bytes} recipient_recorded={}",
         path.to_string_lossy(),
         schedule.format,
         schedule.recipient
     );
-    // The receipt is the delivery record. If signing/inserting it fails after
-    // the package was written, the claim must be handed back as well: otherwise
-    // last_run_at would advance on a run with no signed delivery evidence and
-    // the interval would silently swallow the failure. restore_claim makes the
-    // schedule due again so the next tick retries.
+    // If signing/inserting this receipt fails after the package was written,
+    // the claim must be handed back: otherwise last_run_at would advance on a
+    // run with no signed evidence and the interval would swallow the failure.
     let receipt = match emit_receipt_on(
         &conn,
         SCHEDULE_GENERATED_EVENT,
@@ -2021,6 +2267,52 @@ fn run_one_schedule(
         }
     };
 
+    // Webhook delivery is opt-in: only an absolute http(s) recipient triggers
+    // it, and the target is always the admin-configured SIEM webhook, checked
+    // against egress policy by the delivery helper. A webhook-shaped recipient
+    // with no configured destination is recorded as skipped, never silently
+    // treated as delivered. Failure is recorded and the run stays local: a
+    // network error must not turn a generated local artifact into a false
+    // delivery claim or a retry storm.
+    let mut delivery = "local_file".to_string();
+    if is_webhook_recipient(&schedule.recipient) {
+        let payload = scheduled_delivery_payload(
+            schedule,
+            &id,
+            &claimed_at,
+            &sha256,
+            bytes,
+            &file,
+        );
+        let outcome = match crate::it_admin::deliver_evidence_blocking(db_path, &payload) {
+            Ok(result) if result.sent => {
+                delivery = "webhook".to_string();
+                format!(
+                    "outcome=sent status={} sha256={sha256} format={} bytes={bytes}",
+                    result.status.unwrap_or_default(),
+                    schedule.format
+                )
+            }
+            Ok(result) => format!(
+                "outcome=failed status={} reason={} sha256={sha256}",
+                result.status.unwrap_or_default(),
+                result.reason.unwrap_or_else(|| "unknown".to_string())
+            ),
+            Err(error) => format!("outcome=skipped reason={error} sha256={sha256}"),
+        };
+        // Delivery receipts are best-effort: the artifact and its generation
+        // receipt are already durable. A ledger write failure must not undo a
+        // successful network delivery or masquerade as a failed one.
+        let _ = emit_receipt_on(
+            &conn,
+            "evidence.delivered",
+            AuditSeverity::Info,
+            Some(schedule.created_by.as_str()),
+            Some(&id),
+            &format!("delivery={delivery} recipient_recorded={} {outcome}", schedule.recipient),
+        );
+    }
+
     Ok(Some(ScheduledEvidenceRun {
         schedule_id: id,
         format: schedule.format.clone(),
@@ -2029,7 +2321,7 @@ fn run_one_schedule(
         bytes,
         last_run_at: claimed_at,
         receipt_id: receipt.id,
-        delivery: "local_file".to_string(),
+        delivery,
     }))
 }
 
@@ -2251,8 +2543,136 @@ pub fn admin_read_only_command(db_path: &Path, cmd: &str) -> Result<Value, AppEr
                 list_due_schedules(&conn).map_err(AppError::RuntimeError)?,
             )?)
         }
+        "evidence_retention_get" => {
+            let conn = Connection::open(db_path)?;
+            Ok(serde_json::to_value(
+                effective_retention_policy(&conn).map_err(AppError::RuntimeError)?,
+            )?)
+        }
         _ => Err(AppError::RuntimeError(format!(
             "Admin command '{cmd}' is not in the read-only allowlist"
+        ))),
+    }
+}
+
+/// State-changing commands the headless admin bridge may dispatch. Kept
+/// separate from [`ADMIN_READ_ALLOWLIST`] so a read-only deployment cannot
+/// reach a write by renaming it in a request.
+const ADMIN_WRITE_ALLOWLIST: &[&str] = &[
+    "intake_triage",
+    "intake_decide",
+    "jit_approve",
+    "evidence_schedule_export",
+];
+
+fn admin_arg(args: &Value, key: &str) -> Result<String, AppError> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| {
+            AppError::RuntimeError(format!("Admin write command requires '{key}'"))
+        })
+}
+
+/// Dispatcher for authenticated admin writes.
+///
+/// The caller must already have passed the Bearer-token gate. Trust is NOT
+/// taken from the request: the actor is resolved from the signed licence /
+/// local roster by each module's claim resolver, and each module's authorizer
+/// re-checks its RBAC permission before any row is touched. With no resolver or
+/// authorizer registered the modules fail closed.
+pub fn admin_write_command(
+    db_path: &Path,
+    cmd: &str,
+    args: &Value,
+) -> Result<Value, AppError> {
+    if !ADMIN_WRITE_ALLOWLIST.contains(&cmd) {
+        return Err(AppError::RuntimeError(format!(
+            "Admin command '{cmd}' is not in the write allowlist"
+        )));
+    }
+    if !args.is_object() {
+        return Err(AppError::RuntimeError(
+            "Admin write command requires an object of arguments".to_string(),
+        ));
+    }
+    let mut conn = Connection::open(db_path)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+
+    match cmd {
+        "intake_triage" => {
+            crate::use_case_intake::ensure_tables(&conn).map_err(AppError::RuntimeError)?;
+            let actor = crate::use_case_intake::effective_actor(&conn, "")
+                .map_err(AppError::RuntimeError)?;
+            crate::use_case_intake::authorize(&conn, &actor, "intake:write")
+                .map_err(AppError::RuntimeError)?;
+            let id = admin_arg(args, "id")?;
+            let tier = admin_arg(args, "tier")?;
+            let record = crate::use_case_intake::triage_intake(&conn, &id, &tier, &actor)
+                .map_err(AppError::RuntimeError)?;
+            Ok(serde_json::to_value(record)?)
+        }
+        "intake_decide" => {
+            crate::use_case_intake::ensure_tables(&conn).map_err(AppError::RuntimeError)?;
+            let actor = crate::use_case_intake::effective_actor(&conn, "")
+                .map_err(AppError::RuntimeError)?;
+            crate::use_case_intake::authorize(&conn, &actor, "intake:write")
+                .map_err(AppError::RuntimeError)?;
+            let id = admin_arg(args, "id")?;
+            let decision = admin_arg(args, "decision")?;
+            let review_json = args
+                .get("review_json")
+                .and_then(Value::as_str)
+                .unwrap_or("{}")
+                .to_string();
+            let record = crate::use_case_intake::decide_intake(
+                &conn, &id, &decision, &review_json, &actor,
+            )
+            .map_err(AppError::RuntimeError)?;
+            Ok(serde_json::to_value(record)?)
+        }
+        "jit_approve" => {
+            crate::access_reviews::ensure_tables(&conn).map_err(AppError::RuntimeError)?;
+            let actor = crate::access_reviews::effective_actor(&conn, "")
+                .map_err(AppError::RuntimeError)?;
+            crate::access_reviews::authorize(&conn, &actor, "access:write")
+                .map_err(AppError::RuntimeError)?;
+            let id = admin_arg(args, "id")?;
+            // The renderer's `approver` is deliberately ignored: the signed
+            // licence identity is the only actor allowed to be recorded.
+            let record = crate::access_reviews::approve_jit_request(&conn, &id, &actor, &actor)
+                .map_err(AppError::RuntimeError)?;
+            Ok(serde_json::to_value(record)?)
+        }
+        "evidence_schedule_export" => {
+            require_evidence_permission(
+                db_path,
+                crate::team_host::rbac::Permission::ComplianceExport,
+            )
+            .map_err(AppError::RuntimeError)?;
+            let actor = crate::team_host::rbac::resolve_authoritative_claim(&conn);
+            if actor.trim().is_empty() {
+                return Err(AppError::RuntimeError(
+                    "No authoritative actor available for evidence schedule export".to_string(),
+                ));
+            }
+            let format = admin_arg(args, "format")?;
+            let interval_hours = args
+                .get("interval_hours")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| {
+                    AppError::RuntimeError("Admin write requires 'interval_hours'".to_string())
+                })?;
+            let recipient = admin_arg(args, "recipient")?;
+            let schedule =
+                create_export_schedule(&conn, &format, interval_hours, &recipient, &actor)
+                    .map_err(AppError::RuntimeError)?;
+            Ok(serde_json::to_value(schedule)?)
+        }
+        _ => Err(AppError::RuntimeError(format!(
+            "Admin command '{cmd}' is not in the write allowlist"
         ))),
     }
 }

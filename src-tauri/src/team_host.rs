@@ -658,6 +658,13 @@ async fn chat_completions(
             .map(|m| m.prompt_tokens as i64 + m.eval_tokens as i64)
             .unwrap_or(0);
         gateway::settle_gateway_tokens(&state.db_path, &auth.id, reserved_tokens, total_tokens);
+        // Real gateway outcome for the metrics dashboard: authenticated key id
+        // and the token count already settled against that key's budget.
+        crate::ai_metrics::record_gateway_request(
+            &auth.id,
+            total_tokens.max(0) as u64,
+            error.is_none(),
+        );
 
         if let Some(message) = error {
             return gateway_error(StatusCode::NOT_IMPLEMENTED, "not_implemented", &message);
@@ -773,6 +780,11 @@ async fn chat_completions(
                         .map(|m| m.prompt_tokens as i64 + m.eval_tokens as i64)
                         .unwrap_or(0);
                     gateway::settle_gateway_tokens(&s.db_path, &s.key_id, s.reserved, total_tokens);
+                    crate::ai_metrics::record_gateway_request(
+                        &s.key_id,
+                        total_tokens.max(0) as u64,
+                        true,
+                    );
                     let payload = json!({
                         "id": s.id,
                         "object": "chat.completion.chunk",
@@ -794,6 +806,7 @@ async fn chat_completions(
                 }
                 Some(gateway::GatewayEvent::Error(message)) => {
                     gateway::settle_gateway_tokens(&s.db_path, &s.key_id, s.reserved, 0);
+                    crate::ai_metrics::record_gateway_request(&s.key_id, 0, false);
                     let payload = json!({
                         "id": s.id,
                         "object": "chat.completion.chunk",

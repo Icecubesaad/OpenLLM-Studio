@@ -5,10 +5,13 @@
 //! the same Rust policy matrix the desktop app uses. No Tauri window is opened.
 //!
 //! Browser admin bridge (POST /api/admin/invoke):
-//!   OPENLLM_ADMIN_TOKEN  Bearer token required by the admin route. The route
-//!                        fails closed (503) when this is unset. Store it in a
-//!                        Secret/SSM parameter, never in the console bundle.
-//!   OPENLLM_DB_PATH      Database read by the read-only admin allowlist.
+//!   OPENLLM_ADMIN_TOKEN       Bearer token required by the read-only admin
+//!                             route. Fails closed (503) when unset.
+//!   OPENLLM_ADMIN_WRITE_TOKEN Separate Bearer token for the write admin tier
+//!                             (POST /api/admin/write). Fails closed when unset;
+//!                             it is never the read token. Store both in
+//!                             Secret/SSM, never in the console bundle.
+//!   OPENLLM_DB_PATH           Database used by both admin allowlists.
 //! Client side: `localStorage['openllm.admin.api']` (or build-time
 //! `VITE_OPENLLM_ADMIN_API`) points at this route and
 //! `localStorage['openllm.admin.token']` carries the same Bearer token.
@@ -31,6 +34,7 @@ struct WebState {
     console_dir: PathBuf,
     db_path: PathBuf,
     admin_token: String,
+    admin_write_token: String,
 }
 
 #[tokio::main]
@@ -76,10 +80,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if admin_token.is_empty() {
         tracing::warn!("OPENLLM_ADMIN_TOKEN is not set; /api/admin/invoke is disabled");
     }
+    // Writes require their own secret. Reusing the read token would let every
+    // read-capable console session change governance data.
+    let admin_write_token = std::env::var("OPENLLM_ADMIN_WRITE_TOKEN").unwrap_or_default();
+    if admin_write_token.is_empty() {
+        tracing::warn!("OPENLLM_ADMIN_WRITE_TOKEN is not set; /api/admin/write is disabled");
+    }
+    install_admin_hooks();
     let web_state = WebState {
         console_dir: console_dir.clone(),
         db_path: db_path.clone(),
         admin_token,
+        admin_write_token,
     };
 
     // team_host::create_router already has its AppState baked in (Router<()>),
@@ -90,6 +102,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/providers", get(list_providers))
         .route("/api/providers/chat", post(provider_chat))
         .route("/api/admin/invoke", post(admin_invoke))
+        .route("/api/admin/write", post(admin_write))
         .with_state(web_state);
     let app = team_host::create_router(state)
         .merge(web_router)
@@ -218,6 +231,113 @@ async fn admin_invoke(
     Ok(Json(result))
 }
 
+/// Wire the same trusted claim resolvers, RBAC authorizers and signed receipt
+/// loggers the desktop app installs in its setup closure. Without these the
+/// product modules fail closed, so the write tier would be useless; with them
+/// the Bearer token is necessary but never sufficient — RBAC still decides.
+fn install_admin_hooks() {
+    use openllm_studio_lib::audit_logger::{self, AuditSeverity};
+    use openllm_studio_lib::team_host::rbac::{self, Permission};
+
+    let _ = openllm_studio_lib::use_case_intake::set_claim_resolver(|conn, _claimed| {
+        rbac::resolve_authoritative_claim(conn)
+    });
+    let _ = openllm_studio_lib::use_case_intake::set_authorizer(|conn, actor, action| {
+        let permission = match action {
+            "intake:write" => Permission::PolicyWrite,
+            "intake:read" => Permission::AuditRead,
+            other => return Err(format!("Unknown intake permission: {other}")),
+        };
+        rbac::require_actor_permission(conn, actor, permission).map_err(|e| e.to_string())
+    });
+    let _ = openllm_studio_lib::use_case_intake::set_receipt_logger(
+        |conn, event_type, actor, correlation_id, details| {
+            audit_logger::log_receipt(
+                conn,
+                event_type,
+                AuditSeverity::Info,
+                actor,
+                None,
+                None,
+                correlation_id,
+                Some("use_case_intake"),
+                Some("allow"),
+                details,
+            )
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+        },
+    );
+
+    let _ = openllm_studio_lib::access_reviews::set_claim_resolver(|conn, _claimed| {
+        rbac::resolve_authoritative_claim(conn)
+    });
+    let _ = openllm_studio_lib::access_reviews::set_authorizer(|conn, actor, action| {
+        let permission = match action {
+            "access:write" => Permission::PolicyWrite,
+            "access:read" => Permission::AuditRead,
+            other => return Err(format!("Unknown access permission: {other}")),
+        };
+        rbac::require_actor_permission(conn, actor, permission).map_err(|e| e.to_string())
+    });
+    let _ = openllm_studio_lib::access_reviews::set_receipt_logger(
+        |conn, event_type, actor, correlation_id, details| {
+            audit_logger::log_receipt(
+                conn,
+                event_type,
+                AuditSeverity::Info,
+                actor,
+                None,
+                None,
+                correlation_id,
+                Some("access_reviews"),
+                Some("allow"),
+                details,
+            )
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+        },
+    );
+}
+
+/// Authenticated write tier. The dedicated write token is required; a valid
+/// read token is deliberately not accepted here. All commands are dispatched
+/// through `evidence::admin_write_command`, which re-checks its own allowlist
+/// and the module RBAC gates before touching the database.
+async fn admin_write(
+    headers: HeaderMap,
+    State(state): State<WebState>,
+    Json(request): Json<Value>,
+) -> Result<Json<Value>, StatusCode> {
+    if state.admin_write_token.is_empty() {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    if !admin_authorized(&headers, &state.admin_write_token) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let cmd = request
+        .get("cmd")
+        .and_then(Value::as_str)
+        .ok_or(StatusCode::BAD_REQUEST)?
+        .to_string();
+    let args = request.get("args").cloned().unwrap_or(Value::Null);
+    if !args.is_object() && !args.is_null() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let args = if args.is_null() { json!({}) } else { args };
+    let db_path = state.db_path.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        evidence::admin_write_command(&db_path, &cmd, &args)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .map_err(|error| {
+        tracing::warn!(%error, "admin write command rejected");
+        StatusCode::BAD_REQUEST
+    })?;
+    Ok(Json(result))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,6 +348,7 @@ mod tests {
             console_dir: PathBuf::from("."),
             db_path,
             admin_token: token.to_string(),
+            admin_write_token: "test-admin-write-token-5678".to_string(),
         }
     }
 
@@ -315,5 +436,50 @@ mod tests {
         assert_eq!(value["sbom_status"], "not_generated");
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn admin_write_fails_closed_without_its_own_bearer() {
+        let state = test_state(PathBuf::from("unused.db"), "test-admin-token-1234");
+        let payload = Json(json!({ "cmd": "intake_triage", "args": { "id": "x", "tier": "t1" } }));
+
+        assert_eq!(
+            admin_write(HeaderMap::new(), State(state.clone()), payload.clone())
+                .await
+                .unwrap_err(),
+            StatusCode::UNAUTHORIZED
+        );
+        // A valid READ token must not unlock the write tier.
+        assert_eq!(
+            admin_write(headers("test-admin-token-1234"), State(state.clone()), payload.clone())
+                .await
+                .unwrap_err(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        let mut disabled = test_state(PathBuf::from("unused.db"), "test-admin-token-1234");
+        disabled.admin_write_token.clear();
+        assert_eq!(
+            admin_write(headers("test-admin-write-token-5678"), State(disabled), payload)
+                .await
+                .unwrap_err(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+
+    #[tokio::test]
+    async fn admin_write_rejects_read_commands_and_unknown_names() {
+        let state = test_state(PathBuf::from("unused.db"), "test-admin-token-1234");
+        // The write token is necessary but not sufficient: the command must be
+        // in the write allowlist.
+        for cmd in ["passport_metadata", "intake_list", "not_a_command"] {
+            let result = admin_write(
+                headers("test-admin-write-token-5678"),
+                State(state.clone()),
+                Json(json!({ "cmd": cmd, "args": {} })),
+            )
+            .await;
+            assert_eq!(result.unwrap_err(), StatusCode::BAD_REQUEST, "{cmd}");
+        }
     }
 }

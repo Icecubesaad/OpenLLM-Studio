@@ -10,6 +10,10 @@ import {
 import { createPortal } from 'react-dom';
 import { useAppStore } from '../store/appStore';
 import { formatBytes } from '../lib/utils';
+import { SETTINGS_TAB_HANDOFF_KEY } from '../lib/licenseState';
+
+/** Mirrored from SettingsPage.tsx — the ADOPT sub-section to land on. */
+const SETTINGS_ADOPT_HANDOFF_KEY = 'openllm-settings-adopt-section';
 
 /**
  * Global command palette (Ctrl/Cmd+K). Results are built from live app state,
@@ -64,6 +68,18 @@ const ICONS = {
 
 function navigate(page: string) {
   window.dispatchEvent(new CustomEvent(`navigate-to-${page}`));
+}
+
+/** Hand off the exact Settings surface before the shell mounts it. */
+function openSettings(tab: string, adoptSection?: string): void {
+  try {
+    sessionStorage.setItem(SETTINGS_TAB_HANDOFF_KEY, tab);
+    if (adoptSection) sessionStorage.setItem(SETTINGS_ADOPT_HANDOFF_KEY, adoptSection);
+    else sessionStorage.removeItem(SETTINGS_ADOPT_HANDOFF_KEY);
+  } catch {
+    // Storage can be unavailable; Settings then opens on its defaults.
+  }
+  navigate('settings');
 }
 
 function titleFromPath(root: string): string {
@@ -170,21 +186,40 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       });
     }
 
-    const settingsPages: Array<[string, string, string]> = [
-      ['General', 'general', 'appearance language startup'],
-      ['Connections', 'connections', 'api keys providers huggingface openrouter'],
-      ['Model settings', 'model', 'context length optimization hardware'],
-      ['Team and enterprise', 'team', 'licence billing compliance'],
+    const settingsPages: Array<[string, string, string | undefined, string]> = [
+      ['General', 'general', undefined, 'appearance language startup'],
+      ['Connections', 'connections', undefined, 'api keys providers huggingface openrouter'],
+      ['Model settings', 'models', undefined, 'context length optimization hardware'],
+      ['Team and enterprise', 'team', undefined, 'licence billing compliance'],
     ];
-    for (const [label, anchor, keywords] of settingsPages) {
+    for (const [label, tab, adoptSection, keywords] of settingsPages) {
       result.push({
-        id: `settings:${anchor}`,
+        id: `settings:${tab}`,
         group: 'Settings',
         label,
         detail: 'Open settings',
         keywords: `${label} ${keywords} settings preferences`,
         icon: ICONS.settings,
-        run: () => navigate('settings'),
+        run: () => openSettings(tab, adoptSection),
+      });
+    }
+
+    // These are real ADOPT sections on Settings → Team & Enterprise, not
+    // separate routes. Hand off the section so the palette lands on the panel.
+    const adoptPages: Array<[string, string, string]> = [
+      ['Receipts', 'receipts', 'signed receipts ledger chain evidence'],
+      ['Passport', 'passport', 'compliance passport evidence verification'],
+      ['Metrics', 'metrics', 'recorded usage metrics dashboard'],
+    ];
+    for (const [label, section, keywords] of adoptPages) {
+      result.push({
+        id: `adopt:${section}`,
+        group: 'Settings',
+        label,
+        detail: 'Open in Settings',
+        keywords: `${label} ${keywords} adopt tools`,
+        icon: ICONS.settings,
+        run: () => openSettings('team', section),
       });
     }
 

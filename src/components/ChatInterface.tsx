@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { listen } from '@tauri-apps/api/event';
-import { sendChatMessage, stopChatGeneration, createConversation, updateConversation } from '../lib/tauri';
+import { sendChatMessage, stopChatGeneration, createConversation, updateConversation, verifyAuditChain } from '../lib/tauri';
 import { MessageList } from './MessageList';
 import { ChatInput } from './ChatInput';
 import { ErrorBanner } from './ErrorBanner';
@@ -29,12 +29,12 @@ interface CapturedSend {
   numPredict: number;
 }
 
-/** Short factual capabilities, not composer controls. */
-const CHAT_CAPABILITIES = [
-  'Runs on this computer',
-  'Signed receipts',
-  'Local or cloud models',
-];
+/** Short factual capabilities, not composer controls. Never promise local
+ *  execution or signed receipts that the current state cannot back up. */
+function chatCapabilities(provider: ModelProvider, hasChain: boolean): string[] {
+  const execution = provider === 'local' ? 'Runs on this computer' : 'Cloud provider in use';
+  return hasChain ? [execution, 'Signed receipts', 'Local models available'] : [execution, 'Local models available'];
+}
 
 interface ChatInterfaceProps {
   dbPath: string;
@@ -68,6 +68,8 @@ export function ChatInterface({
   const [lastSubmittedMessage, setLastSubmittedMessage] = useState<string>('');
   const [currentMetrics, setCurrentMetrics] = useState<InferenceMetrics | null>(null);
   const [statusLabel, setStatusLabel] = useState<string | null>(null);
+  // A receipt chip is only shown when the local ledger actually has entries.
+  const [hasChain, setHasChain] = useState(false);
   // Local optimistic messages for the transient "new" composer (and the brief
   // window after materialize before the parent wires the real conversation id).
   const [localMessages, setLocalMessages] = useState<Message[]>([]);
@@ -96,6 +98,16 @@ export function ChatInterface({
       activeSendIdRef.current = conversation.id;
     }
   }, [conversation.id]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void verifyAuditChain()
+      .then((result) => {
+        if (!cancelled) setHasChain(Number(result?.checked ?? 0) > 0);
+      })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, []);
 
   const addMessage = useAppStore((state) => state.addMessage);
   const openRouterKey = useAppStore((state) => state.openRouterApiKey);
@@ -482,6 +494,7 @@ export function ChatInterface({
   }
 
   const selectedProvider = modelOptions?.find((m) => m.id === selectedModel)?.provider ?? detectProvider(selectedModel);
+  const capabilities = chatCapabilities(selectedProvider, hasChain);
   const engineStrip = (
     <ChatTelemetryLine modelId={selectedModel} provider={selectedProvider} metrics={currentMetrics} />
   );
@@ -505,7 +518,7 @@ export function ChatInterface({
               <p className="mt-2 text-[13px] text-ink-muted">{privacyLine}</p>
             </div>
             <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-canvas-hairline pt-5" aria-label="Chat capabilities">
-              {CHAT_CAPABILITIES.map((capability) => (
+              {capabilities.map((capability) => (
                 <span key={capability} className="rounded-[6px] border border-canvas-hairline px-2.5 py-1 text-[12.5px] font-medium text-ink-muted">
                   {capability}
                 </span>

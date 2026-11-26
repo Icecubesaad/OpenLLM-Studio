@@ -577,7 +577,7 @@ export function DashboardPage({ onNavigate }: { onNavigate: (page: DashboardDest
 
           <section
             aria-labelledby="dashboard-recent-heading"
-            className="flex min-h-0 flex-1 flex-col overflow-hidden border border-canvas-hairline bg-canvas-raised"
+            className="flex min-h-0 max-h-[240px] flex-1 flex-col overflow-hidden border border-canvas-hairline bg-canvas-raised"
             data-testid="dashboard-recent"
           >
             <header className="flex shrink-0 items-baseline justify-between gap-3 border-b border-canvas-hairline px-3 py-2">

@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { verifyAuditChain } from '../lib/tauri';
+import { SETTINGS_TAB_HANDOFF_KEY } from '../lib/licenseState';
+
+/** Mirrored from SettingsPage.tsx — the ADOPT sub-section to land on. */
+const SETTINGS_ADOPT_HANDOFF_KEY = 'openllm-settings-adopt-section';
 
 type RailState = { checked: number; valid: boolean; signatureValid: boolean; rootHash: string | null; error: string | null };
 
@@ -35,6 +39,16 @@ export function ProofRail() {
 
   useEffect(() => { void refresh(); }, [refresh]);
 
+  const openReceipts = useCallback(() => {
+    try {
+      sessionStorage.setItem(SETTINGS_TAB_HANDOFF_KEY, 'team');
+      sessionStorage.setItem(SETTINGS_ADOPT_HANDOFF_KEY, 'receipts');
+    } catch {
+      // Storage can be unavailable; Settings then opens on its defaults.
+    }
+    window.dispatchEvent(new CustomEvent('navigate-to-settings'));
+  }, []);
+
   // A checked chain that fails either check is a failure, not an in-progress
   // verification. "pending" is only for a state we have not checked yet.
   const status = state.error
@@ -53,7 +67,14 @@ export function ProofRail() {
       data-status={status}
     >
       <span className="text-[10px] leading-none text-ink-muted" style={{ writingMode: 'vertical-rl' }}>proof</span>
-      <div className="flex flex-col items-center gap-2" role="list" aria-label={`Chain state: ${status}`}>
+      <button
+        type="button"
+        onClick={openReceipts}
+        className="flex flex-col items-center gap-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+        aria-label="Open signed receipts in Settings"
+        title="Open signed receipts in Settings"
+      >
+        <div className="flex flex-col items-center gap-2" role="list" aria-label={`Chain state: ${status}`}>
         {Array.from({ length: SEAL_COUNT }, (_, index) => {
           const filled = state.checked > index;
           const current = index === Math.min(state.checked, SEAL_COUNT - 1) && state.checked > 0;
@@ -75,7 +96,11 @@ export function ProofRail() {
             />
           );
         })}
-      </div>
+        </div>
+        <span className="font-mono text-[9px] tracking-tight text-ink-muted underline-offset-2 hover:underline" title={state.rootHash ?? undefined}>
+          {shortHash(state.rootHash)}
+        </span>
+      </button>
       <button
         type="button"
         onClick={() => void refresh()}
@@ -85,10 +110,15 @@ export function ProofRail() {
       >
         {refreshing ? '…' : 'Verify'}
       </button>
-      <span className="font-mono text-[9px] tracking-tight text-ink-faint" title={state.rootHash ?? undefined}>
-        {shortHash(state.rootHash)}
-      </span>
-      {state.error && <span className="sr-only" role="alert">{state.error}</span>}
+      {(status === 'failed' || status === 'unavailable') && (
+        <span
+          role="alert"
+          className="max-w-[60px] break-words text-center text-[9px] leading-tight text-ink"
+          title={state.error ?? undefined}
+        >
+          {status === 'failed' ? 'Chain failed' : 'Unavailable'}
+        </span>
+      )}
     </aside>
   );
 }

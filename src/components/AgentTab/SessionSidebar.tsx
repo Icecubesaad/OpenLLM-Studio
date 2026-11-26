@@ -96,6 +96,16 @@ export const SessionSidebar = memo(function SessionSidebar({
   // Projects whose session list has been expanded past the top-5 truncation.
   const [expandedProjects, setExpandedProjects] = useState<Set<string>>(new Set());
 
+  // A task needs a workspace folder. With no folder open, the primary row is a
+  // clearly-labelled shortcut to the folder picker instead of a dead action.
+  const canOpenProject = Boolean(onOpenProject);
+  const newTaskDisabled = !workspaceRoot && !canOpenProject;
+  const newTaskLabel = workspaceRoot ? 'New task' : 'Open a folder to start a task';
+  const startNewTask = useCallback(() => {
+    if (workspaceRoot) onNewSession();
+    else onOpenProject?.();
+  }, [workspaceRoot, onNewSession, onOpenProject]);
+
   // Inline rename state
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
@@ -119,12 +129,12 @@ export const SessionSidebar = memo(function SessionSidebar({
       const key = event.key.toLowerCase();
       if (key === 'n' && !event.shiftKey) {
         event.preventDefault();
-        onNewSession();
+        startNewTask();
       }
     };
     window.addEventListener('keydown', handleShortcut);
     return () => window.removeEventListener('keydown', handleShortcut);
-  }, [onNewSession]);
+  }, [startNewTask]);
 
   const toggleProject = useCallback((root: string) => {
     setCollapsedProjects((prev) => {
@@ -284,9 +294,10 @@ export const SessionSidebar = memo(function SessionSidebar({
       <div className="flex flex-col pt-4 pb-2 px-3 gap-1 flex-shrink-0">
         <SidebarRow
           icon={<PlusIcon />}
-          label="New task"
-          onClick={onNewSession}
-          shortcut="Ctrl+N"
+          label={newTaskLabel}
+          onClick={startNewTask}
+          shortcut={workspaceRoot ? 'Ctrl+N' : undefined}
+          disabled={newTaskDisabled}
           primary
           data-testid="new-session-button"
         />
@@ -805,6 +816,7 @@ function SidebarRow({
   onClick,
   shortcut,
   primary,
+  disabled,
   'data-testid': testId,
 }: {
   icon: React.ReactNode;
@@ -812,13 +824,15 @@ function SidebarRow({
   onClick?: () => void;
   primary?: boolean;
   shortcut?: string;
+  disabled?: boolean;
   'data-testid'?: string;
 }) {
   return (
     <button
       onClick={() => onClick?.()}
+      disabled={disabled}
       data-testid={testId}
-      className={`row-soft group flex w-full items-center gap-3 px-2.5 py-2 text-left text-[13.5px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral ${
+      className={`row-soft group flex w-full items-center gap-3 px-2.5 py-2 text-left text-[13.5px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral disabled:cursor-not-allowed disabled:opacity-60 ${
         primary
           ? 'bg-canvas-elevated text-ink hover:bg-canvas-raised'
           : 'text-ink-dim hover:text-ink'

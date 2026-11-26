@@ -15,6 +15,7 @@ use regex::Regex;
 use rusqlite::{params, Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -217,11 +218,53 @@ pub fn route(
 /// classification and the policy reason. The receipt is best-effort (a locked
 /// or missing database must not turn a deny into an allow), but the routing
 /// decision itself is always enforced.
+/// Trusted identity context attached to a model-call receipt.
+///
+/// Values here must come from server-side state, never from renderer input.
+/// Missing fields stay `None`; the verifier records which ones were omitted in
+/// `details.identity_omitted` so an unattributed receipt cannot be mistaken for
+/// an attributed one. `actor_id` is filled from the RBAC resolver when the
+/// caller does not have a more authoritative identity (e.g. a gateway key
+/// principal).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RoutingIdentity<'a> {
+    pub actor_id: Option<&'a str>,
+    pub gateway_key_id: Option<&'a str>,
+    pub session_id: Option<&'a str>,
+    pub conversation_id: Option<&'a str>,
+    pub correlation_id: Option<&'a str>,
+    pub model_id: Option<&'a str>,
+}
+
+/// Backwards-compatible entry point: no identity is available at the caller.
 pub fn enforce_model_call_routing(
     db_path: Option<&Path>,
     text: &str,
     provider_data_class: &str,
     provider: &str,
+) -> Result<Sensitivity, AppError> {
+    enforce_model_call_routing_with_identity(
+        db_path,
+        text,
+        provider_data_class,
+        provider,
+        RoutingIdentity::default(),
+    )
+}
+
+/// Enforced model-call gate with an identity-bound receipt.
+///
+/// The routing decision is identical to [`enforce_model_call_routing`]; this
+/// variant only enriches the signed receipt with the identities the trusted
+/// caller actually holds plus a SHA-256 digest of the classified text. A fresh
+/// correlation id is minted when the caller has no shared one so that later
+/// receipts can be tied to this decision.
+pub fn enforce_model_call_routing_with_identity(
+    db_path: Option<&Path>,
+    text: &str,
+    provider_data_class: &str,
+    provider: &str,
+    identity: RoutingIdentity<'_>,
 ) -> Result<Sensitivity, AppError> {
     let sensitivity = classify_text(text);
     let policy = db_path.map(load_routing_policy).unwrap_or_default();
@@ -245,33 +288,80 @@ pub fn enforce_model_call_routing(
             ),
         ),
     };
+
+    let conn = db_path.and_then(|path| Connection::open(path).ok());
+    let actor = identity
+        .actor_id
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            conn.as_ref().and_then(|conn| {
+                let claim = crate::team_host::rbac::resolve_authoritative_claim(conn);
+                (!claim.trim().is_empty()).then_some(claim)
+            })
+        });
+    let correlation_id = identity
+        .correlation_id
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+
+    let mut omitted = Vec::new();
+    if actor.is_none() {
+        omitted.push("actor_id");
+    }
+    if identity.gateway_key_id.is_none() {
+        omitted.push("gateway_key_id");
+    }
+    if identity.session_id.is_none() {
+        omitted.push("session_id");
+    }
+    if identity.conversation_id.is_none() {
+        omitted.push("conversation_id");
+    }
+    if identity.model_id.is_none() {
+        omitted.push("model_id");
+    }
+
+    let prompt_hash = {
+        let mut hasher = Sha256::new();
+        hasher.update(text.as_bytes());
+        hex::encode(hasher.finalize())
+    };
+    let nullable = |value: Option<&str>| match value {
+        Some(value) if !value.trim().is_empty() => json!(value),
+        _ => serde_json::Value::Null,
+    };
     let details = json!({
         "sensitivity": sensitivity.as_str(),
         "provider": provider,
         "provider_data_class": provider_data_class,
         "reason": reason,
+        "model_id": nullable(identity.model_id),
+        "prompt_hash": prompt_hash,
+        "gateway_key_id": nullable(identity.gateway_key_id),
+        "correlation_id": correlation_id,
+        "identity_omitted": omitted,
     })
     .to_string();
 
-    if let Some(db_path) = db_path {
-        if let Ok(conn) = Connection::open(db_path) {
-            let _ = crate::audit_logger::log_receipt(
-                &conn,
-                "routing_decision",
-                if decision.is_ok() {
-                    AuditSeverity::Info
-                } else {
-                    AuditSeverity::Critical
-                },
-                None,
-                None,
-                None,
-                None,
-                Some("model_call"),
-                Some(verdict),
-                &details,
-            );
-        }
+    if let Some(conn) = conn.as_ref() {
+        let _ = crate::audit_logger::log_receipt(
+            conn,
+            "routing_decision",
+            if decision.is_ok() {
+                AuditSeverity::Info
+            } else {
+                AuditSeverity::Critical
+            },
+            actor.as_deref(),
+            identity.session_id,
+            identity.conversation_id,
+            Some(&correlation_id),
+            Some("model_call"),
+            Some(verdict),
+            &details,
+        );
     }
 
     match denial {

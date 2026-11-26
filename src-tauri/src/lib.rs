@@ -870,6 +870,11 @@ pub fn run() {
                 .map_err(|error| AppError::RuntimeError(format!("DB error: {error}")))?;
             team_host::rbac::ensure_gateway_receipt_binding_schema(&init_conn)
                 .map_err(AppError::RuntimeError)?;
+            // Restore durable AI telemetry samples after the schema is ready.
+            // Telemetry is best-effort: a failure must not prevent app startup.
+            if let Err(error) = ai_metrics::init_persistence(&db_path) {
+                tracing::warn!(%error, "AI metrics persistence unavailable; using in-memory only");
+            }
             drop(init_conn);
             // Start the signed-evidence scheduler (idempotent per db path).
             evidence::start_evidence_scheduler(db_path.clone());
@@ -1748,6 +1753,7 @@ pub fn run() {
             access_reviews::nhi_expire,
             evidence::evidence_schedule_export,
             evidence::evidence_retention_policy,
+            evidence::evidence_retention_get,
             evidence::evidence_scheduled_list,
             evidence::evidence_due_list,
             evidence::evidence_run_due,

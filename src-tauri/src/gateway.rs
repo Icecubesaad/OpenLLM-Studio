@@ -512,11 +512,20 @@ fn enforce_chat_routing(
         .map(|message| message.content.as_str())
         .collect::<Vec<_>>()
         .join("\n");
-    crate::classification::enforce_model_call_routing(
+    // `request_id` is minted server-side by the team host, so it is a valid
+    // shared correlation id. The authenticated gateway key id lives in the
+    // auth middleware (team_host.rs) and is not threaded into this backend
+    // layer; it is deliberately left unset instead of guessed.
+    crate::classification::enforce_model_call_routing_with_identity(
         Some(db_path),
         &text,
         provider_data_class,
         "gateway",
+        crate::classification::RoutingIdentity {
+            model_id: Some(&req.model),
+            correlation_id: req.request_id.as_deref(),
+            ..Default::default()
+        },
     )
     .map(|_| ())
 }

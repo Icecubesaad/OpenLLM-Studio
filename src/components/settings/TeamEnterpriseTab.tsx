@@ -29,10 +29,20 @@ import {
   StatusPill,
   TextInput,
   errorMessage,
-  useDelayedFlag,
   useSaveState,
 } from './SettingsKit';
-import { ThinkingOrb } from 'thinking-orbs';
+
+/** Ruled jump links; every id below is rendered by a Section on this tab. */
+const SECTION_JUMPS: Array<[string, string]> = [
+  ['plan', 'Plan'],
+  ['team-connection', 'Team host'],
+  ['team-policy', 'Team policy'],
+  ['air-gap', 'Air-gap'],
+  ['sso', 'SSO'],
+  ['identity', 'Identity'],
+  ['it-admin', 'IT admin'],
+  ['data-compliance', 'Data & compliance'],
+];
 
 const FEATURE_NAMES: Record<string, string> = {
   cloud_providers: 'Cloud providers',
@@ -60,7 +70,6 @@ function TeamConnectionSection() {
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState<'connect' | 'disconnect' | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const showOrb = useDelayedFlag(busy === 'connect', 1500);
   const connected = Boolean(teamConnection);
   const hostError = host.trim() && !isValidHttpUrl(host.trim()) ? 'Include the scheme and port, for example http://192.168.1.20:9876.' : null;
 
@@ -158,9 +167,8 @@ function TeamConnectionSection() {
             >
               {busy === 'connect' ? 'Connecting…' : 'Connect'}
             </Button>
-            {busy === 'connect' && showOrb && (
-              <span className="inline-flex items-center gap-2 text-[13px] text-ink-muted" role="status">
-                <ThinkingOrb state="connecting" size={20} />
+            {busy === 'connect' && (
+              <span className="text-[13px] text-ink-muted" role="status">
                 Reaching the host…
               </span>
             )}
@@ -381,6 +389,20 @@ export function TeamEnterpriseTab({ enforcement, onEnforcementChange }: { enforc
         title="Team & Enterprise"
         description="Your plan and license, connecting to a team host, and the admin controls for regulated or managed deployments."
       />
+      <nav
+        aria-label="Team and enterprise sections"
+        className="mb-6 flex flex-wrap gap-x-5 gap-y-2 border-y border-canvas-hairline py-2.5"
+      >
+        {SECTION_JUMPS.map(([id, label]) => (
+          <a
+            key={id}
+            href={`#${id}`}
+            className="text-[12px] text-ink-muted transition-colors hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral motion-reduce:transition-none"
+          >
+            {label}
+          </a>
+        ))}
+      </nav>
       <section id="plan" aria-label="Plan and license">
         <LicenseActivation />
       </section>

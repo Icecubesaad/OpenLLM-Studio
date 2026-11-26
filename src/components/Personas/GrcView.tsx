@@ -1,6 +1,6 @@
 /** Compliance / GRC: evidence coverage, passport templates, scheduled exports. */
 import {
-  evidenceRetentionPolicy,
+  fromWire,
   evidenceScheduledList,
   listEvidenceTemplates,
   selectedEvidenceTemplate,
@@ -10,6 +10,7 @@ import {
   type EvidenceRetentionPolicyView,
   type EvidenceTemplateView,
 } from '../../lib/enterpriseIpc';
+import { invoke } from '../../lib/tauriInvoke';
 import { errorMessage } from '../settings/SettingsKit';
 import {
   DataList,
@@ -31,8 +32,27 @@ interface GrcData {
   scheduleError: string | null;
   schedules: EvidenceExportScheduleView[] | null;
   retention: EvidenceRetentionPolicyView | null;
+  retentionError: string | null;
   chain: ChainVerificationView | null;
   chainError: string | null;
+}
+
+/**
+ * The backend now exposes a real read command. Call it directly (rather than
+ * the old stub in enterpriseIpc) so the value shown is the stored policy, not
+ * a hard-coded six-month default. Failures are reported, never guessed.
+ */
+async function readRetention(): Promise<EvidenceRetentionPolicyView | null> {
+  const raw = await invoke<unknown>('evidence_retention_get');
+  if (!raw || typeof raw !== 'object') return null;
+  const value = fromWire<Partial<EvidenceRetentionPolicyView>>(raw);
+  if (typeof value.months !== 'number' || !Number.isFinite(value.months)) return null;
+  return {
+    months: value.months,
+    legalHold: Boolean(value.legalHold),
+    updatedAt: value.updatedAt ?? '',
+    updatedBy: value.updatedBy ?? '',
+  };
 }
 
 const loadGrc = async (): Promise<GrcData> => {
@@ -40,7 +60,7 @@ const loadGrc = async (): Promise<GrcData> => {
     listEvidenceTemplates(),
     selectedEvidenceTemplate(),
     evidenceScheduledList(),
-    evidenceRetentionPolicy(),
+    readRetention(),
     verifyChain(),
   ]);
   return {
@@ -50,6 +70,7 @@ const loadGrc = async (): Promise<GrcData> => {
     schedules: scheduleResult.status === 'fulfilled' ? scheduleResult.value : null,
     scheduleError: scheduleResult.status === 'rejected' ? errorMessage(scheduleResult.reason) : null,
     retention: retentionResult.status === 'fulfilled' ? retentionResult.value : null,
+    retentionError: retentionResult.status === 'rejected' ? errorMessage(retentionResult.reason) : null,
     chain: chainResult.status === 'fulfilled' ? chainResult.value : null,
     chainError: chainResult.status === 'rejected' ? errorMessage(chainResult.reason) : null,
   };
@@ -72,7 +93,7 @@ export function GrcView() {
       <ViewHeading
         id="persona-grc-title"
         title="Evidence & compliance"
-        description="Evidence coverage, passport templates and the local export schedule. Exports record intent only — this app never delivers evidence over the network."
+        description="Evidence coverage, passport templates and the export schedule. Runs always write a local artifact; network delivery occurs only to an administrator-configured SIEM webhook under egress policy."
       />
 
       {loading && <LoadingLine label="Loading evidence posture" />}
@@ -121,7 +142,7 @@ export function GrcView() {
             </>
           )}
 
-          <Subhead hint="Schedules are local intent, not a background delivery service.">Scheduled exports</Subhead>
+          <Subhead hint="Every run writes a local artifact. A webhook recipient delivers to the configured SIEM destination under egress policy; each outcome is signed in the receipt ledger.">Scheduled exports</Subhead>
           {data.scheduleError && <LoadError label="export schedule" message={data.scheduleError} onRetry={reload} />}
           {data.schedules && (
             <SimpleTable
@@ -143,15 +164,23 @@ export function GrcView() {
               <DataList items={[
                 { label: 'Audit retention', value: `${data.retention.months} months` },
                 { label: 'Legal hold', value: data.retention.legalHold ? 'Active' : 'Not active' },
-                { label: 'Last updated', value: formatDate(data.retention.updatedAt) },
+                { label: 'Last updated', value: data.retention.updatedAt ? formatDate(data.retention.updatedAt) : 'Never changed' },
+                { label: 'Updated by', value: data.retention.updatedBy || 'No administrator has set a policy' },
               ]} />
             </div>
           ) : (
             <div className="mt-4">
-              <NotMeasured
-                label="Retention policy value not measured yet"
-                why="The backend exposes evidence_retention_policy as a setter only; there is no command to read the current policy. The 6-month floor is a rule, not a reading from this installation."
-              />
+              {data.retentionError ? (
+                <NotMeasured
+                  label="Retention policy is unavailable from this backend"
+                  why={`The evidence_retention_get read command did not return a policy: ${data.retentionError}`}
+                />
+              ) : (
+                <NotMeasured
+                  label="Retention policy is unavailable from this backend"
+                  why="The evidence_retention_get read command returned no policy for this installation. No default is displayed as if it were a measurement."
+                />
+              )}
             </div>
           )}
         </>

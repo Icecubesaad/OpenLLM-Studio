@@ -15,6 +15,12 @@ edition = "2021"
 name = "openllm_studio_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+# Portable, out-of-band passport verifier. It links the same lib but never
+# reads the app database or the device signing key.
+[[bin]]
+name = "verify"
+path = "src/bin/verify.rs"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

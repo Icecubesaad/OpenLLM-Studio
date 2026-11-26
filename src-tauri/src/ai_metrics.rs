@@ -8,7 +8,9 @@
 //! No receipts are emitted here: telemetry is not governance evidence. The
 //! signed receipt ledger stays owned by `audit_logger`.
 
+use rusqlite::{params, Connection};
 use serde::Serialize;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 /// Nearest-rank percentiles. Every field is `None` until a sample exists;
@@ -85,8 +87,10 @@ pub fn cost_per_outcome(outcome_count: u64, total_cost: f64) -> Option<f64> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct InferenceSample {
     pub model: String,
-    pub ttft_ms: f64,
-    pub itl_ms: f64,
+    /// `None` when no timing was measured (for example a non-streaming call
+    /// with no token deltas). Never substituted with zero.
+    pub ttft_ms: Option<f64>,
+    pub itl_ms: Option<f64>,
     pub tokens_in: u64,
     pub tokens_out: u64,
     pub cache_hit: bool,
@@ -130,6 +134,9 @@ impl AiMetricsStore {
         Self::default()
     }
 
+    /// Compatibility recorder for callers that already hold concrete timings.
+    /// A non-finite or non-positive value means "not measured" and is stored
+    /// as absent rather than as a fabricated zero.
     pub fn record_inference_sample(
         &mut self,
         model: &str,
@@ -140,13 +147,40 @@ impl AiMetricsStore {
         cache_hit: bool,
         error: bool,
     ) {
+        let measured = |value: f64| (value.is_finite() && value > 0.0).then_some(value);
+        self.record_inference_sample_measured(
+            model,
+            measured(ttft_ms),
+            measured(itl_ms),
+            tokens_in,
+            tokens_out,
+            cache_hit,
+            error,
+        );
+    }
+
+    /// Recorder for instrumented call sites that may not have a measurement.
+    /// `None` fields are genuinely absent and are excluded from percentiles.
+    pub fn record_inference_sample_measured(
+        &mut self,
+        model: &str,
+        ttft_ms: Option<f64>,
+        itl_ms: Option<f64>,
+        tokens_in: u64,
+        tokens_out: u64,
+        cache_hit: bool,
+        error: bool,
+    ) {
         if self.inference.len() >= MAX_SAMPLES {
             self.inference.remove(0);
         }
+        let measured = |value: Option<f64>| {
+            value.filter(|value| value.is_finite() && *value > 0.0)
+        };
         self.inference.push(InferenceSample {
             model: model.to_string(),
-            ttft_ms,
-            itl_ms,
+            ttft_ms: measured(ttft_ms),
+            itl_ms: measured(itl_ms),
             tokens_in,
             tokens_out,
             cache_hit,
@@ -175,8 +209,8 @@ impl AiMetricsStore {
 
     pub fn snapshot(&self) -> AiMetricsSnapshot {
         let total = self.inference.len();
-        let ttft_samples: Vec<f64> = self.inference.iter().map(|s| s.ttft_ms).collect();
-        let itl_samples: Vec<f64> = self.inference.iter().map(|s| s.itl_ms).collect();
+        let ttft_samples: Vec<f64> = self.inference.iter().filter_map(|s| s.ttft_ms).collect();
+        let itl_samples: Vec<f64> = self.inference.iter().filter_map(|s| s.itl_ms).collect();
         let hits = self.inference.iter().filter(|s| s.cache_hit).count();
         let errors = self.inference.iter().filter(|s| s.error).count();
 
@@ -193,8 +227,8 @@ impl AiMetricsStore {
         let generation_ms: f64 = self
             .inference
             .iter()
-            .filter(|s| !s.error && s.itl_ms > 0.0)
-            .map(|s| s.itl_ms * s.tokens_out as f64)
+            .filter(|s| !s.error && s.itl_ms.is_some())
+            .map(|s| s.itl_ms.unwrap_or_default() * s.tokens_out as f64)
             .sum();
 
         let gateway_total = self.gateway.len();
@@ -232,11 +266,35 @@ pub fn record_inference_sample(
     cache_hit: bool,
     error: bool,
 ) {
+    let measured = |value: f64| (value.is_finite() && value > 0.0).then_some(value);
+    record_inference_sample_measured(
+        model,
+        measured(ttft_ms),
+        measured(itl_ms),
+        tokens_in,
+        tokens_out,
+        cache_hit,
+        error,
+    );
+}
+
+/// Process-wide recorder for instrumented call sites. Absent measurements stay
+/// absent in both the live buffer and the durable sample log.
+pub fn record_inference_sample_measured(
+    model: &str,
+    ttft_ms: Option<f64>,
+    itl_ms: Option<f64>,
+    tokens_in: u64,
+    tokens_out: u64,
+    cache_hit: bool,
+    error: bool,
+) {
     if let Ok(mut store) = store().lock() {
-        store.record_inference_sample(
+        store.record_inference_sample_measured(
             model, ttft_ms, itl_ms, tokens_in, tokens_out, cache_hit, error,
         );
     }
+    persist_inference_sample(model, ttft_ms, itl_ms, tokens_in, tokens_out, cache_hit, error);
 }
 
 /// Process-wide gateway outcome recording.
@@ -244,6 +302,7 @@ pub fn record_gateway_request(key_id: &str, tokens: u64, success: bool) {
     if let Ok(mut store) = store().lock() {
         store.record_gateway_request(key_id, tokens, success);
     }
+    persist_gateway_request(key_id, tokens, success);
 }
 
 pub fn global_snapshot() -> AiMetricsSnapshot {
@@ -251,6 +310,159 @@ pub fn global_snapshot() -> AiMetricsSnapshot {
         .lock()
         .map(|store| store.snapshot())
         .unwrap_or_default()
+}
+
+// ── Durable samples ─────────────────────────────────────────────────────────
+//
+// The in-memory buffer is still the live read path, but every recorded sample
+// is also appended to the app database so the dashboard keeps real history
+// across restarts. Telemetry is best-effort: no I/O failure may take down the
+// app or turn a successful inference into an error.
+
+const SAMPLES_TABLE_SQL: &str = "\
+CREATE TABLE IF NOT EXISTS ai_metrics_samples (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL CHECK (kind IN ('inference', 'gateway')),
+    model TEXT,
+    ttft_ms REAL,
+    itl_ms REAL,
+    tokens_in INTEGER,
+    tokens_out INTEGER,
+    cache_hit INTEGER,
+    error INTEGER,
+    key_id TEXT,
+    success INTEGER,
+    tokens INTEGER,
+    recorded_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ai_metrics_samples_kind ON ai_metrics_samples(kind, id);";
+
+static DB_PATH: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+
+fn db_path_slot() -> &'static Mutex<Option<PathBuf>> {
+    DB_PATH.get_or_init(|| Mutex::new(None))
+}
+
+fn current_db_path() -> Option<PathBuf> {
+    db_path_slot()
+        .lock()
+        .ok()
+        .and_then(|path| path.clone())
+}
+
+fn open_samples_db(db_path: &Path) -> Result<Connection, String> {
+    let conn = Connection::open(db_path).map_err(|error| format!("DB error: {error}"))?;
+    conn.execute_batch(SAMPLES_TABLE_SQL)
+        .map_err(|error| format!("DB error: {error}"))?;
+    Ok(conn)
+}
+
+/// Bind the process to a database, create the sample table idempotently and
+/// restore the most recent samples into memory. Call once from app setup after
+/// the other migrations. A failure is non-fatal to the caller.
+pub fn init_persistence(db_path: &Path) -> Result<(), String> {
+    let conn = open_samples_db(db_path)?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT kind, model, ttft_ms, itl_ms, tokens_in, tokens_out, cache_hit, error, \
+                    key_id, success, tokens FROM ai_metrics_samples ORDER BY id DESC LIMIT ?1",
+        )
+        .map_err(|error| format!("DB error: {error}"))?;
+    let rows = stmt
+        .query_map([MAX_SAMPLES as i64], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<f64>>(2)?,
+                row.get::<_, Option<f64>>(3)?,
+                row.get::<_, Option<u64>>(4)?.unwrap_or_default(),
+                row.get::<_, Option<u64>>(5)?.unwrap_or_default(),
+                row.get::<_, Option<i64>>(6)?.unwrap_or_default(),
+                row.get::<_, Option<i64>>(7)?.unwrap_or_default(),
+                row.get::<_, Option<String>>(8)?,
+                row.get::<_, Option<i64>>(9)?.unwrap_or_default(),
+                row.get::<_, Option<u64>>(10)?.unwrap_or_default(),
+            ))
+        })
+        .map_err(|error| format!("DB error: {error}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("DB error: {error}"))?;
+    drop(stmt);
+
+    if let Ok(mut store) = store().lock() {
+        *store = AiMetricsStore::new();
+        // Rows were read newest-first; replay oldest-first so the bounded
+        // buffer keeps the same recent window it had before restart.
+        for row in rows.into_iter().rev() {
+            let (kind, model, ttft, itl, tokens_in, tokens_out, cache_hit, error, key_id, success, tokens) = row;
+            match kind.as_str() {
+                "inference" => store.record_inference_sample_measured(
+                    model.as_deref().unwrap_or(""),
+                    ttft, itl, tokens_in, tokens_out, cache_hit != 0, error != 0,
+                ),
+                "gateway" => store.record_gateway_request(
+                    key_id.as_deref().unwrap_or(""), tokens, success != 0,
+                ),
+                _ => {}
+            }
+        }
+    }
+    if let Ok(mut path) = db_path_slot().lock() {
+        *path = Some(db_path.to_path_buf());
+    }
+    Ok(())
+}
+
+fn prune_samples(conn: &Connection) {
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM ai_metrics_samples", [], |row| row.get(0))
+        .unwrap_or(0);
+    if count > MAX_SAMPLES as i64 {
+        let _ = conn.execute(
+            "DELETE FROM ai_metrics_samples WHERE id NOT IN \
+             (SELECT id FROM ai_metrics_samples ORDER BY id DESC LIMIT ?1)",
+            params![MAX_SAMPLES as i64],
+        );
+    }
+}
+
+fn persist_inference_sample(
+    model: &str,
+    ttft_ms: Option<f64>,
+    itl_ms: Option<f64>,
+    tokens_in: u64,
+    tokens_out: u64,
+    cache_hit: bool,
+    error: bool,
+) {
+    let Some(path) = current_db_path() else { return };
+    let Ok(conn) = open_samples_db(&path) else { return };
+    let inserted = conn.execute(
+        "INSERT INTO ai_metrics_samples
+         (kind, model, ttft_ms, itl_ms, tokens_in, tokens_out, cache_hit, error, recorded_at)
+         VALUES ('inference', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            model, ttft_ms, itl_ms, tokens_in, tokens_out,
+            cache_hit as i64, error as i64, chrono::Utc::now().to_rfc3339(),
+        ],
+    );
+    if inserted.is_ok() {
+        prune_samples(&conn);
+    }
+}
+
+fn persist_gateway_request(key_id: &str, tokens: u64, success: bool) {
+    let Some(path) = current_db_path() else { return };
+    let Ok(conn) = open_samples_db(&path) else { return };
+    let inserted = conn.execute(
+        "INSERT INTO ai_metrics_samples
+         (kind, key_id, success, tokens, recorded_at)
+         VALUES ('gateway', ?1, ?2, ?3, ?4)",
+        params![key_id, success as i64, tokens, chrono::Utc::now().to_rfc3339()],
+    );
+    if inserted.is_ok() {
+        prune_samples(&conn);
+    }
 }
 
 #[tauri::command(rename_all = "snake_case")]

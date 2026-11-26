@@ -2,7 +2,7 @@ import { Fragment, useEffect, useRef, useState, type KeyboardEvent } from 'react
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../store/appStore';
 import { useLicenseSnapshot } from '../hooks/useLicenseSnapshot';
-import { PLAN_LABEL, formatLicenseDate, parseTier } from '../lib/licenseState';
+import { PLAN_LABEL, SETTINGS_TAB_HANDOFF_KEY, formatLicenseDate, parseTier } from '../lib/licenseState';
 import { CustomTitleBar } from '../components/CustomTitleBar';
 import { TeamDashboard } from '../components/TeamAdmin/TeamDashboard';
 import { TeamMembers } from '../components/TeamAdmin/TeamMembers';
@@ -20,7 +20,10 @@ import { MetricsDashboard } from '../components/Enterprise/MetricsDashboard';
 import { PersonaSwitcher } from '../components/Personas/PersonaSwitcher';
 import { WhopPaywall } from '../components/WhopPaywall';
 import { ClusterModePanel } from '../components/ClusterMode';
-import { Breadcrumb, Notice, StatusText, cx } from '../components/settings/SettingsKit';
+import { Breadcrumb, Button, Notice, StatusText, cx } from '../components/settings/SettingsKit';
+
+/** Mirrored from SettingsPage.tsx — the ADOPT sub-section to open after landing. */
+const SETTINGS_ADOPT_HANDOFF_KEY = 'openllm-settings-adopt-section';
 
 /** The ADOPT tabs are local to this page; adminTabs.ts is shared and untouched. */
 type AdminTabWithAdopt = AdminTab | 'receipts' | 'passport' | 'fleet' | 'gpu-pool' | 'scim' | 'evidence-templates' | 'metrics' | 'personas';
@@ -48,6 +51,28 @@ const TABS: { id: AdminTabWithAdopt; label: string; group: AdminGroupLabel }[] =
   { id: 'cluster', label: 'GPU cluster', group: 'Infrastructure' },
   { id: 'host', label: 'Host and policy', group: 'Infrastructure' },
 ];
+
+/** These Team admin destinations are local ADOPT tools: every plan can use them
+ *  under Settings → Team & Enterprise → ADOPT tools. */
+const FREE_ADOPT_TABS: Partial<Record<AdminTabWithAdopt, string>> = {
+  receipts: 'receipts',
+  passport: 'passport',
+  'evidence-templates': 'evidence-templates',
+  fleet: 'fleet',
+  'gpu-pool': 'gpu-pool',
+  metrics: 'metrics',
+  personas: 'persona',
+};
+
+function openFreeTabInSettings(adoptSection: string): void {
+  try {
+    sessionStorage.setItem(SETTINGS_TAB_HANDOFF_KEY, 'team');
+    sessionStorage.setItem(SETTINGS_ADOPT_HANDOFF_KEY, adoptSection);
+  } catch {
+    // Storage can be unavailable; Settings then opens on its defaults.
+  }
+  window.dispatchEvent(new CustomEvent('navigate-to-settings'));
+}
 
 interface HostStatus {
   running: boolean;
@@ -117,12 +142,13 @@ export function TeamAdminPage() {
   const currentLabel = gated && activeTab === 'dashboard'
     ? 'Plan comparison'
     : TABS.find((t) => t.id === activeTab)?.label ?? 'Dashboard';
+  const freeAdoptSection = gated ? FREE_ADOPT_TABS[activeTab] ?? null : null;
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-canvas">
       <CustomTitleBar />
       <div className="flex min-h-0 flex-1 flex-col min-[1100px]:flex-row">
-        <aside className="flex shrink-0 flex-col border-b border-canvas-hairline bg-canvas-raised min-[1100px]:w-[232px] min-[1100px]:border-b-0 min-[1100px]:border-r">
+        <aside className="flex min-h-0 shrink-0 flex-col overflow-y-auto border-b border-canvas-hairline bg-canvas-raised min-[1100px]:w-[232px] min-[1100px]:border-b-0 min-[1100px]:border-r">
           <div className="hidden px-6 pb-5 pt-6 min-[1100px]:block">
             <h2 className="font-display text-[20px] leading-tight tracking-display text-ink">Team admin</h2>
             <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-ink-muted">
@@ -130,7 +156,7 @@ export function TeamAdminPage() {
               {hostStatusKnown && <StatusText tone={teamHostStatus.running ? 'ok' : 'neutral'}>{teamHostStatus.running ? 'Host running' : 'Host stopped'}</StatusText>}
             </p>
           </div>
-          <div role="tablist" aria-label="Team admin sections" className="flex gap-0.5 overflow-x-auto px-3 pb-2 min-[1100px]:flex-col min-[1100px]:overflow-visible min-[1100px]:pb-4">
+          <div role="tablist" aria-label="Team admin sections" className="flex gap-0.5 overflow-x-auto px-3 pb-2 min-[1100px]:min-h-0 min-[1100px]:flex-1 min-[1100px]:flex-col min-[1100px]:overflow-y-auto min-[1100px]:pb-4">
             {TABS.map((tab, i) => {
               const active = activeTab === tab.id;
               const firstInGroup = i === 0 || TABS[i - 1].group !== tab.group;
@@ -194,9 +220,27 @@ export function TeamAdminPage() {
                     </Notice>
                   </div>
                 )}
-                <div className="[&>div]:!max-w-none">
-                  <WhopPaywall tier="team" feature="Team admin" />
-                </div>
+                {freeAdoptSection ? (
+                  <div className="border border-canvas-hairline bg-canvas p-5">
+                    <h2 className="font-display text-[20px] leading-tight tracking-display text-ink">
+                      {currentLabel} is free on every plan
+                    </h2>
+                    <p className="mt-2 max-w-[62ch] text-[13px] leading-relaxed text-ink-muted">
+                      This tool runs locally from Settings → Team &amp; Enterprise → ADOPT tools. No Team plan is needed.
+                    </p>
+                    <Button
+                      variant="primary"
+                      className="mt-4"
+                      onClick={() => openFreeTabInSettings(freeAdoptSection)}
+                    >
+                      Open free {currentLabel} in Settings
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="[&>div]:!max-w-none">
+                    <WhopPaywall tier="team" feature="Team admin" />
+                  </div>
+                )}
               </>
             ) : (
               <>

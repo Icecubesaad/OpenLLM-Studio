@@ -460,6 +460,7 @@ function shortDate(value: string): string {
 
 export function IdentityAccessReviewSection() {
   const [enforcement, setEnforcement] = useState<SsoEnforcementView | null>(null);
+  const [ssoSession, setSsoSession] = useState<SsoSessionView | null>(null);
   const [enforcing, setEnforcing] = useState(false);
   const [enforcementError, setEnforcementError] = useState<string | null>(null);
 
@@ -493,6 +494,11 @@ export function IdentityAccessReviewSection() {
     loadSsoEnforcement()
       .then((view) => { if (!cancelled) setEnforcement(view); })
       .catch((e) => { if (!cancelled) setEnforcementError(errorMessage(e)); });
+    // Requiring SSO without a signed-in session would fail every governed
+    // command closed, including this one — don't offer the switch until sign-in.
+    loadSsoSession()
+      .then((session) => { if (!cancelled) setSsoSession(session); })
+      .catch(() => undefined);
     return () => { cancelled = true; };
   }, [loadReviews]);
 
@@ -575,18 +581,25 @@ export function IdentityAccessReviewSection() {
       title="Identity and access reviews"
       description="Require a signed-in identity and run local review campaigns. Votes, closures and revocations are recorded in this app; nothing is sent over the network."
     >
-      <SettingsGroup>
-        <SettingsRow title="Require SSO" labelFor="identity-enforce-sso" description="Governed commands fail closed until a valid SSO session is present.">
-          <Toggle
-            id="identity-enforce-sso"
-            label="Require SSO"
-            checked={enforcement?.enforced ?? false}
-            onChange={(v) => void handleEnforce(v)}
-            disabled={enforcing || enforcement === null}
-          />
-          <StatusPill tone={enforcement?.enforced ? (enforcement.satisfied ? 'ok' : 'warn') : undefined}>{enforcementLabel}</StatusPill>
-        </SettingsRow>
-      </SettingsGroup>
+      <PlanGate feature="sso">
+        <SettingsGroup>
+          <SettingsRow title="Require SSO" labelFor="identity-enforce-sso" description="Governed commands fail closed until a valid SSO session is present.">
+            <Toggle
+              id="identity-enforce-sso"
+              label="Require SSO"
+              checked={enforcement?.enforced ?? false}
+              onChange={(v) => void handleEnforce(v)}
+              disabled={enforcing || enforcement === null || (!enforcement.enforced && !ssoSession)}
+            />
+            <StatusPill tone={enforcement?.enforced ? (enforcement.satisfied ? 'ok' : 'warn') : undefined}>{enforcementLabel}</StatusPill>
+          </SettingsRow>
+        </SettingsGroup>
+        {!enforcement?.enforced && !ssoSession && (
+          <p className="mt-2 text-[12.5px] text-ink-muted">
+            Sign in with SSO above before turning this on, so you don’t lock yourself out.
+          </p>
+        )}
+      </PlanGate>
       {enforcement?.reason && (
         <Notice tone={enforcement.satisfied ? 'info' : 'warn'}>{enforcement.reason}</Notice>
       )}

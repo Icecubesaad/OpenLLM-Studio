@@ -848,7 +848,9 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
 
   const handleNewSession = useCallback(() => {
     if (!workspaceRoot) {
-      addToast('Open a folder first', 'error');
+      // A task has nowhere to run without a workspace: take the user to the
+      // folder picker rather than showing a toast that leads nowhere.
+      void handleOpenProject();
       return;
     }
 
@@ -880,7 +882,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
     projectSet.add(temp.id);
     emptySessionIdsRef.current.set(workspaceRoot, projectSet);
     // Project-level pins stay; only explicit Remove / project delete clears them.
-  }, [workspaceRoot, selectedModel, addToast, sessions]);
+  }, [workspaceRoot, selectedModel, sessions, handleOpenProject]);
 
   const handleSelectProject = useCallback((root: string) => {
     const normalizedTarget = normalizeRoot(root) ?? root;

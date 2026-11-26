@@ -1965,6 +1965,68 @@ pub fn data_class_from_text(text: &str) -> DataClass {
     }
 }
 
+/// Timing probe driven by the real token-delta callback. Deltas are not
+/// guaranteed to align with tokens, so ITL is the mean gap between observed
+/// deltas and is only reported when at least two arrived. No timing is
+/// invented for non-streaming calls.
+struct LatencyProbe {
+    started: std::time::Instant,
+    first: Option<std::time::Instant>,
+    last: Option<std::time::Instant>,
+    gaps_ms: f64,
+    deltas: usize,
+}
+
+impl LatencyProbe {
+    fn new() -> Self {
+        Self {
+            started: std::time::Instant::now(),
+            first: None,
+            last: None,
+            gaps_ms: 0.0,
+            deltas: 0,
+        }
+    }
+
+    fn on_delta(&mut self) {
+        let now = std::time::Instant::now();
+        if let Some(last) = self.last {
+            self.gaps_ms += now.duration_since(last).as_secs_f64() * 1000.0;
+        } else {
+            self.first = Some(now);
+        }
+        self.last = Some(now);
+        self.deltas += 1;
+    }
+
+    fn ttft_ms(&self) -> Option<f64> {
+        self.first
+            .map(|first| first.duration_since(self.started).as_secs_f64() * 1000.0)
+    }
+
+    fn itl_ms(&self) -> Option<f64> {
+        if self.deltas < 2 {
+            return None;
+        }
+        Some(self.gaps_ms / (self.deltas - 1) as f64)
+    }
+}
+
+/// Token counts reported by a provider, or zero when the response carries no
+/// usage object. Zero is treated as "unmeasured" by the metrics aggregator.
+fn reported_usage(value: &Value) -> (u64, u64) {
+    let usage = value.get("usage");
+    let pick = |keys: &[&str]| -> u64 {
+        keys.iter()
+            .find_map(|key| usage.and_then(|entry| entry.get(*key)).and_then(Value::as_u64))
+            .unwrap_or(0)
+    };
+    (
+        pick(&["prompt_tokens", "input_tokens", "inputTokens"]),
+        pick(&["completion_tokens", "output_tokens", "outputTokens"]),
+    )
+}
+
 /// Route through the process-global registry without holding the mutex across
 /// an await point. Used by the Tauri command and the headless VPC host.
 pub async fn global_chat(mut req: Value, data_class: DataClass) -> Result<Value, AppError> {
@@ -1996,14 +2058,56 @@ pub async fn global_chat(mut req: Value, data_class: DataClass) -> Result<Value,
     // actual request text and apply the persisted routing policy. Never rely on
     // a renderer-supplied label. The DB path is learned by the first app-aware
     // egress check; without one we use the closed default policy.
-    crate::classification::enforce_model_call_routing(
+    // `model` is the model actually selected for this call; session,
+    // conversation and gateway-key identities are not available at this layer
+    // (they live in the HTTP auth middleware / renderer), so they are left
+    // unset rather than attributed from untrusted request fields.
+    let classified_text = request_text(&req);
+    let model_id = req.get("model").and_then(Value::as_str);
+    crate::classification::enforce_model_call_routing_with_identity(
         crate::egress::egress_db_path().as_deref(),
-        &request_text(&req),
+        &classified_text,
         provider_class,
         &provider_id,
+        crate::classification::RoutingIdentity {
+            model_id,
+            ..Default::default()
+        },
     )?;
 
-    provider.chat_stream(req, Box::new(|_| {})).await
+    // Instrument the real call. Timing starts after routing enforcement, so
+    // policy work is not attributed to the model. TTFT/ITL are absent when no
+    // stream deltas arrive; token counts are only those the provider reports.
+    let metric_model = model_id
+        .map(str::to_string)
+        .unwrap_or_else(|| provider_id.clone());
+    let probe = Arc::new(Mutex::new(LatencyProbe::new()));
+    let callback_probe = Arc::clone(&probe);
+    let on_token = move |_delta: String| {
+        if let Ok(mut probe) = callback_probe.lock() {
+            probe.on_delta();
+        }
+    };
+    let result = provider.chat_stream(req, Box::new(on_token)).await;
+    let (ttft_ms, itl_ms) = match probe.lock() {
+        Ok(probe) => (probe.ttft_ms(), probe.itl_ms()),
+        Err(_) => (None, None),
+    };
+    let (tokens_in, tokens_out) = match &result {
+        Ok(value) => reported_usage(value),
+        Err(_) => (0, 0),
+    };
+    let error = result.is_err();
+    crate::ai_metrics::record_inference_sample_measured(
+        &metric_model,
+        ttft_ms,
+        itl_ms,
+        tokens_in,
+        tokens_out,
+        false, // no cache-hit signal is available at this layer
+        error,
+    );
+    result
 }
 
 fn lock_registry() -> Result<std::sync::MutexGuard<'static, ProviderRegistry>, AppError> {
