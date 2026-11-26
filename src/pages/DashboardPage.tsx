@@ -239,9 +239,9 @@ export function DashboardPage({ onNavigate }: { onNavigate: (page: DashboardDest
   const tokenSeries = days.map((day) => day.tokens);
   const turnSeries = days.map((day) => day.turns);
   const speedSeries = days.map((day) => (day.ms > 0 ? day.tokens / (day.ms / 1000) : 0));
-  const tokenDelta = stats
-    ? deltaBetween(tokenSeries[tokenSeries.length - 1], tokenSeries[tokenSeries.length - 2])
-    : undefined;
+  // The recent feed carries completion tokens per turn only. "Total tokens"
+  // (prompt + generated) therefore has no prior-period history to compare
+  // against; no delta is derived for it. Generated tokens keep their own delta.
   const chartDays = days.slice(-30);
   const peakDay = Math.max(...chartDays.map((day) => day.tokens), 0);
   const chartWidth = 600;
@@ -308,8 +308,7 @@ export function DashboardPage({ onNavigate }: { onNavigate: (page: DashboardDest
               numeric: Boolean(stats),
               spark: stats ? tokenSeries : undefined,
               sparkLabel: 'Recorded generated tokens by day',
-              delta: tokenDelta,
-              note: stats ? (tokenDelta ? undefined : 'no prior period') : 'source unavailable',
+              note: stats ? 'no prior period' : 'source unavailable',
             },
             {
               label: 'Turns',

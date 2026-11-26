@@ -4,6 +4,10 @@ import { downloadFile, fileDateStamp } from '../../lib/downloadFile';
 import { useAppStore } from '../../store/appStore';
 import { PLAN_LABEL, parseTier } from '../../lib/licenseState';
 import {
+  accessReviewAutoRevoke,
+  accessReviewCreate,
+  accessReviewList,
+  accessReviewVote,
   applyDeployment,
   buildItReport,
   exportGpo,
@@ -15,18 +19,22 @@ import {
   loadItProxy,
   loadSsoConfig,
   loadSsoEnabled,
+  loadSsoEnforcement,
   loadSsoSession,
   parseDomainList,
   saveAirGap,
   saveAutoUpdate,
   saveSsoConfig,
+  setEnforceSso,
   signOutSso,
   startOidc,
   urlAllowed,
+  type AccessReviewView,
   type AutoUpdateView,
   type ItUsageReportView,
   type ProxyView,
   type SsoConfigView,
+  type SsoEnforcementView,
   type SsoSessionView,
 } from '../../lib/enterpriseIpc';
 import { PlanGate } from '../PlanGate';
@@ -429,6 +437,248 @@ export function SsoSection() {
           </div>
         )}
       </PlanGate>
+    </Section>
+  );
+}
+
+// ─── Identity and access reviews ─────────────────────────────────────────────
+
+/** The backend records one campaign name and a due horizon; scope is part of the name. */
+const REVIEW_SCOPES = ['All seats', 'Admins', 'Service accounts'];
+
+function dueDaysFrom(date: string): number | null {
+  if (!date) return null;
+  const target = Date.parse(`${date}T00:00:00`);
+  if (!Number.isFinite(target)) return null;
+  return Math.max(1, Math.ceil((target - Date.now()) / 86_400_000));
+}
+
+function shortDate(value: string): string {
+  const time = Date.parse(value);
+  return Number.isFinite(time) ? new Date(time).toLocaleDateString() : value || '—';
+}
+
+export function IdentityAccessReviewSection() {
+  const [enforcement, setEnforcement] = useState<SsoEnforcementView | null>(null);
+  const [enforcing, setEnforcing] = useState(false);
+  const [enforcementError, setEnforcementError] = useState<string | null>(null);
+
+  const [campaignName, setCampaignName] = useState('');
+  const [scope, setScope] = useState(REVIEW_SCOPES[0]);
+  const [dueDate, setDueDate] = useState('');
+  const [creating, setCreating] = useState(false);
+
+  const [campaigns, setCampaigns] = useState<AccessReviewView[] | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [revoking, setRevoking] = useState(false);
+
+  const loadReviews = useCallback(async () => {
+    try {
+      setCampaigns(await accessReviewList());
+      setLoadError(null);
+    } catch (e) {
+      setLoadError(errorMessage(e));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadReviews();
+    loadSsoEnforcement()
+      .then((view) => { if (!cancelled) setEnforcement(view); })
+      .catch((e) => { if (!cancelled) setEnforcementError(errorMessage(e)); });
+    return () => { cancelled = true; };
+  }, [loadReviews]);
+
+  const dueDays = dueDaysFrom(dueDate);
+  const dueInvalid = Boolean(dueDate) && (dueDays === null || Date.parse(`${dueDate}T00:00:00`) <= Date.now());
+
+  const handleEnforce = async (next: boolean) => {
+    setEnforcing(true);
+    setEnforcementError(null);
+    try {
+      await setEnforceSso(next);
+      setEnforcement(await loadSsoEnforcement());
+    } catch (e) {
+      setEnforcementError(errorMessage(e));
+    } finally {
+      setEnforcing(false);
+    }
+  };
+
+  const handleCreate = async () => {
+    const name = campaignName.trim();
+    if (!name || dueInvalid) return;
+    setCreating(true);
+    setActionError(null);
+    setNotice(null);
+    try {
+      const created = await accessReviewCreate(`${scope} — ${name}`, dueDays);
+      setNotice(`Campaign “${created.campaignName}” created. Due ${shortDate(created.dueAt)}.`);
+      setCampaignName('');
+      setDueDate('');
+      await loadReviews();
+    } catch (e) {
+      setActionError(errorMessage(e));
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleVote = async (id: string, decision: 'approve' | 'reject') => {
+    setBusyId(id);
+    setActionError(null);
+    setNotice(null);
+    try {
+      await accessReviewVote(id, decision);
+      setNotice(decision === 'approve' ? 'Vote recorded: approved.' : 'Vote recorded: rejected.');
+      await loadReviews();
+    } catch (e) {
+      setActionError(errorMessage(e));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleAutoRevoke = async () => {
+    setRevoking(true);
+    setActionError(null);
+    setNotice(null);
+    try {
+      const result = await accessReviewAutoRevoke();
+      setNotice(`Closed ${result.campaignsClosed} overdue campaign${result.campaignsClosed === 1 ? '' : 's'}; revoked ${result.assetsRevoked} asset${result.assetsRevoked === 1 ? '' : 's'}.`);
+      await loadReviews();
+    } catch (e) {
+      setActionError(errorMessage(e));
+    } finally {
+      setRevoking(false);
+    }
+  };
+
+  const enforcementLabel = !enforcement
+    ? 'Not loaded'
+    : !enforcement.enforced
+      ? 'Not enforced'
+      : enforcement.satisfied
+        ? 'Enforced · session valid'
+        : 'Session needed';
+
+  return (
+    <Section
+      id="identity"
+      title="Identity and access reviews"
+      description="Require a signed-in identity and run local review campaigns. Votes, closures and revocations are recorded in this app; nothing is sent over the network."
+    >
+      <SettingsGroup>
+        <SettingsRow title="Require SSO" labelFor="identity-enforce-sso" description="Governed commands fail closed until a valid SSO session is present.">
+          <Toggle
+            id="identity-enforce-sso"
+            label="Require SSO"
+            checked={enforcement?.enforced ?? false}
+            onChange={(v) => void handleEnforce(v)}
+            disabled={enforcing || enforcement === null}
+          />
+          <StatusPill tone={enforcement?.enforced ? (enforcement.satisfied ? 'ok' : 'warn') : undefined}>{enforcementLabel}</StatusPill>
+        </SettingsRow>
+      </SettingsGroup>
+      {enforcement?.reason && (
+        <Notice tone={enforcement.satisfied ? 'info' : 'warn'}>{enforcement.reason}</Notice>
+      )}
+      {enforcementError && (
+        <div className="mt-3">
+          <Notice tone="danger" title="Couldn’t change SSO enforcement">{enforcementError}</Notice>
+        </div>
+      )}
+
+      <div className="mt-6">
+        <h3 className="mb-3 text-[14px] font-semibold text-ink">New access review campaign</h3>
+        <div className="grid gap-4 md:grid-cols-3">
+          <Field label="Campaign name" htmlFor="review-name">
+            <TextInput id="review-name" value={campaignName} onChange={(e) => setCampaignName(e.target.value)} placeholder="Q4 access review" />
+          </Field>
+          <Field label="Scope" htmlFor="review-scope" hint="Recorded in the campaign name; the backend stores a name and a due date.">
+            <Select id="review-scope" value={scope} onChange={(e) => setScope(e.target.value)} className="w-full">
+              {REVIEW_SCOPES.map((option) => (
+                <option key={option} value={option}>{option}</option>
+              ))}
+            </Select>
+          </Field>
+          <Field label="Due date" htmlFor="review-due" error={dueInvalid ? 'Choose a date in the future.' : null} hint="Blank uses the backend default of 21 days.">
+            <TextInput
+              id="review-due"
+              type="date"
+              value={dueDate}
+              onChange={(e) => setDueDate(e.target.value)}
+              aria-invalid={dueInvalid ? true : undefined}
+            />
+          </Field>
+        </div>
+        <div className="mt-3">
+          <Button variant="primary" onClick={() => void handleCreate()} disabled={!campaignName.trim() || dueInvalid} loading={creating}>
+            Create campaign
+          </Button>
+        </div>
+      </div>
+
+      <div className="mt-6">
+        <h3 className="mb-3 text-[14px] font-semibold text-ink">Access review campaigns</h3>
+        {loading ? (
+          <LoadingRows rows={2} label="Loading access reviews" />
+        ) : (
+          <SettingsGroup>
+            {(campaigns ?? []).length === 0 ? (
+              <SettingsRow title="No campaigns yet" description="Create one above, then record approve or reject votes here." />
+            ) : (
+              (campaigns ?? []).map((review) => (
+                <SettingsRow
+                  key={review.id}
+                  title={`${review.campaignName}`}
+                  description={`${shortDate(review.dueAt)} · ${review.createdBy || 'local'}`}
+                  stack
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StatusPill tone={review.status === 'closed' ? 'ok' : 'accent'}>{review.status}</StatusPill>
+                    <Button size="sm" onClick={() => void handleVote(review.id, 'approve')} disabled={review.status !== 'open' || busyId !== null} loading={busyId === review.id}>
+                      Approve
+                    </Button>
+                    <Button size="sm" onClick={() => void handleVote(review.id, 'reject')} disabled={review.status !== 'open' || busyId !== null} loading={busyId === review.id}>
+                      Reject
+                    </Button>
+                  </div>
+                </SettingsRow>
+              ))
+            )}
+          </SettingsGroup>
+        )}
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <Button onClick={() => void handleAutoRevoke()} loading={revoking}>Run auto-revoke</Button>
+          <span className="text-[12.5px] text-ink-muted">Closes overdue campaigns and revokes their assets.</span>
+        </div>
+      </div>
+
+      {notice && (
+        <div className="mt-4">
+          <Notice tone="ok">{notice}</Notice>
+        </div>
+      )}
+      {loadError && (
+        <div className="mt-4">
+          <Notice tone="danger" title="Couldn’t load access reviews" action={<Button size="sm" onClick={() => void loadReviews()}>Try again</Button>}>
+            {loadError}
+          </Notice>
+        </div>
+      )}
+      {actionError && (
+        <div className="mt-3">
+          <Notice tone="danger">{actionError}</Notice>
+        </div>
+      )}
     </Section>
   );
 }

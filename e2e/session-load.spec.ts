@@ -24,7 +24,7 @@ describe('Agentic Tab session load', () => {
     const newSession = await $('[data-testid="new-session-button"]');
     await expect(newSession).toBeDisplayed();
 
-    const openProject = await $('[data-testid="open-project-button"]');
+    const openProject = await $('[data-testid="add-project-button"]');
     await expect(openProject).toBeDisplayed();
   });
 });

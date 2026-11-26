@@ -10,6 +10,7 @@ import { useCloudModels } from '../hooks/useCloudModels';
 import { type ModelOption } from '../lib/modelOptions';
 import { detectProvider } from '../lib/modelOptions';
 import { getCloudModelDescription } from '../lib/cloudModels';
+import { SemanticSearchPanel } from '../components/Search/SemanticSearchPanel';
 import type { Conversation } from '../lib/types';
 
 // Sentinel id for the transient "new chat" composer. No DB row is created for
@@ -49,6 +50,7 @@ interface ChatPageProps {
 export function ChatPage({ dbPath }: ChatPageProps) {
   const installedModels = useAppStore((s) => s.installedModels);
   const appSidebarOpen = useAppStore((s) => s.appSidebarOpen ?? true);
+  const workspaceRoot = useAppStore((s) => s.workspaceRoot);
   const openRouterApiKey = useAppStore((s) => s.openRouterApiKey);
   const claudeApiKey = useAppStore((s) => s.claudeApiKey);
   const openAiApiKey = useAppStore((s) => s.openAiApiKey);
@@ -74,6 +76,10 @@ export function ChatPage({ dbPath }: ChatPageProps) {
 
   // Draft model for the transient "new" composer (no DB row until first send).
   const [draftModelName, setDraftModelName] = useState<string>('');
+
+  // Semantic search lives in the chat sidebar as an inline disclosure, so the
+  // composer stays the focal action until someone asks for the tool.
+  const [semanticSearchOpen, setSemanticSearchOpen] = useState(false);
 
   // On first mount, if no conversation has been chosen yet (null/undefined),
   // start on the new chat composer — never auto-open an existing conversation.
@@ -349,6 +355,23 @@ export function ChatPage({ dbPath }: ChatPageProps) {
             )}
           </div>
 
+          <div className="border-t border-canvas-hairline px-3 py-2">
+            <button
+              type="button"
+              data-testid="semantic-search-toggle"
+              aria-expanded={semanticSearchOpen}
+              onClick={() => setSemanticSearchOpen((open) => !open)}
+              className="flex w-full items-center justify-between px-1 py-1.5 text-left text-[12.5px] text-ink-muted transition-colors hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+            >
+              Semantic search
+              <span aria-hidden="true" className="text-[11px] text-ink-faint">{semanticSearchOpen ? '−' : '+'}</span>
+            </button>
+            {semanticSearchOpen && (
+              <div className="mt-1">
+                <SemanticSearchPanel dbPath={dbPath} workspacePath={workspaceRoot ?? ''} compact />
+              </div>
+            )}
+          </div>
         </aside>
 
         <div className="min-w-0 flex-1 bg-canvas">

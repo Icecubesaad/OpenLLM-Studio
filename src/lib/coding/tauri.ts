@@ -255,6 +255,15 @@ export async function codingAgentChat(
   requestId?: string,
 ): Promise<ChatCompletionResult> {
   const effectiveRequestId = requestId ?? createGenerationRequestId();
+
+  // An already-aborted call must never reach IPC. Previously the invoke was
+  // started before the abort check, leaving a live generation behind when Stop
+  // was pressed just before the request was sent.
+  if (signal?.aborted) {
+    void stopAgentGeneration(effectiveRequestId);
+    throw new DOMException('Aborted', 'AbortError');
+  }
+
   const invokePromise = invoke<ChatCompletionResult>('coding_agent_chat', {
     modelName,
     messages,

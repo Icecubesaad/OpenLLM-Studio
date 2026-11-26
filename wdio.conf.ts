@@ -160,6 +160,21 @@ export const config: Options.Testrunner = {
         get_external_model_paths: () => [],
         get_models_root_path: () => '',
         get_db_path: () => './openllm_studio.db',
+        // App.tsx only leaves the BootScreen when db_vitals reports ok, so
+        // without this handler no navigation CTA ever mounts. Mirror every
+        // field of App.tsx's DbVitals interface (nothing reads a real value).
+        db_vitals: () => ({
+          ok: true,
+          open_ms: 0,
+          schema_ms: 0,
+          write_ms: 0,
+          total_ms: 0,
+          journal_mode: 'wal',
+          user_version: 0,
+          agent_sessions: 0,
+          agent_messages: 0,
+          error: null,
+        }),
         create_conversation: (args: Record<string, unknown> | undefined) => ({
           id: `conv-${Date.now()}`,
           title: 'New Chat',
@@ -243,9 +258,13 @@ export const config: Options.Testrunner = {
       // overlay mounts over the landing page and intercepts every click on
       // the "Chat without a project" CTA — which is what navigateTo() does to
       // enter the app shell. The specs target post-onboarding state, so seed
-      // the flag the app itself writes in markOnboardingDone().
+      // the flag the app itself writes in markOnboardingDone(). Specs that
+      // deliberately start from first-run set the sessionStorage marker below
+      // and manage the flag themselves.
       try {
-        localStorage.setItem('openllm-onboarding-v1', 'done');
+        if (sessionStorage.getItem('e2e-skip-onboarding-seed') !== '1') {
+          localStorage.setItem('openllm-onboarding-v1', 'done');
+        }
       } catch {
         // localStorage unavailable (e.g. opaque origin) — nothing to seed.
       }
@@ -263,6 +282,8 @@ export const config: Options.Testrunner = {
   },
   mochaOpts: {
     ui: 'bdd',
-    timeout: 120000,
+    // Cold Vite transforms plus a reload inside one case can exceed two
+    // minutes on a loaded worker; keep the per-test budget above the waits.
+    timeout: 180000,
   },
 };

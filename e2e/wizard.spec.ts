@@ -3,9 +3,9 @@ import { navigateTo } from './helpers';
 
 /** Text matchers must be XPath — WDIO cannot combine a CSS prefix with `*=`. */
 const dialogHeading = '//*[@role="dialog"]//h2[contains(., "Recommend a model")]';
-const hardwareStage = '//*[@role="dialog"]//h3[contains(., "Hardware scan")]';
+const hardwareStage = '//*[@role="dialog"]//h3[contains(., "Hardware")]';
 const nextButton = '//*[@role="dialog"]//button[contains(., "Next")]';
-const useCaseStage = '//*[@role="dialog"]//h3[contains(., "Select use case")]';
+const useCaseStage = '//*[@role="dialog"]//h3[contains(., "Use case")]';
 
 describe('Model Wizard Tests', () => {
   before(async () => {

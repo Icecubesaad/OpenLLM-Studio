@@ -525,7 +525,8 @@ export function Breadcrumb({ items }: { items: Array<{ label: string; onClick?: 
 
 /**
  * Segmented micro-bar for real limits, with the value written out beneath it.
- * All segments are greys; tone never paints a hue or a bright fill.
+ * All segments are greys; tone only changes the neutral border weight, never
+ * a hue or a bright fill.
  */
 export function Meter({
   value,
@@ -538,13 +539,13 @@ export function Meter({
   value: number;
   max: number;
   label: string;
-  /** Retained for API compatibility; state reads through value and text. */
+  /** Urgent tones thicken the rule; the bar itself stays greys only. */
   tone?: 'accent' | 'ok' | 'warn' | 'danger';
   /** Visible limit text, for example "4 of 10 seats used". */
   caption?: string;
   className?: string;
 }) {
-  void tone; // Kept for callers; the bar is greys only, never a hue.
+  const urgent = tone === 'warn' || tone === 'danger';
   const effectiveMax = Math.max(0, max);
   const current = Math.min(Math.max(0, value), effectiveMax);
   const count = 14;
@@ -557,7 +558,7 @@ export function Meter({
         aria-valuemin={0}
         aria-valuemax={effectiveMax}
         aria-valuenow={current}
-        className="flex h-1.5 gap-px border border-canvas-hairline bg-canvas p-px"
+        className={cx('flex h-1.5 gap-px border bg-canvas p-px', urgent ? 'border-canvas-hairline-strong' : 'border-canvas-hairline')}
       >
         {Array.from({ length: count }, (_, i) => (
           <span key={i} aria-hidden="true" className={cx('min-w-0 flex-1', i < filled ? 'bg-ink-soft' : 'bg-canvas-elevated')} />

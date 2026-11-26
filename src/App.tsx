@@ -10,7 +10,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { APP_VERSION, RELEASE_MANIFEST_URL, isRemoteVersionNewer } from './lib/release';
 import { fetchReleaseManifest, listModels } from './lib/tauri';
 import { invoke, invokeUnpinned } from './lib/tauriInvoke';
-import { Onboarding, onboardingDone } from './components/Onboarding';
+import { Onboarding, onboardingDone, type OnboardingProviderId } from './components/Onboarding';
 import { PrivateAiSetup, privateAiSetupDone } from './components/Onboarding/PrivateAiSetup';
 import { ProofRail } from './components/ProofRail';
 import { BrandMark } from './components/brand/BrandMark';
@@ -67,6 +67,13 @@ function App() {
   const libraryOpened = useRef(false);
   const lastShellPage = useRef<Page>('coding');
   const openRouterKey = useAppStore((s) => s.openRouterApiKey);
+  const claudeKey = useAppStore((s) => s.claudeApiKey);
+  const openAiKey = useAppStore((s) => s.openAiApiKey);
+  const savedProviderKeys: OnboardingProviderId[] = [
+    ...(openRouterKey ? ['openrouter' as const] : []),
+    ...(claudeKey ? ['claude' as const] : []),
+    ...(openAiKey ? ['openai' as const] : []),
+  ];
 
   useEffect(() => {
     let cancelled = false;
@@ -87,12 +94,22 @@ function App() {
           ['huggingface', 'openllm-huggingface-api-key'],
         ] as const;
         const migrated = { ...secrets };
+        const migrationFailures: string[] = [];
         for (const [name, storageKey] of legacySecrets) {
           const value = window.localStorage.getItem(storageKey);
           if (!value) continue;
           if (!migrated[name]) {
-            await invokeUnpinned('set_app_secret', { name, value });
-            migrated[name] = value;
+            try {
+              await invokeUnpinned('set_app_secret', { name, value });
+              migrated[name] = value;
+            } catch (error) {
+              // One bad legacy value must not block hydration of the others.
+              // Keep the plaintext in place so it can be retried next launch.
+              migrationFailures.push(storageKey);
+              console.warn(`[App] Could not migrate legacy secret ${storageKey}:`, error);
+              if (cancelled) return;
+              continue;
+            }
           }
           if (cancelled) return;
           // If two legacy aliases disagree, retain the un-migrated value
@@ -101,7 +118,15 @@ function App() {
             window.localStorage.removeItem(storageKey);
           }
         }
+        // Always hydrate with whatever migrated successfully, even if some
+        // legacy keys failed — a partial migration is not a boot failure.
         useAppStore.getState().hydrateAppSecrets(migrated, hydrationRevision);
+        if (migrationFailures.length > 0) {
+          addToast(
+            `Some legacy keys could not be migrated (${migrationFailures.join(', ')}). They are still on this computer; re-enter them in Settings.`,
+            'error',
+          );
+        }
       })
       .catch((error) => {
         if (!cancelled) {
@@ -113,7 +138,7 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [secretHydrationRetry, setSecretsReady]);
+  }, [secretHydrationRetry, setSecretsReady, addToast]);
 
   useEffect(() => {
     let cancelled = false;
@@ -221,17 +246,16 @@ function App() {
     };
   }, []);
 
-  // Global command palette (Ctrl/Cmd+K). The Agent session sidebar owns the
-  // same chord while its workspace is mounted; when that surface handles the
-  // key it calls preventDefault, so we skip it and keep that shortcut intact.
+  // Global command palette (Ctrl/Cmd+K). This chord belongs to the palette
+  // unconditionally: the Agent session sidebar only handles Ctrl/Cmd+N now
+  // and never preventDefaults this key.
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.altKey || event.shiftKey) return;
       if (!(event.ctrlKey || event.metaKey)) return;
       if (event.key.toLowerCase() !== 'k') return;
-      // Defer to the next task so surfaces that own this chord (the Agent
-      // session sidebar) get first say. If one of them called preventDefault,
-      // we leave its shortcut alone and do not open the palette.
+      // One microtask of breathing room lets a genuinely modal surface claim
+      // the key first; in normal use nothing else owns this chord.
       const shouldToggle = !commandPaletteOpenRef.current;
       queueMicrotask(() => {
         if (event.defaultPrevented) return;
@@ -369,7 +393,7 @@ function App() {
       <UpgradeModal />
       {showOnboarding && (
         <Onboarding
-          hasProviderKey={Boolean(openRouterKey)}
+          savedProviderKeys={savedProviderKeys}
           onFinished={() => setShowOnboarding(false)}
         />
       )}

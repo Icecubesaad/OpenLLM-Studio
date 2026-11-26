@@ -11,6 +11,7 @@ import { invokeUnpinned } from '../lib/tauriInvoke';
 import { enqueueWorkspacePin } from '../lib/workspacePin';
 import { activateLicense as activateLicenseCmd, getLicenseInfo } from '../lib/tauri';
 import { normalizeWorkspacePath } from '../lib/coding/pathCompat';
+import { calculateLineDiffStats } from '../lib/coding/diffStats';
 
 export interface ReleaseUpdateInfo extends ReleaseManifest {
   detectedAt: string;
@@ -59,6 +60,9 @@ const DEFAULT_EDITOR_PREFS: EditorPreferences = {
 };
 
 const EDITOR_PREFS_KEY = 'openllm-editor-preferences';
+
+/** Timestamp alone collides for toasts added in the same millisecond. */
+let toastSequence = 0;
 
 export function normalizeWorkspaceRoot(path: string | null): string | null {
   // Delegate to the shared canonical normalizer so the store, AgentTab,
@@ -157,14 +161,13 @@ interface AppState {
   projects: Project[];
 
   // Main workspace tab: 'editor' for the IDE, 'agent' for the agent chat workspace.
+  // Session-only: no consumer restores a tab from storage on startup.
   activeMainTab: 'editor' | 'agent';
 
-  // Refresh nonces — bumped when the user switches INTO a tab so that tab's
-  // data sources (agent chat, editor file tree, inspector) re-fetch the latest
-  // state from the backend. Both tabs stay mounted (hidden), so nothing
-  // re-fetches automatically on switch without this.
+  // Bumped when the user switches INTO the agent tab so its chat/session data
+  // re-fetches the backend state. Both tabs stay mounted (hidden), so nothing
+  // re-fetches automatically on switch without this nudge.
   agentRefreshNonce: number;
-  editorRefreshNonce: number;
 
   // Coding agent: post-edit LSP/linter diagnostics toggle.
   // When false, toolExecutor skips runLinter after write_file/edit_file/
@@ -375,9 +378,8 @@ export const useAppStore = create<AppState>((set, get) => {
 
   projects: [],
 
-  activeMainTab: (localStorage.getItem('openllm-active-main-tab') as 'editor' | 'agent') || 'agent',
+  activeMainTab: 'agent',
   agentRefreshNonce: 0,
-  editorRefreshNonce: 0,
 
   lspEnabled: localStorage.getItem('openllm-lsp-enabled') !== 'false',
 
@@ -403,14 +405,11 @@ export const useAppStore = create<AppState>((set, get) => {
 
   // Actions
   setActiveMainTab: (tab) => {
-    localStorage.setItem('openllm-active-main-tab', tab);
-    // Bump the refresh nonce for the tab we're switching INTO so it re-fetches
-    // the latest chat/sessions/inspector from the backend. Both tabs stay
-    // mounted (hidden), so nothing reloads on switch without this nudge.
+    // Only the agent tab consumes a refresh nonce; nothing reads an editor
+    // nonce or a persisted tab selection, so neither is stored any longer.
     set((state) => ({
       activeMainTab: tab,
       agentRefreshNonce: tab === 'agent' ? state.agentRefreshNonce + 1 : state.agentRefreshNonce,
-      editorRefreshNonce: tab === 'editor' ? state.editorRefreshNonce + 1 : state.editorRefreshNonce,
     }));
   },
 
@@ -598,9 +597,12 @@ export const useAppStore = create<AppState>((set, get) => {
     return { hfDownloads: newDownloads };
   }),
   
-  addToast: (message, type) => set((state) => ({
-    toasts: [...state.toasts, { id: Date.now().toString(), message, type }],
-  })),
+  addToast: (message, type) => {
+    const id = `${Date.now()}-${++toastSequence}`;
+    return set((state) => ({
+      toasts: [...state.toasts, { id, message, type }],
+    }));
+  },
   
   removeToast: (id) => set((state) => ({
     toasts: state.toasts.filter((toast) => toast.id !== id),
@@ -686,13 +688,17 @@ export const useAppStore = create<AppState>((set, get) => {
         const key = pathIdentity(edit.path);
         const prev = byPath.get(key);
         if (prev) {
-          // Keep first original so multi-step edits can fully undo.
+          // Keep first original so multi-step edits can fully undo. The
+          // incoming step only carries its own counts; recompute the merged
+          // diff from the first original to the latest proposed content so a
+          // repeated edit to one path does not lose earlier line changes.
+          const merged = calculateLineDiffStats(prev.original, edit.proposed);
           byPath.set(key, {
             ...edit,
             id: prev.id,
             original: prev.original,
-            addedLines: edit.addedLines,
-            removedLines: edit.removedLines,
+            addedLines: merged.added,
+            removedLines: merged.removed,
             editCount: (prev.editCount || 1) + 1,
             status: edit.status === 'pending' ? 'pending' : 'accepted',
           });

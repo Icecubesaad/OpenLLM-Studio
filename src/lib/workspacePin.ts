@@ -7,7 +7,13 @@ export function enqueueWorkspacePin(operation: () => Promise<void>): Promise<voi
   return next;
 }
 
-/** Wait for the current transition. A failed transition intentionally rejects so guarded IPC cannot run against stale backend state. */
+/**
+ * Wait for the current transition. A failed transition must not poison every
+ * later IPC call: callers only need to know the pin attempt has settled, and
+ * the failure itself is reported through the store's `workspaceError`. The
+ * queue keeps its rejected state internally so a later enqueue can still
+ * recover from it via the rejection handler in `enqueueWorkspacePin`.
+ */
 export function waitForWorkspacePin(): Promise<void> {
-  return workspacePinQueue;
+  return workspacePinQueue.catch(() => {});
 }

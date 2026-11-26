@@ -111,7 +111,11 @@ export async function invokeUnpinned<T>(cmd: string, args?: Record<string, unkno
 
 export async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (cmd !== 'set_workspace_root' && cmd !== 'clear_workspace_root' && cmd !== 'sandbox_apply') {
-    await waitForWorkspacePin();
+    // A failed pin transition settles the queue but must never reject guarded
+    // IPC forever. `waitForWorkspacePin` already swallows that rejection; the
+    // extra catch keeps this call site safe even if that guarantee changes.
+    // The pin failure is surfaced separately via the store's workspaceError.
+    await waitForWorkspacePin().catch(() => {});
   }
   return invokeUnpinnedImpl<T>(cmd, args);
 }

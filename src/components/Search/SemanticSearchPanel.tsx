@@ -6,9 +6,11 @@ export interface SemanticSearchPanelProps {
   dbPath: string;
   workspacePath: string;
   modelPath?: string;
+  /** Inline ruled layout for the chat sidebar; the default keeps the bundled panel chrome. */
+  compact?: boolean;
 }
 
-export function SemanticSearchPanel({ dbPath, workspacePath: initialWorkspacePath = '', modelPath = '' }: SemanticSearchPanelProps) {
+export function SemanticSearchPanel({ dbPath, workspacePath: initialWorkspacePath = '', modelPath = '', compact = false }: SemanticSearchPanelProps) {
   const { tier, semanticSearchEnabled, isLoading: isLoadingLicense } = useLicense();
   const [workspacePath, setWorkspacePath] = useState(initialWorkspacePath);
   const [query, setQuery] = useState('');
@@ -86,7 +88,10 @@ export function SemanticSearchPanel({ dbPath, workspacePath: initialWorkspacePat
   }
 
   return (
-    <div className="p-4 rounded-[10px] border border-canvas-hairline bg-canvas-raised" data-testid="semantic-search-panel">
+    <div
+      className={compact ? 'border-t border-canvas-hairline pt-3' : 'p-4 rounded-[10px] border border-canvas-hairline bg-canvas-raised'}
+      data-testid="semantic-search-panel"
+    >
       <div className="flex items-center justify-between mb-4">
         <h3 className="text-[13px] font-medium text-ink">Semantic search</h3>
         <span className="text-xs text-ink-faint" data-testid="current-tier">{tier}</span>

@@ -13,7 +13,7 @@ import {
 import { useAppStore } from '../../store/appStore';
 import { LicenseActivation } from '../LicenseActivation';
 import { PlanGate } from '../PlanGate';
-import { AirGapSection, ItAdminSection, SsoSection } from './EnterpriseAdminSections';
+import { AirGapSection, IdentityAccessReviewSection, ItAdminSection, SsoSection } from './EnterpriseAdminSections';
 import {
   Button,
   ConfirmDialog,
@@ -395,6 +395,9 @@ export function TeamEnterpriseTab({ enforcement, onEnforcementChange }: { enforc
       </div>
       <div className="mt-6">
         <SsoSection />
+      </div>
+      <div className="mt-6">
+        <IdentityAccessReviewSection />
       </div>
       <div className="mt-6">
         <ItAdminSection />

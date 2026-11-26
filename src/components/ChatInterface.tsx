@@ -13,6 +13,22 @@ import { NEW_CHAT_ID } from '../pages/ChatPage';
 
 const STATUS_LABEL = 'Thinking…';
 
+type OutgoingChatMessage = { role: string; content: string };
+
+/**
+ * Exact payload of a send. Retry must replay this verbatim: rebuilding it from
+ * the current message list would include the optimistic user row that the
+ * first attempt already added (and would lose the attachment).
+ */
+interface CapturedSend {
+  content: string;
+  attachment?: { name: string; text: string };
+  displayContent: string;
+  outgoingMessages: OutgoingChatMessage[];
+  modelName: string;
+  numPredict: number;
+}
+
 /** Short factual capabilities, not composer controls. */
 const CHAT_CAPABILITIES = [
   'Runs on this computer',
@@ -68,6 +84,9 @@ export function ChatInterface({
   // value captured at subscription time.
   const conversationIdRef = useRef<string>(conversation.id);
   conversationIdRef.current = conversation.id;
+  // Last exact outgoing payload per conversation (the transient composer id and
+  // the materialized DB id both point at the same payload after a first send).
+  const lastSendRef = useRef<Map<string, CapturedSend>>(new Map());
 
   // Only sync the send-id from props when we are NOT mid-stream. Overwriting
   // activeSendIdRef on every render used to reset it back to "new" after the
@@ -161,10 +180,14 @@ export function ChatInterface({
     setStatusLabel(STATUS_LABEL);
   }, []);
 
-  const handleSend = async (content: string, attachment?: { name: string; text: string }) => {
+  const handleSend = async (
+    content: string,
+    attachment?: { name: string; text: string },
+    captured?: CapturedSend,
+  ) => {
     if (!content.trim() || isStreaming) return;
 
-    const modelNameForSend = selectedModel || availableModels[0] || '';
+    const modelNameForSend = captured?.modelName || selectedModel || availableModels[0] || '';
     if (!modelNameForSend) {
       setError('Still getting your models ready. If this persists, pick one from the Model Library.');
       return;
@@ -219,24 +242,10 @@ export function ChatInterface({
 
     const resolvedConversationId = conversationId;
 
-    const displayContent = attachment
+    const displayContent = captured?.displayContent ?? (attachment
       ? `[Attached: ${attachment.name}]\n\n${content}`
-      : content;
-    const optimisticId = uuidv4();
-    const optimisticMessage: Message = {
-      id: optimisticId,
-      conversation_id: resolvedConversationId,
-      role: 'user',
-      content: displayContent,
-      created_at: new Date().toISOString(),
-      attachmentName: attachment?.name,
-    };
-    // Store under the real id (sidebar/history) and also keep a local copy so
-    // the empty-state composer flips to the message list immediately.
-    addMessage(resolvedConversationId, optimisticMessage);
-    setLocalMessages((prev) => [...prev, optimisticMessage]);
-
-    const outgoingMessages = [
+      : content);
+    const outgoingMessages: OutgoingChatMessage[] = captured?.outgoingMessages ?? [
       ...messages.map((message) => ({ role: message.role, content: message.content })),
       ...(attachment
         ? [{
@@ -248,6 +257,41 @@ export function ChatInterface({
         : []),
       { role: 'user', content: displayContent },
     ];
+
+    // On a retry the original optimistic user row is already in the transcript;
+    // appending another one would show the prompt twice.
+    const alreadyShown = Boolean(captured) && messages.some(
+      (m) => m.role === 'user' && m.content === displayContent,
+    );
+    if (!alreadyShown) {
+      const optimisticId = uuidv4();
+      const optimisticMessage: Message = {
+        id: optimisticId,
+        conversation_id: resolvedConversationId,
+        role: 'user',
+        content: displayContent,
+        created_at: new Date().toISOString(),
+        attachmentName: attachment?.name,
+      };
+      // Store under the real id (sidebar/history) and also keep a local copy so
+      // the empty-state composer flips to the message list immediately.
+      addMessage(resolvedConversationId, optimisticMessage);
+      setLocalMessages((prev) => [...prev, optimisticMessage]);
+    }
+
+    const numPredict = Math.min(16384, Math.max(2048, Math.round((useAppStore.getState().optimizationSettings?.num_ctx ?? 20480) / 8)));
+    const capturedSend: CapturedSend = {
+      content,
+      attachment,
+      displayContent,
+      outgoingMessages: outgoingMessages.map((m) => ({ role: m.role, content: m.content })),
+      modelName,
+      numPredict,
+    };
+    lastSendRef.current.set(conversation.id, capturedSend);
+    if (resolvedConversationId !== conversation.id) {
+      lastSendRef.current.set(resolvedConversationId, capturedSend);
+    }
 
     try {
       const shouldUpdateTitle =
@@ -275,8 +319,11 @@ export function ChatInterface({
       const currentModelOpt = modelOptions?.find((m) => m.id === modelName);
       const provider = currentModelOpt?.provider;
 
+      // Team-host replies are returned directly (no chat-token events), so keep
+      // the returned content as the fallback for the assistant message below.
+      let returnedContent = '';
       try {
-        await sendChatMessage(
+        const result = await sendChatMessage(
           dbPath,
           resolvedConversationId,
           modelName,
@@ -285,7 +332,7 @@ export function ChatInterface({
             // Mirror the coding-agent policy: scale the prediction budget with
             // the configured context window instead of always asking the
             // runtime for a 16k ceiling it may not have memory for.
-            num_predict: Math.min(16384, Math.max(2048, Math.round((useAppStore.getState().optimizationSettings?.num_ctx ?? 20480) / 8))),
+            num_predict: numPredict,
           },
           {
             openRouterKey,
@@ -294,6 +341,7 @@ export function ChatInterface({
           },
           provider
         );
+        if (typeof result === 'string') returnedContent = result;
       } catch (err) {
         const errString = typeof err === 'string' ? err : (err instanceof Error ? err.message : JSON.stringify(err));
         const errorMessage = errString || 'Failed to send message';
@@ -305,7 +353,9 @@ export function ChatInterface({
       // promote the streamed text into the message list first, then clear the
       // streaming bubble in the same tick. Refreshing first then clearing
       // streaming caused a layout thrash (and with scrollIntoView, full-page jitter).
-      const finalStream = streamingContentRef.current;
+      // Local replies arrive as tokens; team-host replies arrive as the invoke
+      // result, so either source builds the same assistant row immediately.
+      const finalStream = streamingContentRef.current || returnedContent;
       if (finalStream.trim()) {
         const assistantMessage: Message = {
           id: uuidv4(),
@@ -383,7 +433,13 @@ export function ChatInterface({
       return;
     }
 
-    void handleSend(lastSubmittedMessage);
+    // Replay the exact outgoing payload from that conversation. Calling
+    // handleSend(lastSubmittedMessage) would rebuild it from a message list
+    // that now contains the optimistic user row, duplicating the prompt and
+    // dropping any attachment that was sent with it.
+    const captured = lastSendRef.current.get(conversation.id);
+    if (!captured) return;
+    void handleSend(captured.content, captured.attachment, captured);
   };
 
   const handleModelChange = (model: string) => {

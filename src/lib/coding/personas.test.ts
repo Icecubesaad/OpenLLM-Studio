@@ -16,11 +16,80 @@ import {
   type AgentPersona,
 } from './personas';
 
-// ── Mock the tauri invoke bridge ──
+// ── Module-level mocks ────────────────────────────────────────────────────────
+// Vitest lifts vi.mock factories above imports, so every value a factory
+// closes over must come from vi.hoisted at module scope — never from inside a
+// describe block.
 const invokeMock = vi.hoisted(() => vi.fn(async () => null));
+const agentLog = vi.hoisted(() => vi.fn(async () => {}));
+const logFlow = vi.hoisted(() => vi.fn());
+const codingAgentChat = vi.hoisted(() =>
+  vi.fn(async () => ({
+    content: 'Completing now',
+    tool_calls: [
+      {
+        id: 'tc-1',
+        type: 'function',
+        function: {
+          name: 'attempt_completion',
+          arguments: JSON.stringify({ summary: 'done' }),
+        },
+      },
+    ],
+    finish_reason: 'stop',
+  })),
+);
+const getAgentBrain = vi.hoisted(() =>
+  vi.fn(() => ({
+    onSessionStart: vi.fn(async () => {}),
+    onSessionEnd: vi.fn(async () => {}),
+    beforeModelCall: vi.fn((_s: unknown) => ({})),
+    afterToolBatch: vi.fn(async () => {}),
+    getStuckRecovery: vi.fn(() => null),
+    clearRecoverableSnapshot: vi.fn(),
+    crashHandler: { capture: vi.fn() },
+    getRecoverableSnapshot: vi.fn(() => null),
+    wrapLlmCall: vi.fn((fn: () => unknown) => fn()),
+    performance: {
+      beginTask: vi.fn(),
+      recordStep: vi.fn(),
+      recordEdit: vi.fn(),
+      recordError: vi.fn(),
+      endTask: vi.fn(),
+    },
+  })),
+);
+
 vi.mock('../tauriInvoke', () => ({
   invoke: invokeMock,
 }));
+// Mirror the tauri mock shape used by agentRunner.test.ts so the runner's
+// imports resolve; codingAgentChat completes on the first tool call.
+vi.mock('./tauri', () => ({
+  codingAgentChat,
+  agentLog,
+  logFlow,
+  readWorkspaceFile: vi.fn(),
+  listWorkspaceFiles: vi.fn(),
+  createAgentSession: vi.fn(),
+  listAgentSessions: vi.fn(async () => []),
+  getAgentMessages: vi.fn(async () => []),
+  saveAgentMessage: vi.fn(async () => ({})),
+  globSearch: vi.fn(),
+  lspDocumentSymbols: vi.fn(),
+  loadPermissions: vi.fn(() => ({
+    write_file: 'allow',
+    edit_file: 'allow',
+    read_file: 'allow',
+    run_command: 'allow',
+    attempt_completion: 'allow',
+    todowrite: 'allow',
+  })),
+}));
+vi.mock('./agentBrain', async () => {
+  const actual = await vi.importActual<typeof import('./agentBrain')>('./agentBrain');
+  return { ...actual, getAgentBrain };
+});
 
 const makePersona = (overrides: Partial<AgentPersona> = {}): AgentPersona => ({
   id: 'p1',
@@ -107,77 +176,9 @@ describe('persona store (get_personas / save_personas)', () => {
 });
 
 describe('AgentRunner persona injection', () => {
-  // Mirror the tauri mock shape used by agentRunner.test.ts so the runner's
-  // imports resolve; codingAgentChat completes on the first tool call.
-  const agentLog = vi.hoisted(() => vi.fn(async () => {}));
-  const logFlow = vi.hoisted(() => vi.fn());
-  const getAgentBrain = vi.hoisted(() =>
-    vi.fn(() => ({
-      onSessionStart: vi.fn(async () => {}),
-      onSessionEnd: vi.fn(async () => {}),
-      beforeModelCall: vi.fn((_s: unknown) => ({})),
-      afterToolBatch: vi.fn(async () => {}),
-      getStuckRecovery: vi.fn(() => null),
-      clearRecoverableSnapshot: vi.fn(),
-      crashHandler: { capture: vi.fn() },
-      getRecoverableSnapshot: vi.fn(() => null),
-      wrapLlmCall: vi.fn((fn: () => unknown) => fn()),
-      performance: {
-        beginTask: vi.fn(),
-        recordStep: vi.fn(),
-        recordEdit: vi.fn(),
-        recordError: vi.fn(),
-        endTask: vi.fn(),
-      },
-    })),
-  );
-  vi.mock('./tauri', () => ({
-    codingAgentChat,
-    agentLog,
-    logFlow,
-    readWorkspaceFile: vi.fn(),
-    listWorkspaceFiles: vi.fn(),
-    createAgentSession: vi.fn(),
-    listAgentSessions: vi.fn(async () => []),
-    getAgentMessages: vi.fn(async () => []),
-    saveAgentMessage: vi.fn(async () => ({})),
-    globSearch: vi.fn(),
-    lspDocumentSymbols: vi.fn(),
-    loadPermissions: vi.fn(() => ({
-      write_file: 'allow',
-      edit_file: 'allow',
-      read_file: 'allow',
-      run_command: 'allow',
-      attempt_completion: 'allow',
-      todowrite: 'allow',
-    })),
-  }));
-  vi.mock('./agentBrain', async () => {
-    const actual = await vi.importActual<typeof import('./agentBrain')>('./agentBrain');
-    return { ...actual, getAgentBrain };
-  });
-
-  const codingAgentChat = vi.hoisted(() =>
-    vi.fn(async () => ({
-      content: 'Completing now',
-      tool_calls: [
-        {
-          id: 'tc-1',
-          type: 'function',
-          function: {
-            name: 'attempt_completion',
-            arguments: JSON.stringify({ summary: 'done' }),
-          },
-        },
-      ],
-      finish_reason: 'stop',
-    })),
-  );
-
   it('prepends persona systemPromptExtra to the cached system prompt', async () => {
-    // The vi.mock factories at the top of this describe block already mock
-    // ./tauri (codingAgentChat) and ./agentBrain. Mock only prompts here and
-    // import the runner — no doMock needed (doMock after import has no effect).
+    // ./tauri and ./agentBrain are mocked at module scope above. Only prompts
+    // is mocked here, before the dynamic import of the runner below.
     vi.doMock('./prompts', () => ({
       getSystemPromptForModel: vi.fn(() => 'BASE PROMPT'),
     }));

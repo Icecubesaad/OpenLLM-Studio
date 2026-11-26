@@ -3,6 +3,7 @@ import { useHardwareInfo } from '../hooks/useHardwareInfo';
 import { downloadHfModel, getHfModelFiles, getModelRecommendations, listenToDownloadProgress, listenToWizardStatus } from '../lib/tauri';
 import type { DownloadProgress } from '../lib/tauri';
 import type { HfModelFile } from '../lib/types';
+import { memoryBudget } from '../lib/machineFit';
 import { useAppStore } from '../store/appStore';
 import { LoadingSpinner } from './LoadingSpinner';
 
@@ -60,8 +61,10 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
     agents: 'Tool use and autonomous tasks',
   };
 
+  // Fit warnings must use the same memory budget as the rest of the app: a
+  // machine with VRAM can hold a model far larger than its free system RAM.
   const availableMemory = useMemo(
-    () => hardwareInfo ? (hardwareInfo.usable_ram_gb ?? hardwareInfo.ram_gb) : 8,
+    () => hardwareInfo ? memoryBudget(hardwareInfo).gb : 8,
     [hardwareInfo],
   );
 
@@ -122,17 +125,32 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
   }, [step, selectedModel, hfToken]);
 
   useEffect(() => {
+    let cancelled = false;
     let unlisten: (() => void) | undefined;
     listenToDownloadProgress((progress) => setDownloadProgress(progress))
-      .then((fn) => { unlisten = fn; });
-    return () => { unlisten?.(); };
+      .then((fn) => {
+        // The listener promise can resolve after unmount; detach immediately.
+        if (cancelled) { fn(); return; }
+        unlisten = fn;
+      });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
     let unlisten: (() => void) | undefined;
     listenToWizardStatus((status) => setWizardStage(status))
-      .then((fn) => { unlisten = fn; });
-    return () => { unlisten?.(); };
+      .then((fn) => {
+        if (cancelled) { fn(); return; }
+        unlisten = fn;
+      });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
   }, []);
 
   useEffect(() => {

@@ -73,6 +73,42 @@ function dayKey(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
+function num(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
+
+/** The same array/row guards as DashboardPage: malformed IPC never reaches
+ *  `byModel.some`, spreads or the daily series builders. */
+function asModels(value: unknown): UsageByModel[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((row): row is UsageByModel =>
+      Boolean(row) && typeof row === 'object' && !Array.isArray(row)
+        && typeof (row as UsageByModel).model_name === 'string')
+    .map((row) => ({
+      model_name: row.model_name,
+      completions: num(row.completions),
+      total_tokens: num(row.total_tokens),
+      total_cost_cents: num(row.total_cost_cents),
+    }));
+}
+
+function asTurns(value: unknown): UsageRecentRecord[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((row): row is UsageRecentRecord =>
+      Boolean(row) && typeof row === 'object' && !Array.isArray(row)
+        && typeof (row as UsageRecentRecord).created_at === 'string')
+    .map((row) => ({
+      model_name: typeof row.model_name === 'string' ? row.model_name : '',
+      completion_tokens: num(row.completion_tokens),
+      duration_ms: typeof row.duration_ms === 'number' && Number.isFinite(row.duration_ms)
+        ? row.duration_ms
+        : null,
+      created_at: row.created_at,
+    }));
+}
+
 /** Average generation throughput across recorded turns (tok/s). */
 function tokensPerSecond(stats: UsageStats): number {
   if (stats.total_duration_ms <= 0) return 0;
@@ -239,8 +275,8 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
         ]);
         if (cancelled) return;
         setStats(stats);
-        setByModel(byModel);
-        setRecent(recent);
+        setByModel(asModels(byModel));
+        setRecent(asTurns(recent));
         setError(null);
       } catch (err) {
         if (!cancelled) {
@@ -386,22 +422,20 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
       })
       .sort((a, b) => a.date.getTime() - b.date.getTime());
     const anchor = recordedDays.length > 0 ? recordedDays[recordedDays.length - 1].date : new Date();
-    const days = recordedDays.slice(-rangeDays);
+    // A real calendar window ending at the newest recorded day, not just the
+    // last N records: a sparse feed must not stretch "7 days" over months.
+    const windowStart = new Date(anchor);
+    windowStart.setDate(anchor.getDate() - (rangeDays - 1));
+    const days = recordedDays.filter((day) => day.date >= windowStart);
     const lastDay = days[days.length - 1];
     const prevDay = days[days.length - 2];
 
-    // Every delta below is derived from this feed. The recent records carry
-    // completion tokens only, so prompt-token history genuinely does not
-    // exist and that card carries an explicit "no prior period" note.
-    // Each KPI derives its own delta from its own series. The recent feed
-    // carries completion tokens only, so token and generated deltas are
-    // computed separately but legitimately agree, with no shared constant.
-    const tokenDelta = deltaFromDays(lastDay?.total, prevDay?.total, TOKEN_DELTA_TITLE);
+    // Every delta below is derived from this feed. Total tokens (prompt +
+    // generated) cannot be compared: recent records carry completion tokens
+    // only, so that card carries an explicit "no prior period" note. The
+    // generated-token delta comes from the same window as the visible chart.
     const turnDelta = deltaFromDays(lastDay?.turns, prevDay?.turns, DAY_DELTA_TITLE);
-    const generatedDelta = deltaFromDays(
-      generatedByDay[generatedByDay.length - 1], generatedByDay[generatedByDay.length - 2],
-      TOKEN_DELTA_TITLE,
-    );
+    const generatedDelta = deltaFromDays(lastDay?.total, prevDay?.total, TOKEN_DELTA_TITLE);
     const speedDelta = deltaFromDays(
       dailyTps[dailyTps.length - 1], dailyTps[dailyTps.length - 2], SPEED_DELTA_TITLE,
     );
@@ -505,11 +539,11 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
             {
               label: 'Total tokens',
               value: fmtCompact(stats.total_tokens),
-              // The recorded feed exposes completion tokens per turn only.
-              sparkLabel: 'Recorded token trend',
+              // The spark is strictly generated tokens; the feed has no prompt
+              // history, so this KPI has no comparable prior period.
+              sparkLabel: 'Recorded generated tokens by day',
               spark: days.map((day) => day.total),
-              delta: tokenDelta,
-              note: tokenDelta ? undefined : 'no prior period',
+              note: 'no prior period',
             },
             {
               label: 'Total turns',

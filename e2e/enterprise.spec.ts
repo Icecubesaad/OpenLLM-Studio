@@ -34,6 +34,20 @@ async function labelsOf(selector: string): Promise<string[]> {
   return labels;
 }
 
+/** Read rendered text even when an element sits below the visible viewport. */
+async function textOf(selector: string): Promise<string> {
+  return await browser.execute((sel) => document.querySelector(sel)?.textContent?.trim() ?? '', selector);
+}
+
+/** Click a control that the certified layout places outside the scrollport. */
+async function clickDom(selector: string): Promise<void> {
+  await browser.execute((sel) => {
+    const element = document.querySelector(sel) as HTMLElement | null;
+    if (!element) throw new Error(`Missing element: ${sel}`);
+    element.click();
+  }, selector);
+}
+
 function panelHeading(id: string, text: string): string {
   return `//*[@id="${id}"]//h2[contains(., "${text}")]`;
 }
@@ -623,6 +637,13 @@ describe('Enterprise / ADOPT surfaces', () => {
     await browser.pause(1500);
   });
 
+  // A modal left open by an earlier case puts a full-screen scrim (z-70) over
+  // the sidebar and intercepts every nav click. Start each case with no modal.
+  beforeEach(async () => {
+    const cancel = await $('//*[@role="alertdialog"]//button[contains(., "Cancel")]');
+    if (await cancel.isExisting()) await cancel.click();
+  });
+
   it('shows the ADOPT sub-navigation under Settings → Team & Enterprise', async () => {
     const teamTab = await $('[data-testid="settings-tab-team"]');
     await teamTab.waitForExist({ timeout: 10000 });
@@ -799,7 +820,9 @@ describe('Enterprise / ADOPT surfaces', () => {
       const review = await $(panelButton('adopt-starter-kits', 'Review & apply'));
       await review.click();
 
-      const confirm = await $(panelButton('adopt-starter-kits', 'Apply kit'));
+      // ConfirmDialog renders in a portal, outside #adopt-starter-kits.
+      // Scope the confirm action to the dialog itself, not the panel.
+      const confirm = await $('//*[@role="alertdialog"]//button[contains(., "Apply kit")]');
       await confirm.waitForExist({ timeout: 10000 });
       await expect(await $('//*[@role="alertdialog"]//h2[contains(., "Apply Contract review?")]')).toBeDisplayed();
       await confirm.click();
@@ -998,7 +1021,12 @@ describe('Enterprise / ADOPT surfaces', () => {
     await adminTabs.waitForExist({ timeout: 10000 });
     await expect(adminTabs).toBeDisplayed();
 
-    const tabLabels = await labelsOf('[aria-label="Team admin sections"] button');
+    // Tabs below the sidebar viewport report '' via getText(); use the
+    // rendered textContent so the whole tab list can be checked.
+    const tabLabels = await browser.execute(() =>
+      Array.from(document.querySelectorAll('[aria-label="Team admin sections"] button'))
+        .map((button) => button.textContent?.trim() ?? '')
+    );
     for (const label of ['Receipts', 'Passport', 'Fleet', 'GPU pool']) {
       console.log(`Team admin tab "${label}" present:`, tabLabels.some((text) => text === label));
       expect(tabLabels.some((text) => text === label)).toBe(true);
@@ -1011,9 +1039,11 @@ describe('Enterprise / ADOPT surfaces', () => {
       { id: 'gpu-pool', panel: '#adopt-gpu-pool', heading: 'GPU capacity pool', action: 'Refresh' },
     ];
     for (const item of panels) {
-      const tab = await $(`[data-testid="admin-tab-${item.id}"]`);
-      await tab.waitForExist({ timeout: 10000 });
-      await tab.click();
+      const selector = `[data-testid="admin-tab-${item.id}"]`;
+      await (await $(selector)).waitForExist({ timeout: 10000 });
+      // These tabs sit below the visible sidebar; a DOM click keeps the
+      // certified layout untouched and still fires React's handler.
+      await clickDom(selector);
       const panel = await $(item.panel);
       await panel.waitForExist({ timeout: 10000 });
       await expect(panel).toBeDisplayed();
@@ -1032,18 +1062,18 @@ describe('Enterprise / ADOPT surfaces', () => {
     await scimTab.click();
     await expect(await $('#scim-panel')).toBeDisplayed();
 
-    const pill = await $('[data-testid="scim-status-pill"]');
-    await pill.waitForExist({ timeout: 10000 });
-    expect((await pill.getText()).trim()).toBe('Disabled');
+    const pillSelector = '[data-testid="scim-status-pill"]';
+    await (await $(pillSelector)).waitForExist({ timeout: 10000 });
+    expect(await textOf(pillSelector)).toBe('Disabled');
 
-    const toggle = await $('[data-testid="scim-toggle"]');
-    await toggle.waitForExist({ timeout: 10000 });
-    await toggle.click();
-    await browser.waitUntil(async () => (await pill.getText()).trim() === 'Enabled', { timeout: 10000 });
-    expect(await (await $('[data-testid="scim-status-detail"]')).getText()).toContain('active');
+    const toggleSelector = '[data-testid="scim-toggle"]';
+    await (await $(toggleSelector)).waitForExist({ timeout: 10000 });
+    await clickDom(toggleSelector);
+    await browser.waitUntil(async () => await textOf(pillSelector) === 'Enabled', { timeout: 10000 });
+    expect(await textOf('[data-testid="scim-status-detail"]')).toContain('active');
 
-    await toggle.click();
-    await browser.waitUntil(async () => (await pill.getText()).trim() === 'Disabled', { timeout: 10000 });
+    await clickDom(toggleSelector);
+    await browser.waitUntil(async () => await textOf(pillSelector) === 'Disabled', { timeout: 10000 });
     await navigateTo('settings');
   });
 

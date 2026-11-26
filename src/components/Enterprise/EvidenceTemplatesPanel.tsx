@@ -1,10 +1,16 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  evidenceRetentionPolicy,
+  evidenceScheduleExport,
+  evidenceScheduledList,
+  evidenceSetRetentionPolicy,
   listEvidenceTemplates,
   renderEvidenceTemplate,
   saveEvidenceTemplate,
   selectEvidenceTemplate,
   selectedEvidenceTemplate,
+  type EvidenceExportScheduleView,
+  type EvidenceRetentionPolicyView,
   type EvidenceTemplateView,
   type RenderedEvidenceTemplateView,
 } from '../../lib/enterpriseIpc';
@@ -14,9 +20,13 @@ import {
   LoadingRows,
   Notice,
   Section,
+  Select,
+  SettingsGroup,
+  SettingsRow,
   StatusPill,
   TextArea,
   TextInput,
+  Toggle,
   errorMessage,
 } from '../settings/SettingsKit';
 import { RawErrorDetail, presentBackendError } from './ReceiptsPanel';
@@ -79,6 +89,8 @@ function validateSectionsJson(text: string): string | null {
   return null;
 }
 
+const EXPORT_FORMATS = ['json', 'csv', 'pdf', 'trace'];
+
 /** Author, save, render and activate custom SOC 2 evidence templates. */
 export function EvidenceTemplatesPanel() {
   const [templates, setTemplates] = useState<EvidenceTemplateView[] | null>(null);
@@ -100,12 +112,29 @@ export function EvidenceTemplatesPanel() {
   const [renderError, setRenderError] = useState<string | null>(null);
   const [selecting, setSelecting] = useState(false);
 
+  const [schedules, setSchedules] = useState<EvidenceExportScheduleView[] | null>(null);
+  const [scheduleError, setScheduleError] = useState<string | null>(null);
+  const [scheduleNotice, setScheduleNotice] = useState<string | null>(null);
+  const [scheduling, setScheduling] = useState(false);
+  const [format, setFormat] = useState(EXPORT_FORMATS[0]);
+  const [intervalHours, setIntervalHours] = useState(24);
+  const [recipient, setRecipient] = useState('');
+
+  const [retention, setRetention] = useState<EvidenceRetentionPolicyView | null>(null);
+  const [lastApplied, setLastApplied] = useState<EvidenceRetentionPolicyView | null>(null);
+  const [months, setMonths] = useState(6);
+  const [legalHold, setLegalHold] = useState(false);
+  const [retentionBusy, setRetentionBusy] = useState(false);
+  const [retentionError, setRetentionError] = useState<string | null>(null);
+
   const reload = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
-    const [listResult, selectedResult] = await Promise.allSettled([
+    const [listResult, selectedResult, scheduleResult, retentionResult] = await Promise.allSettled([
       listEvidenceTemplates(),
       selectedEvidenceTemplate(),
+      evidenceScheduledList(),
+      evidenceRetentionPolicy(),
     ]);
     if (listResult.status === 'fulfilled') {
       setTemplates(listResult.value);
@@ -116,6 +145,14 @@ export function EvidenceTemplatesPanel() {
     if (selectedResult.status === 'fulfilled') {
       setActiveId(selectedResult.value?.id ?? null);
     }
+    if (scheduleResult.status === 'fulfilled') {
+      setSchedules(scheduleResult.value);
+      setScheduleError(null);
+    } else {
+      setScheduleError(errorMessage(scheduleResult.reason));
+    }
+    // The shipped backend has no read command; null is an explicit gap, not a default.
+    setRetention(retentionResult.status === 'fulfilled' ? retentionResult.value : null);
     setLoading(false);
   }, []);
 
@@ -225,6 +262,39 @@ export function EvidenceTemplatesPanel() {
     }
   };
 
+  const handleSchedule = async () => {
+    const target = recipient.trim();
+    if (!target || !Number.isInteger(intervalHours) || intervalHours < 1 || intervalHours > 8760) return;
+    setScheduling(true);
+    setScheduleError(null);
+    setScheduleNotice(null);
+    try {
+      const created = await evidenceScheduleExport({ format, intervalHours, recipient: target });
+      setScheduleNotice(`Scheduled ${created.format} export every ${created.intervalHours} hours for ${created.recipient}.`);
+      setRecipient('');
+      await reload();
+    } catch (e) {
+      setScheduleError(errorMessage(e));
+    } finally {
+      setScheduling(false);
+    }
+  };
+
+  const handleRetention = async () => {
+    if (!Number.isInteger(months) || months < 6) return;
+    setRetentionBusy(true);
+    setRetentionError(null);
+    try {
+      setLastApplied(await evidenceSetRetentionPolicy({ months, legalHold }));
+    } catch (e) {
+      setRetentionError(errorMessage(e));
+    } finally {
+      setRetentionBusy(false);
+    }
+  };
+
+  const intervalInvalid = !Number.isInteger(intervalHours) || intervalHours < 1 || intervalHours > 8760;
+  const retentionInvalid = !Number.isInteger(months) || months < 6;
   const errorView = loadError ? presentBackendError(loadError) : null;
 
   return (
@@ -461,6 +531,144 @@ export function EvidenceTemplatesPanel() {
           </div>
         </div>
       )}
+
+      <div className="mt-8">
+        <h3 className="mb-3 text-[14px] font-semibold text-ink">Scheduled exports</h3>
+        <Notice tone="info" title="Local schedules only">
+          A schedule records an export intent on this device; nothing is delivered over the network. New schedules start enabled — this build has no command to pause or resume one.
+        </Notice>
+        {scheduleNotice && (
+          <div className="mt-3">
+            <Notice tone="ok">{scheduleNotice}</Notice>
+          </div>
+        )}
+        {scheduleError && (
+          <div className="mt-3">
+            <Notice tone="danger" title="Couldn’t schedule the export">{scheduleError}</Notice>
+          </div>
+        )}
+        <div className="mt-4">
+          <SettingsGroup>
+            {(schedules ?? []).length === 0 ? (
+              <SettingsRow title="No exports scheduled" description="Add a schedule below to record an export cadence for this device." />
+            ) : (
+              (schedules ?? []).map((row) => (
+                <SettingsRow
+                  key={row.id}
+                  title={`${row.format} every ${row.intervalHours} hours`}
+                  description={`${row.recipient} · ${row.createdBy || 'local'} · ${row.createdAt || 'unknown date'}`}
+                >
+                  <StatusPill tone={row.enabled ? 'ok' : undefined}>{row.enabled ? 'Enabled' : 'Paused'}</StatusPill>
+                </SettingsRow>
+              ))
+            )}
+          </SettingsGroup>
+        </div>
+        <div className="mt-4 grid gap-4 md:grid-cols-3">
+          <Field label="Format" htmlFor="evidence-schedule-format">
+            <Select
+              id="evidence-schedule-format"
+              data-testid="evidence-schedule-format"
+              value={format}
+              onChange={(e) => setFormat(e.target.value)}
+              className="w-full"
+            >
+              {EXPORT_FORMATS.map((option) => (
+                <option key={option} value={option}>{option}</option>
+              ))}
+            </Select>
+          </Field>
+          <Field label="Every (hours)" htmlFor="evidence-schedule-hours" error={intervalInvalid ? 'Use between 1 and 8760 hours.' : null}>
+            <TextInput
+              id="evidence-schedule-hours"
+              data-testid="evidence-schedule-hours"
+              type="number"
+              min={1}
+              max={8760}
+              value={intervalHours}
+              onChange={(e) => setIntervalHours(Math.trunc(Number(e.target.value)) || 0)}
+              aria-invalid={intervalInvalid ? true : undefined}
+            />
+          </Field>
+          <Field label="Recipient" htmlFor="evidence-schedule-recipient" hint="Who the recorded export is for; no email is sent.">
+            <TextInput
+              id="evidence-schedule-recipient"
+              data-testid="evidence-schedule-recipient"
+              value={recipient}
+              onChange={(e) => setRecipient(e.target.value)}
+              placeholder="auditor@example.com"
+              spellCheck={false}
+            />
+          </Field>
+        </div>
+        <div className="mt-3">
+          <Button
+            variant="primary"
+            data-testid="evidence-schedule-create"
+            onClick={() => void handleSchedule()}
+            disabled={!recipient.trim() || intervalInvalid}
+            loading={scheduling}
+          >
+            Add schedule
+          </Button>
+        </div>
+      </div>
+
+      <div className="mt-8">
+        <h3 className="mb-3 text-[14px] font-semibold text-ink">Retention policy</h3>
+        {retention ? (
+          <SettingsGroup>
+            <SettingsRow title="Retention floor"><span className="font-mono text-[12px] text-ink-soft">{retention.months} months</span></SettingsRow>
+            <SettingsRow title="Legal hold"><StatusPill tone={retention.legalHold ? 'ok' : undefined}>{retention.legalHold ? 'Active' : 'Not active'}</StatusPill></SettingsRow>
+            <SettingsRow title="Last updated"><span className="font-mono text-[12px] text-ink-soft">{retention.updatedAt || '—'}</span></SettingsRow>
+          </SettingsGroup>
+        ) : (
+          <Notice tone="warn" title="Current retention policy not measured yet">
+            The backend exposes retention as a setter only; there is no command to read the saved value. The value below is what you choose to apply, not a reading from this device.
+          </Notice>
+        )}
+        <div className="mt-4">
+          <SettingsGroup>
+            <SettingsRow title="Keep evidence for" labelFor="evidence-retention-months" description="Months of evidence to retain. The backend refuses to shorten an existing policy.">
+              <TextInput
+                id="evidence-retention-months"
+                data-testid="evidence-retention-months"
+                type="number"
+                min={6}
+                value={months}
+                onChange={(e) => setMonths(Math.trunc(Number(e.target.value)) || 0)}
+                aria-invalid={retentionInvalid ? true : undefined}
+                className="w-24 text-right font-mono tabular-nums"
+              />
+              <span className="text-[13px] text-ink-muted">months</span>
+            </SettingsRow>
+            <SettingsRow title="Legal hold" labelFor="evidence-retention-hold" description="Keeps evidence even when its retention window ends.">
+              <Toggle id="evidence-retention-hold" label="Legal hold" checked={legalHold} onChange={setLegalHold} />
+            </SettingsRow>
+          </SettingsGroup>
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <Button
+            variant="primary"
+            data-testid="evidence-retention-save"
+            onClick={() => void handleRetention()}
+            disabled={retentionInvalid}
+            loading={retentionBusy}
+          >
+            Apply retention policy
+          </Button>
+          {lastApplied && (
+            <span role="status" className="text-[12.5px] text-ink-muted">
+              Last applied: {lastApplied.months} months, legal hold {lastApplied.legalHold ? 'active' : 'off'} by {lastApplied.updatedBy || 'local'}.
+            </span>
+          )}
+        </div>
+        {retentionError && (
+          <div className="mt-3">
+            <Notice tone="danger" title="Couldn’t apply the retention policy">{retentionError}</Notice>
+          </div>
+        )}
+      </div>
     </Section>
   );
 }

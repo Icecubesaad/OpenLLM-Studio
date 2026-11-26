@@ -35,12 +35,15 @@ export function markOnboardingDone(): void {
 /** Lets the Models page open its guided setup after onboarding hands off. */
 export const OPEN_WIZARD_FLAG = 'openllm:open-wizard';
 
+export type OnboardingProviderId = 'openrouter' | 'claude' | 'openai';
+
 interface OnboardingProps {
   onFinished: () => void;
-  hasProviderKey: boolean;
+  /** Provider ids that already have a saved key in secure storage. */
+  savedProviderKeys: ReadonlyArray<OnboardingProviderId>;
 }
 
-type ProviderId = 'openrouter' | 'claude' | 'openai';
+type ProviderId = OnboardingProviderId;
 type Path = 'provider' | 'local';
 type Step = 0 | 1 | 2;
 
@@ -90,7 +93,7 @@ const H1_BASE = 'font-display text-ink outline-none';
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-export function Onboarding({ onFinished, hasProviderKey }: OnboardingProps) {
+export function Onboarding({ onFinished, savedProviderKeys }: OnboardingProps) {
   const setOpenRouterApiKey = useAppStore((s) => s.setOpenRouterApiKey);
   const setClaudeApiKey = useAppStore((s) => s.setClaudeApiKey);
   const setOpenAiApiKey = useAppStore((s) => s.setOpenAiApiKey);
@@ -100,10 +103,15 @@ export function Onboarding({ onFinished, hasProviderKey }: OnboardingProps) {
 
   const [step, setStep] = useState<Step>(0);
   const [path, setPath] = useState<Path | null>(null);
-  const [provider, setProvider] = useState<ProviderId>('openrouter');
+  const [provider, setProvider] = useState<ProviderId>(savedProviderKeys[0] ?? 'openrouter');
   const [providerKey, setProviderKey] = useState('');
+  // Seed from the actual keys in the vault: a saved Claude or OpenAI key must
+  // be shown under that provider, never mislabelled as OpenRouter.
   const [saved, setSaved] = useState<Partial<Record<ProviderId, 'verified' | 'unverified'>>>(
-    () => (hasProviderKey ? { openrouter: 'verified' } : {}),
+    () => savedProviderKeys.reduce<Partial<Record<ProviderId, 'verified' | 'unverified'>>>(
+      (acc, id) => { acc[id] = 'verified'; return acc; },
+      {},
+    ),
   );
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);

@@ -165,7 +165,12 @@ describe('Personas & four-family metrics', () => {
     await teamNav.click();
     await (await $('[role="tablist"][aria-label="Team admin sections"]')).waitForExist({ timeout: 15000 });
 
-    const labels = await labelsOf('[aria-label="Team admin sections"] button');
+    // The admin sidebar scrolls: getText() returns '' for tabs below the
+    // viewport, so read the rendered textContent for this full-list check.
+    const labels = await browser.execute(() =>
+      Array.from(document.querySelectorAll('[aria-label="Team admin sections"] button'))
+        .map((button) => button.textContent?.trim() ?? '')
+    );
     expect(labels).toContain('Metrics');
     expect(labels).toContain('Personas');
     for (const label of ['Dashboard', 'Members', 'Receipts', 'Host and policy']) {
