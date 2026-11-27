@@ -15,7 +15,7 @@
 export const SETTINGS_TAB_HANDOFF_KEY = 'openllm-settings-tab';
 
 /** sessionStorage key used to open a specific ADOPT sub-section under Settings → Team & Enterprise.
- *  SettingsPage, CommandPalette and ProofRail still mirror this literal; keep all copies in sync. */
+ *  Shared by SettingsPage, CommandPalette, ProofRail and TeamAdminPage. */
 export const SETTINGS_ADOPT_HANDOFF_KEY = 'openllm-settings-adopt-section';
 
 export type PlanTier = 'free' | 'pro' | 'team' | 'enterprise';

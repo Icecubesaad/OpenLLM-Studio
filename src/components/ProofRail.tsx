@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { verifyAuditChain } from '../lib/tauri';
-import { SETTINGS_TAB_HANDOFF_KEY } from '../lib/licenseState';
+import { SETTINGS_TAB_HANDOFF_KEY, SETTINGS_ADOPT_HANDOFF_KEY } from '../lib/licenseState';
 
 /** Mirrored from SettingsPage.tsx — the ADOPT sub-section to land on. */
-const SETTINGS_ADOPT_HANDOFF_KEY = 'openllm-settings-adopt-section';
 
 type RailState = { checked: number; valid: boolean; signatureValid: boolean; rootHash: string | null; error: string | null };
 

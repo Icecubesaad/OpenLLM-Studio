@@ -36,7 +36,7 @@ import { useHardwareInfo } from '../hooks/useHardwareInfo';
 import { useOptimizationSettings } from '../hooks/useOptimizationSettings';
 import { useHfToken } from '../hooks/useHfToken';
 import { loadEnforcement, type Enforcement } from '../lib/enterpriseIpc';
-import { SETTINGS_TAB_HANDOFF_KEY } from '../lib/licenseState';
+import { SETTINGS_TAB_HANDOFF_KEY, SETTINGS_ADOPT_HANDOFF_KEY } from '../lib/licenseState';
 import { APP_VERSION } from '../lib/release';
 import { useAppStore } from '../store/appStore';
 import type { OptimizationSettings } from '../lib/types';
@@ -63,7 +63,6 @@ type AdoptSection = 'health' | 'receipts' | 'passport' | 'setup' | 'readiness' |
 
 /** One-shot handoff for the ADOPT sub-section, set beside SETTINGS_TAB_HANDOFF_KEY.
  *  Mirrored by the pages/commands that link into a specific section. */
-export const SETTINGS_ADOPT_HANDOFF_KEY = 'openllm-settings-adopt-section';
 
 const ADOPT_SECTIONS: { id: AdoptSection; label: string }[] = [
   { id: 'health', label: 'Health' },

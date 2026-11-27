@@ -10,10 +10,9 @@ import {
 import { createPortal } from 'react-dom';
 import { useAppStore } from '../store/appStore';
 import { formatBytes } from '../lib/utils';
-import { SETTINGS_TAB_HANDOFF_KEY } from '../lib/licenseState';
+import { SETTINGS_TAB_HANDOFF_KEY, SETTINGS_ADOPT_HANDOFF_KEY } from '../lib/licenseState';
 
 /** Mirrored from SettingsPage.tsx — the ADOPT sub-section to land on. */
-const SETTINGS_ADOPT_HANDOFF_KEY = 'openllm-settings-adopt-section';
 
 /**
  * Global command palette (Ctrl/Cmd+K). Results are built from live app state,
