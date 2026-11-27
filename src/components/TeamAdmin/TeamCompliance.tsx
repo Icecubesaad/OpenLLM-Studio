@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from '../../lib/tauriInvoke';
 import { generateSoc2EvidencePackage } from '../../lib/tauri';
 import { downloadFile } from '../../lib/downloadFile';
 import { Button, Field, Notice, PageHeader, SettingsGroup, SettingsRow, TextInput, errorMessage } from '../settings/SettingsKit';

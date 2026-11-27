@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from '../../lib/tauriInvoke';
 import { listSharedInferenceEndpoints, saveSharedInferenceEndpoint, deleteSharedInferenceEndpoint, pushTeamEnforcement, getTeamEnforcement } from '../../lib/tauri';
 import { isValidHttpUrl } from '../../lib/enterpriseIpc';
 import type { SharedInferenceEndpoint, InferenceBackend } from '../../lib/types';

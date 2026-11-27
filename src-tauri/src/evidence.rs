@@ -253,9 +253,16 @@ pub struct PassportVerification {
     /// A passport without rows is reported as self-reported, never verified.
     #[serde(default)]
     pub chain_independently_verified: bool,
-    /// `pinned` when verification used the configured trust anchor.
+    /// `pinned` when verification used the configured trust anchor,
+    /// `self-attested` when no anchor exists, `unverifiable` when a configured
+    /// anchor was malformed/unreadable (never silently downgraded).
     #[serde(default)]
     pub trust: String,
+    /// Precise anchor state: `provided`, `pinned`, `not_configured`, or
+    /// `malformed: <reason>`. Consumers must read this, not infer it from
+    /// `trust` alone.
+    #[serde(default)]
+    pub anchor_status: String,
     /// Whether the passport carried a real SBOM. `valid` only reports
     /// cryptographic integrity; check this before treating `sbom_hash` as
     /// evidence.
@@ -550,12 +557,13 @@ pub fn build_compliance_passport(db_path: &Path) -> Result<String, AppError> {
 
     // Real runtime facts. Each is covered by the signature below.
     let signature_trust = crate::signature_trust::trust_level().to_string();
-    let egress_policy = serde_json::to_value(egress::get_egress_policy())?;
+    // Real egress snapshot from the enforced policy engine. An empty
+    // `open_ports` array would be a fabricated claim: the app has no listener
+    // port inventory API, so report `null` with an explicit reason instead.
+    let egress_snapshot = egress::egress_snapshot();
+    let egress_policy = serde_json::to_value(&egress_snapshot)?;
     let installed_models = installed_model_names(db_path);
-    let egress_enabled = egress_policy
-        .get("enabled")
-        .and_then(|value| value.as_bool())
-        .unwrap_or(false);
+    let egress_enabled = egress_snapshot.enabled;
 
     let mut passport = CompliancePassport {
         generated_at: chrono::Utc::now().to_rfc3339(),
@@ -582,7 +590,18 @@ pub fn build_compliance_passport(db_path: &Path) -> Result<String, AppError> {
                         .map(Vec::len)
                         .unwrap_or(0),
                 }),
-                "open_ports": []
+                // No listener-port inventory is exposed by this runtime. A
+                // hard-coded [] would be fabricated evidence, so keep it null
+                // and say why; the enforceable egress facts come from the
+                // real policy snapshot below.
+                "open_ports": Value::Null,
+                "open_ports_status": "unavailable",
+                "open_ports_reason": "The app has no listener-port inventory API; an empty array would be fabricated. Egress policy snapshot is recorded in egress_policy and posture.network.egress.",
+                "egress_snapshot": {
+                    "enabled": egress_snapshot.enabled,
+                    "deny_all": egress_snapshot.deny_all,
+                    "allowlist": egress_snapshot.allowlist,
+                }
             },
             "roster": compliance_reports::roster_summary(&conn),
         }),
@@ -714,8 +733,19 @@ pub fn verify_ledger_rows(
 /// field invalidates the passport. `audit_chain` from the generator is only
 /// compared against the recomputed result — it is never taken at face value.
 pub fn verify_passport(json: &str) -> Result<PassportVerification, AppError> {
-    let configured = crate::signature_trust::pinned_public_key_hex().ok();
-    verify_passport_with_anchor(json, configured.as_deref())
+    // Use the status-aware lookup: a present-but-malformed anchor is a trust
+    // configuration failure and must fail closed with an explicit reason,
+    // never degrade into a self-attested verdict.
+    let anchor = match crate::signature_trust::pinned_anchor_status() {
+        crate::signature_trust::AnchorStatus::Configured(hex) => Some(hex),
+        crate::signature_trust::AnchorStatus::NotConfigured { .. } => None,
+        crate::signature_trust::AnchorStatus::Malformed(error) => {
+            return Err(AppError::RuntimeError(format!(
+                "Cannot verify passport: pinned trust anchor is unusable: {error}"
+            )))
+        }
+    };
+    verify_passport_with_anchor(json, anchor.as_deref())
 }
 
 /// Portable form of [`verify_passport`] used by the standalone verifier.
@@ -766,18 +796,26 @@ pub fn verify_passport_with_anchor(
         }
     };
 
-    // P2 — pinned trust check. With no configured anchor we keep the original
-    // self-consistency verification and label the result accordingly.
-    let configured_trust = pinned_anchor
-        .map(str::to_string)
-        .or_else(|| crate::signature_trust::pinned_public_key_hex().ok());
-    let trust = if configured_trust.is_some() {
-        "pinned"
-    } else {
-        "self-attested"
-    }
-    .to_string();
-    let mut trust_ok = true;
+    // P2 — pinned trust check. An explicitly supplied anchor is authoritative;
+    // otherwise the process anchor is classified with `pinned_anchor_status`
+    // so a malformed anchor fails closed instead of masquerading as
+    // "self-attested" (which would be a false statement about trust).
+    let (configured_trust, trust, anchor_status) = match pinned_anchor {
+        Some(anchor) => (Some(anchor.to_string()), "pinned", "provided".to_string()),
+        None => match crate::signature_trust::pinned_anchor_status() {
+            crate::signature_trust::AnchorStatus::Configured(hex) => {
+                (Some(hex), "pinned", "pinned".to_string())
+            }
+            crate::signature_trust::AnchorStatus::NotConfigured { .. } => {
+                (None, "self-attested", "not_configured".to_string())
+            }
+            crate::signature_trust::AnchorStatus::Malformed(error) => {
+                reasons.push(format!("Pinned trust anchor is unusable: {error}"));
+                (None, "unverifiable", format!("malformed: {error}"))
+            }
+        },
+    };
+    let mut trust_ok = trust != "unverifiable";
     if let (Some(pinned), Some(sig), Some(digest)) = (
         configured_trust.as_ref(),
         signature.as_ref(),
@@ -924,7 +962,8 @@ pub fn verify_passport_with_anchor(
         signature_valid,
         chain_valid,
         chain_independently_verified,
-        trust,
+        trust: trust.to_string(),
+        anchor_status,
         sbom_generated: sbom_is_evidence,
         reasons,
     })
@@ -1370,13 +1409,23 @@ pub fn verify_passport_pdf(path: &Path) -> Result<PdfVerification, AppError> {
     }
 
     let trust = crate::signature_trust::trust_level().to_string();
-    if let Ok(pinned) = crate::signature_trust::pinned_public_key_hex() {
-        let manifest_digest = hex::decode(&manifest_hash).unwrap_or_default();
-        let payload_digest = hex::decode(&payload_hash).unwrap_or_default();
-        if !crate::signature_trust::verify_with_pinned_key(&pinned, signature, &manifest_digest)
-            || !crate::signature_trust::verify_with_pinned_key(&pinned, payload_signature, &payload_digest)
-        {
-            return Ok(pdf_invalid("PDF passport signer is not the pinned trust anchor"));
+    match crate::signature_trust::pinned_anchor_status() {
+        crate::signature_trust::AnchorStatus::Configured(pinned) => {
+            let manifest_digest = hex::decode(&manifest_hash).unwrap_or_default();
+            let payload_digest = hex::decode(&payload_hash).unwrap_or_default();
+            if !crate::signature_trust::verify_with_pinned_key(&pinned, signature, &manifest_digest)
+                || !crate::signature_trust::verify_with_pinned_key(&pinned, payload_signature, &payload_digest)
+            {
+                return Ok(pdf_invalid("PDF passport signer is not the pinned trust anchor"));
+            }
+        }
+        crate::signature_trust::AnchorStatus::NotConfigured { .. } => {}
+        crate::signature_trust::AnchorStatus::Malformed(error) => {
+            // Fail closed: a broken anchor is a configuration error, not a
+            // reason to silently accept a self-attested PDF.
+            return Ok(pdf_invalid(&format!(
+                "Pinned trust anchor is unusable: {error}"
+            )));
         }
     }
     if manifest.get("signature_trust").and_then(Value::as_str) != Some(trust.as_str()) {
@@ -1666,6 +1715,22 @@ fn ensure_product_tables(conn: &Connection) -> Result<(), String> {
     if !column_exists(conn, "evidence_export_schedules", "last_run_at") {
         conn.execute(
             "ALTER TABLE evidence_export_schedules ADD COLUMN last_run_at TEXT",
+            [],
+        )
+        .map_err(|e| format!("DB error: {e}"))?;
+    }
+    // Delivery retry state. A failed SIEM POST must be retried before the
+    // next full interval instead of waiting hours for the next scheduled run.
+    if !column_exists(conn, "evidence_export_schedules", "delivery_status") {
+        conn.execute(
+            "ALTER TABLE evidence_export_schedules ADD COLUMN delivery_status TEXT",
+            [],
+        )
+        .map_err(|e| format!("DB error: {e}"))?;
+    }
+    if !column_exists(conn, "evidence_export_schedules", "next_retry_at") {
+        conn.execute(
+            "ALTER TABLE evidence_export_schedules ADD COLUMN next_retry_at TEXT",
             [],
         )
         .map_err(|e| format!("DB error: {e}"))?;
@@ -2005,6 +2070,12 @@ pub struct DueEvidenceSchedule {
     pub created_by: String,
     pub created_at: String,
     pub last_run_at: Option<String>,
+    /// Outcome of the last attempted delivery (`local_file`, `sent`,
+    /// `failed`, `skipped`) or `None` for a schedule that never ran.
+    pub delivery_status: Option<String>,
+    /// Earlier retry time after a failed SIEM POST, independent of the full
+    /// interval derived from `last_run_at`.
+    pub next_retry_at: Option<String>,
 }
 
 /// Result of one claimed schedule run. Returned by the manual command and by
@@ -2023,6 +2094,10 @@ pub struct ScheduledEvidenceRun {
     /// accepted by the configured SIEM webhook. A failed webhook attempt stays
     /// `local_file` — the failure is recorded in an `evidence.delivered` receipt.
     pub delivery: String,
+    /// Persisted delivery status for this run.
+    pub delivery_status: String,
+    /// When a failed SIEM delivery will be retried, if applicable.
+    pub next_retry_at: Option<String>,
 }
 
 /// Due schedules, evaluated by SQLite so the claim transaction uses the exact
@@ -2031,11 +2106,13 @@ pub fn list_due_schedules(conn: &Connection) -> Result<Vec<DueEvidenceSchedule>,
     ensure_product_tables(conn)?;
     let mut stmt = conn
         .prepare(
-            "SELECT id, format, interval_hours, recipient, enabled, created_by, created_at, last_run_at \
+            "SELECT id, format, interval_hours, recipient, enabled, created_by, created_at, last_run_at, \
+                    delivery_status, next_retry_at \
              FROM evidence_export_schedules \
              WHERE enabled = 1 AND interval_hours >= 1 \
                AND (last_run_at IS NULL \
-                    OR (julianday(last_run_at) + (interval_hours / 24.0)) <= julianday('now')) \
+                    OR (julianday(last_run_at) + (interval_hours / 24.0)) <= julianday('now') \
+                    OR (next_retry_at IS NOT NULL AND julianday(next_retry_at) <= julianday('now'))) \
              ORDER BY created_at ASC, id ASC",
         )
         .map_err(|e| format!("DB error: {e}"))?;
@@ -2050,6 +2127,8 @@ pub fn list_due_schedules(conn: &Connection) -> Result<Vec<DueEvidenceSchedule>,
                 created_by: row.get(5)?,
                 created_at: row.get(6)?,
                 last_run_at: row.get(7)?,
+                delivery_status: row.get(8)?,
+                next_retry_at: row.get(9)?,
             })
         })
         .map_err(|e| format!("DB error: {e}"))?;
@@ -2192,7 +2271,8 @@ fn run_one_schedule(
                 "SELECT EXISTS(SELECT 1 FROM evidence_export_schedules \
                  WHERE id = ?1 AND enabled = 1 AND interval_hours >= 1 \
                    AND (last_run_at IS NULL \
-                        OR (julianday(last_run_at) + (interval_hours / 24.0)) <= julianday('now')))",
+                        OR (julianday(last_run_at) + (interval_hours / 24.0)) <= julianday('now') \
+                        OR (next_retry_at IS NOT NULL AND julianday(next_retry_at) <= julianday('now'))))",
                 params![&id],
                 |row| row.get::<_, i64>(0),
             )
@@ -2275,6 +2355,8 @@ fn run_one_schedule(
     // network error must not turn a generated local artifact into a false
     // delivery claim or a retry storm.
     let mut delivery = "local_file".to_string();
+    let mut delivery_status = "local_file".to_string();
+    let mut next_retry_at: Option<String> = None;
     if is_webhook_recipient(&schedule.recipient) {
         let payload = scheduled_delivery_payload(
             schedule,
@@ -2284,21 +2366,37 @@ fn run_one_schedule(
             bytes,
             &file,
         );
+        // A failed POST is retried at a fraction of the full interval (at
+        // least 5 minutes, at most 1 hour), not after the next full run.
+        let retry_at = || {
+            let minutes = (schedule.interval_hours.saturating_mul(60) / 4).clamp(5, 60);
+            (Utc::now() + chrono::Duration::minutes(minutes)).to_rfc3339()
+        };
         let outcome = match crate::it_admin::deliver_evidence_blocking(db_path, &payload) {
             Ok(result) if result.sent => {
                 delivery = "webhook".to_string();
+                delivery_status = "sent".to_string();
                 format!(
                     "outcome=sent status={} sha256={sha256} format={} bytes={bytes}",
                     result.status.unwrap_or_default(),
                     schedule.format
                 )
             }
-            Ok(result) => format!(
-                "outcome=failed status={} reason={} sha256={sha256}",
-                result.status.unwrap_or_default(),
-                result.reason.unwrap_or_else(|| "unknown".to_string())
-            ),
-            Err(error) => format!("outcome=skipped reason={error} sha256={sha256}"),
+            Ok(result) => {
+                delivery_status = "failed".to_string();
+                next_retry_at = Some(retry_at());
+                format!(
+                    "outcome=failed status={} reason={} sha256={sha256} next_retry_at={}",
+                    result.status.unwrap_or_default(),
+                    result.reason.unwrap_or_else(|| "unknown".to_string()),
+                    next_retry_at.as_deref().unwrap_or("none")
+                )
+            }
+            Err(error) => {
+                delivery_status = "skipped".to_string();
+                next_retry_at = Some(retry_at());
+                format!("outcome=skipped reason={error} sha256={sha256}")
+            }
         };
         // Delivery receipts are best-effort: the artifact and its generation
         // receipt are already durable. A ledger write failure must not undo a
@@ -2311,6 +2409,15 @@ fn run_one_schedule(
             Some(&id),
             &format!("delivery={delivery} recipient_recorded={} {outcome}", schedule.recipient),
         );
+        if let Err(error) = conn.execute(
+            "UPDATE evidence_export_schedules \
+             SET delivery_status = ?1, next_retry_at = ?2 WHERE id = ?3",
+            params![delivery_status, next_retry_at, id],
+        ) {
+            // The signed receipt still records the outcome; surface the
+            // persistence failure instead of claiming retry state was saved.
+            tracing::warn!(%error, %id, "failed to persist evidence delivery retry state");
+        }
     }
 
     Ok(Some(ScheduledEvidenceRun {
@@ -2322,6 +2429,8 @@ fn run_one_schedule(
         last_run_at: claimed_at,
         receipt_id: receipt.id,
         delivery,
+        delivery_status,
+        next_retry_at,
     }))
 }
 
@@ -2944,6 +3053,45 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("not a certification"));
+    }
+
+    #[test]
+    fn passport_does_not_fabricate_open_ports() {
+        let db = seeded();
+        let value: Value =
+            serde_json::from_str(&build_compliance_passport(db.path()).unwrap()).unwrap();
+        let network = &value["posture"]["network"];
+        assert!(
+            network["open_ports"].is_null(),
+            "no listener inventory exists; [] would be fabricated: {network}"
+        );
+        assert_eq!(network["open_ports_status"], "unavailable");
+        assert!(network["open_ports_reason"].as_str().unwrap().contains("fabricated"));
+        assert!(network["egress_snapshot"]["allowlist"].is_array());
+    }
+
+    #[test]
+    fn retry_due_predicate_honors_next_retry_at() {
+        let conn = Connection::open_in_memory().unwrap();
+        ensure_product_tables(&conn).unwrap();
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT INTO evidence_export_schedules
+             (id, format, interval_hours, recipient, enabled, created_by, created_at, last_run_at, next_retry_at)
+             VALUES ('ees_retry', 'json', 24, 'https://siem.example', 1, 'admin', ?1, ?1, ?2)",
+            params![now, (Utc::now() + chrono::Duration::hours(1)).to_rfc3339()],
+        )
+        .unwrap();
+        assert_eq!(list_due_schedules(&conn).unwrap().len(), 0);
+        conn.execute(
+            "UPDATE evidence_export_schedules SET next_retry_at = ?1 WHERE id = 'ees_retry'",
+            params![(Utc::now() - chrono::Duration::minutes(1)).to_rfc3339()],
+        )
+        .unwrap();
+        let due = list_due_schedules(&conn).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].delivery_status, None);
+        assert!(due[0].next_retry_at.is_some());
     }
 
     #[test]

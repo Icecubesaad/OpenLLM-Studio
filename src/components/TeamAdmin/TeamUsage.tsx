@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from '../../lib/tauriInvoke';
 import type { UsageStats, UsageByMember, UsageByModel, TeamBillingStats } from '../../lib/types';
 import { getTeamBillingStats } from '../../lib/tauri';
 import { Notice, PageHeader, Section, StatStrip, TableShell, TextInput, tdClass, thClass } from '../settings/SettingsKit';

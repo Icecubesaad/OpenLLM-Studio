@@ -1,8 +1,8 @@
 import { Fragment, useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from '../lib/tauriInvoke';
 import { useAppStore } from '../store/appStore';
 import { useLicenseSnapshot } from '../hooks/useLicenseSnapshot';
-import { PLAN_LABEL, SETTINGS_TAB_HANDOFF_KEY, formatLicenseDate, parseTier } from '../lib/licenseState';
+import { PLAN_LABEL, SETTINGS_ADOPT_HANDOFF_KEY, SETTINGS_TAB_HANDOFF_KEY, formatLicenseDate, parseTier } from '../lib/licenseState';
 import { CustomTitleBar } from '../components/CustomTitleBar';
 import { TeamDashboard } from '../components/TeamAdmin/TeamDashboard';
 import { TeamMembers } from '../components/TeamAdmin/TeamMembers';
@@ -21,9 +21,6 @@ import { PersonaSwitcher } from '../components/Personas/PersonaSwitcher';
 import { WhopPaywall } from '../components/WhopPaywall';
 import { ClusterModePanel } from '../components/ClusterMode';
 import { Breadcrumb, Button, Notice, StatusText, cx } from '../components/settings/SettingsKit';
-
-/** Mirrored from SettingsPage.tsx — the ADOPT sub-section to open after landing. */
-const SETTINGS_ADOPT_HANDOFF_KEY = 'openllm-settings-adopt-section';
 
 /** The ADOPT tabs are local to this page; adminTabs.ts is shared and untouched. */
 type AdminTabWithAdopt = AdminTab | 'receipts' | 'passport' | 'fleet' | 'gpu-pool' | 'scim' | 'evidence-templates' | 'metrics' | 'personas';

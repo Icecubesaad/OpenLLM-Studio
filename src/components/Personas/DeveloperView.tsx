@@ -11,6 +11,7 @@ import {
   type GatewayUsageView,
   type UsageStatsView,
 } from '../../lib/enterpriseIpc';
+import { SETTINGS_ADOPT_HANDOFF_KEY, SETTINGS_TAB_HANDOFF_KEY } from '../../lib/licenseState';
 import { Button, rowInputClass, errorMessage } from '../settings/SettingsKit';
 import {
   DataList,
@@ -23,6 +24,17 @@ import {
 } from './PersonaBits';
 import { formatCount } from './personaModel';
 import { usePersonaResource } from './usePersonaResource';
+
+/** Land on the ADOPT Connect panel where provider connections are managed. */
+function openConnectSettings(): void {
+  try {
+    sessionStorage.setItem(SETTINGS_TAB_HANDOFF_KEY, 'team');
+    sessionStorage.setItem(SETTINGS_ADOPT_HANDOFF_KEY, 'connect');
+  } catch {
+    // Storage can be unavailable; Settings then opens on its defaults.
+  }
+  window.dispatchEvent(new CustomEvent('navigate-to-settings'));
+}
 
 interface DeveloperData {
   keys: GatewayKeyInfoView[] | null;
@@ -110,7 +122,13 @@ export function DeveloperView() {
               ]}
               rows={data.keys}
               rowKey={(row) => row.id}
-              empty={<EmptyRecords title="No gateway keys" description="Create a sandbox key under Settings → Team & Enterprise → Connect." />}
+              empty={
+                <EmptyRecords
+                  title="No gateway keys"
+                  description="Create a sandbox key under Settings → Team & Enterprise → Connect."
+                  action={<Button size="sm" className="min-h-11" onClick={openConnectSettings}>Open Connect</Button>}
+                />
+              }
             />
           )}
 

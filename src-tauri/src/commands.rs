@@ -1519,38 +1519,6 @@ pub async fn send_chat_message(
     )
     .map_err(|e| e.to_string())?;
 
-    // Audit log for Team/Enterprise tiers.
-    let user_id = conn
-        .query_row("SELECT email FROM user_profile ORDER BY id DESC LIMIT 1", [], |row| {
-            row.get::<_, String>(0)
-        })
-        .ok();
-    let provider_label = match provider.as_deref() {
-        Some("openrouter") => "openrouter",
-        Some("openai") => "openai",
-        Some("claude") => "claude",
-        None if model_name.contains('/') => "openrouter",
-        None if model_name.starts_with("gpt-") || model_name.starts_with("o1-") || model_name.starts_with("o3-") => "openai",
-        None if model_name.starts_with("claude") || model_name.starts_with("anthropic/") => "claude",
-        _ => "local",
-    };
-    let details = serde_json::json!({
-        "model": model_name,
-        "provider": provider_label,
-        "has_attachment": attachment_name.is_some(),
-        "message_length": user_message.content.len(),
-    })
-    .to_string();
-    log_audit_event(
-        &conn,
-        "agent_message",
-        AuditSeverity::Info,
-        user_id.as_deref(),
-        None,
-        Some(&conversation_id),
-        &details,
-    );
-
     // Detect cloud provider from provider hint or model name.
     let provider_str = provider.as_deref().unwrap_or("");
     let is_openrouter =
@@ -1566,6 +1534,103 @@ pub async fn send_chat_message(
             && !is_openrouter
             && !is_openai
             && (model_name.starts_with("claude") || model_name.starts_with("anthropic/")));
+    let provider_label = match provider.as_deref() {
+        Some("openrouter") => "openrouter",
+        Some("openai") => "openai",
+        Some("claude") => "claude",
+        None if model_name.contains('/') => "openrouter",
+        None if model_name.starts_with("gpt-") || model_name.starts_with("o1-") || model_name.starts_with("o3-") => "openai",
+        None if model_name.starts_with("claude") || model_name.starts_with("anthropic/") => "claude",
+        _ => "local",
+    };
+
+    // Signed action receipt instead of the legacy profile-email event: bind
+    // the untrusted prompt by SHA-256 only, mint a correlation id shared with
+    // the routing receipt, and use the authoritative claim (signed licence
+    // under governance) rather than the editable user_profile email.
+    let correlation_id = uuid::Uuid::new_v4().to_string();
+    let prompt_hash = {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(user_message.content.as_bytes()))
+    };
+    let actor_claim = rbac::resolve_authoritative_claim(&conn);
+    let actor = (!actor_claim.trim().is_empty()).then_some(actor_claim.as_str());
+    let provider_data_class = if is_openrouter || is_openai || is_claude {
+        "cloud"
+    } else {
+        "local"
+    };
+    let sensitivity = crate::classification::classify_text(&user_message.content);
+
+    // Enforce the identity-aware gate where a denial cannot silently regress
+    // this legacy chat path: local providers are in the closed default
+    // allowlist. Cloud calls are already gated on the coding/provider/gateway
+    // choke points; here we record the policy verdict honestly but do not
+    // change cloud routing behaviour.
+    let (routing_decision, routing_reason) = if provider_data_class == "local" {
+        match crate::classification::enforce_model_call_routing_with_identity(
+            Some(canonical_db_path.as_path()),
+            &user_message.content,
+            provider_data_class,
+            provider_label,
+            crate::classification::RoutingIdentity {
+                actor_id: actor,
+                conversation_id: Some(&conversation_id),
+                correlation_id: Some(&correlation_id),
+                model_id: Some(model_name.as_str()),
+                ..Default::default()
+            },
+        ) {
+            Ok(_) => ("allow", "local routing gate allowed the call".to_string()),
+            Err(error) => {
+                // The gate already wrote a signed deny receipt with the same
+                // correlation id. Surface the denial instead of routing anyway.
+                return Err(error.to_string());
+            }
+        }
+    } else {
+        let policy = crate::classification::load_routing_policy(canonical_db_path.as_path());
+        match crate::classification::route(sensitivity, provider_data_class, &policy) {
+            Ok(()) => (
+                "not_enforced",
+                "cloud routing policy would allow this call; desktop chat path does not enforce cloud denials".to_string(),
+            ),
+            Err(error) => (
+                "not_enforced",
+                format!(
+                    "cloud routing policy would deny this call ({error}); desktop chat path keeps existing cloud routing"
+                ),
+            ),
+        }
+    };
+
+    let details = serde_json::json!({
+        "model": model_name,
+        "provider": provider_label,
+        "provider_data_class": provider_data_class,
+        "sensitivity": sensitivity.as_str(),
+        "routing_decision": routing_decision,
+        "routing_reason": routing_reason,
+        "prompt_hash": prompt_hash,
+        "correlation_id": correlation_id,
+        "has_attachment": attachment_name.is_some(),
+        "message_length": user_message.content.len(),
+    })
+    .to_string();
+    if let Err(error) = crate::audit_logger::log_receipt(
+        &conn,
+        "agent_message",
+        AuditSeverity::Info,
+        actor,
+        None,
+        Some(&conversation_id),
+        Some(&correlation_id),
+        Some("model_call"),
+        Some(routing_decision),
+        &details,
+    ) {
+        tracing::warn!(%error, "failed to write signed agent_message receipt");
+    }
 
     // Extract API keys from the optional payload sent by the frontend.
     let openrouter_key = api_keys

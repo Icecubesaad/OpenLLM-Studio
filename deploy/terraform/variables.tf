@@ -57,6 +57,17 @@ variable "efs_file_system_id" {
   type        = string
 }
 
+variable "trusted_signing_pubkey" {
+  description = "Optional 64-hex Ed25519 PUBLIC key pinning passport/receipt signatures. Empty means self-attested; a malformed non-empty value fails closed at verification time. This is public data, not a secret."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.trusted_signing_pubkey == "" || can(regex("^[0-9a-fA-F]{64}$", var.trusted_signing_pubkey))
+    error_message = "trusted_signing_pubkey must be empty or a 64-character hex Ed25519 public key."
+  }
+}
+
 variable "log_retention_days" {
   description = "CloudWatch log retention in days."
   type        = number

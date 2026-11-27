@@ -44,6 +44,8 @@ Optional S3-compatible registry: `docker compose --profile registry up`.
 | `OPENLLM_DB_PATH` | Path to the SQLite team database. Default `/data/openllm.db`. Mount persistent storage at `/data`. |
 | `OPENLLM_CONSOLE_DIR` | Directory containing the built Vite console. Default `/app/console`. |
 | `RUST_LOG` | Log filter (`info`, `warn`, `openllm_headless=debug`, …). |
+| `OPENLLM_TRUSTED_SIGNING_PUBKEY` | Optional 64-hex Ed25519 **public** key that pins passport/receipt signatures. Empty/omitted = `self-attested`. A present-but-malformed value **fails closed** and is never treated as absent. Inject via the compose `.env`, Helm `.Values.env`, or Terraform `trusted_signing_pubkey`. Never put a private key here. |
+| `OPENLLM_ENVIRONMENT` | Set to `production`/`prod` to require that every gateway client key is explicitly bound to an approved use-case intake (`intake_id` + `approval_json`). Unset/other values keep sandbox keys ungoverned. |
 
 ### Inference / provider routing
 
@@ -74,6 +76,32 @@ a missing credential source is a hard error — unsigned requests are never sent
 `GOOGLE_OAUTH_ACCESS_TOKEN` or a GCP workload identity exposing the metadata
 token endpoint. For S3-compatible stores set `AWS_*` credentials as above and
 configure `path_style: true` in the registry request (MinIO, Ceph, R2).
+
+## Trust-anchor bootstrap (passport verification)
+
+Passports are signed by the device's Ed25519 receipt key. Without a pinned
+public key a verifier can only say the document is *self-attested*; pinning the
+key turns it into an attributable, independently verifiable artifact.
+
+1. Generate the first passport on the device that will produce evidence and
+   export it (e.g. the `generate_compliance_passport` command / the UI export).
+2. Read **only** the public field `signing_public_key` (64 hex characters) from
+   that JSON. Do **not** export or ship `receipt-signing.key` — the private seed
+   stays on the device.
+3. Pin that value on every verifier/deployment by either:
+   - writing it to `<app_data>/openllm-studio/trusted-signing.pub` (override the
+     directory with `OPENLLM_TRUST_ANCHOR_DIR` in tests/CI), or
+   - setting `OPENLLM_TRUSTED_SIGNING_PUBKEY=<64-hex>` in the process environment
+     (compose `.env`, Helm `env`, ECS/Terraform variable as described above).
+   The environment value takes precedence over the file. One line, no quotes,
+   no PEM header.
+4. Verify with `verify --passport exported.json --anchor <same-hex>` (or let the
+   app verifier read the configured anchor). `anchor_status` in the JSON verdict
+   reports `provided`, `pinned`, `not_configured`, or `malformed: <reason>`.
+
+Pin the key **after** the first passport is generated but **before** anyone
+relies on verification: rotating the device key or pinning the wrong key makes
+older passports fail closed, which is the intended signal.
 
 ## Cloud model registry (C5)
 

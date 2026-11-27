@@ -47,4 +47,43 @@ describe('OpenLLM Studio E2E Tests', () => {
     await expect(tabs).toBeDisplayed();
     console.log('Opened settings page');
   });
+
+  it('opens the Agent page from Project and Agent-session palette commands', async () => {
+    await navigateTo('chat');
+
+    // The browser harness boots with empty project/session lists, and the
+    // agent reloads sessions whenever the workspace pin changes. Seed (and
+    // re-seed) the palette-backed store so both command kinds are activatable.
+    const seedPaletteRows = async () => {
+      await browser.execute(async () => {
+        const { useAppStore } = (await import('/src/store/appStore.ts')) as {
+          useAppStore: { setState: (patch: Record<string, unknown>) => void };
+        };
+        useAppStore.setState({
+          projects: [{ name: 'Palette project', workspace_root: '/workspace/palette-project' }],
+          agentSessions: [{ id: 'palette-session', title: 'Palette session', modelName: 'llama3.2:3b' }],
+        });
+      });
+    };
+
+    const activateAndCheckAgent = async (label: string) => {
+      await seedPaletteRows();
+      await browser.keys(['Control', 'k']);
+      const search = await $('[role="combobox"][aria-label="Search commands"]');
+      await search.waitForExist({ timeout: 10000 });
+      await search.setValue(label);
+      const option = await $(`//*[@role="option"][contains(., "${label}")]`);
+      await option.waitForExist({ timeout: 10000 });
+      await option.click();
+      const navAgent = await $('[data-testid="nav-coding"]');
+      await browser.waitUntil(
+        async () => (await navAgent.getAttribute('aria-current')) === 'page',
+        { timeout: 10000 },
+      );
+      expect(await navAgent.getAttribute('aria-current')).toBe('page');
+    };
+
+    await activateAndCheckAgent('Palette project');
+    await activateAndCheckAgent('Palette session');
+  });
 });

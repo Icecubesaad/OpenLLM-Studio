@@ -23,6 +23,7 @@
         { "name": "OPENLLM_BIND_ADDR", "value": "0.0.0.0:8080" },
         { "name": "OPENLLM_DB_PATH", "value": "/data/openllm.db" },
         { "name": "OPENLLM_CONSOLE_DIR", "value": "/app/console" },
+        { "name": "OPENLLM_TRUSTED_SIGNING_PUBKEY", "value": "__TRUSTED_SIGNING_PUBKEY__" },
         { "name": "RUST_LOG", "value": "info" }
       ],
       "secrets": [

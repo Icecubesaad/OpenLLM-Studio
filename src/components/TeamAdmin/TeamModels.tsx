@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from '../../lib/tauriInvoke';
 import { fromWire } from '../../lib/enterpriseIpc';
 import { useAppStore } from '../../store/appStore';
 import {

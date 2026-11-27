@@ -228,6 +228,11 @@ function App() {
     const handleNavigateToLibrary = () => {
       setCurrentPage('library');
     };
+    // Command palette project / agent-session commands already select their
+    // workspace and tab in the store; the shell only has to show the Agent page.
+    const handleNavigateToCoding = () => {
+      setCurrentPage('coding');
+    };
     // Settings clears the one-time flag before dispatching this; the shell
     // only needs to mount the wizard overlay again.
     const handleNavigateToPrivateAiSetup = () => {
@@ -237,11 +242,13 @@ function App() {
     window.addEventListener('navigate-to-chat', handleNavigateToChat);
     window.addEventListener('navigate-to-settings', handleNavigateToSettings);
     window.addEventListener('navigate-to-library', handleNavigateToLibrary);
+    window.addEventListener('navigate-to-coding', handleNavigateToCoding);
     window.addEventListener('navigate-to-private-ai-setup', handleNavigateToPrivateAiSetup);
     return () => {
       window.removeEventListener('navigate-to-chat', handleNavigateToChat);
       window.removeEventListener('navigate-to-settings', handleNavigateToSettings);
       window.removeEventListener('navigate-to-library', handleNavigateToLibrary);
+      window.removeEventListener('navigate-to-coding', handleNavigateToCoding);
       window.removeEventListener('navigate-to-private-ai-setup', handleNavigateToPrivateAiSetup);
     };
   }, []);

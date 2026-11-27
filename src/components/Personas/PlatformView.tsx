@@ -14,6 +14,7 @@ import {
   type FleetTaskView,
   type IntakeRecordView,
 } from '../../lib/enterpriseIpc';
+import { SETTINGS_TAB_HANDOFF_KEY } from '../../lib/licenseState';
 import { Button, rowInputClass, errorMessage } from '../settings/SettingsKit';
 import {
   DataList,
@@ -26,6 +27,16 @@ import {
 } from './PersonaBits';
 import { formatCount, formatDate } from './personaModel';
 import { usePersonaResource } from './usePersonaResource';
+
+/** Land on the Settings tab that owns provider credentials. */
+function openConnectionsSettings(): void {
+  try {
+    sessionStorage.setItem(SETTINGS_TAB_HANDOFF_KEY, 'connections');
+  } catch {
+    // Storage can be unavailable; Settings then opens on its defaults.
+  }
+  window.dispatchEvent(new CustomEvent('navigate-to-settings'));
+}
 
 interface PlatformData {
   providers: ProviderView[] | null;
@@ -104,7 +115,13 @@ export function PlatformView() {
               ]}
               rows={data.providers}
               rowKey={(row) => row.id}
-              empty={<EmptyRecords title="No providers configured" description="Add a provider under Settings → Connections." />}
+              empty={
+                <EmptyRecords
+                  title="No providers configured"
+                  description="Add a provider under Settings → Connections."
+                  action={<Button size="sm" className="min-h-11" onClick={openConnectionsSettings}>Open Connections</Button>}
+                />
+              }
             />
           )}
 
@@ -130,7 +147,13 @@ export function PlatformView() {
                   ]}
                   rows={data.discovery.endpoints}
                   rowKey={(row) => row.id}
-                  empty={<EmptyRecords title="No endpoints discovered" description="Run discovery again to look for local and configured endpoints." />}
+                  empty={
+                    <EmptyRecords
+                      title="No endpoints discovered"
+                      description="Run discovery again to look for local and configured endpoints."
+                      action={<Button size="sm" className="min-h-11" onClick={reload}>Run discovery again</Button>}
+                    />
+                  }
                 />
               </div>
             </>

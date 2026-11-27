@@ -57,7 +57,8 @@ fn usage_error(message: &str) -> ! {
 fn next_value(args: &[String], index: &mut usize, flag: &str) -> String {
     *index += 1;
     match args.get(*index) {
-        Some(value) if !value.starts_with('-') => value.clone(),
+        // `-` is the documented stdin source, not an unknown flag.
+        Some(value) if value == "-" || !value.starts_with('-') => value.clone(),
         _ => usage_error(&format!("{flag} requires a value")),
     }
 }
@@ -92,13 +93,18 @@ fn parse_args(args: &[String]) -> Options {
     options
 }
 
-fn read_source(source: &str) -> Result<String, String> {
+/// Read a passport/ledger source. When both flags are `-`, stdin is consumed
+/// once and reused so the second read does not silently get an empty string.
+fn read_source(source: &str, stdin_cache: &mut Option<String>) -> Result<String, String> {
     if source == "-" {
-        let mut text = String::new();
-        io::stdin()
-            .read_to_string(&mut text)
-            .map_err(|error| format!("cannot read stdin: {error}"))?;
-        Ok(text)
+        if stdin_cache.is_none() {
+            let mut text = String::new();
+            io::stdin()
+                .read_to_string(&mut text)
+                .map_err(|error| format!("cannot read stdin: {error}"))?;
+            *stdin_cache = Some(text);
+        }
+        Ok(stdin_cache.clone().unwrap_or_default())
     } else {
         fs::read_to_string(Path::new(source))
             .map_err(|error| format!("cannot read '{source}': {error}"))
@@ -146,7 +152,8 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let options = parse_args(&args);
 
-    let passport_json = match read_source(options.passport.as_deref().unwrap()) {
+    let mut stdin_cache: Option<String> = None;
+    let passport_json = match read_source(options.passport.as_deref().unwrap(), &mut stdin_cache) {
         Ok(text) => text,
         Err(error) => {
             eprintln!("verify: {error}");
@@ -163,7 +170,7 @@ fn main() {
     };
 
     let ledger = match options.ledger.as_deref() {
-        Some(source) => match read_source(source).and_then(|json| verify_ledger(&json, &passport_json, options.anchor.as_deref())) {
+        Some(source) => match read_source(source, &mut stdin_cache).and_then(|json| verify_ledger(&json, &passport_json, options.anchor.as_deref())) {
             Ok(result) => Some(result),
             Err(error) => {
                 eprintln!("verify: {error}");
@@ -176,16 +183,17 @@ fn main() {
     let valid = verification.valid && ledger.as_ref().map(|chain| chain.valid && chain.signature_valid).unwrap_or(true);
 
     if options.as_json {
+        let anchor_status = verification.anchor_status.clone();
         let report = json!({
             "valid": valid,
-            "anchor_source": if options.anchor.is_some() { "provided" } else { "environment_or_document" },
+            "anchor_source": anchor_status,
             "passport": verification,
             "ledger": ledger,
         });
         println!("{}", serde_json::to_string_pretty(&report).expect("JSON report"));
     } else {
         println!("Passport: {}", if verification.valid { "VALID" } else { "INVALID" });
-        println!("  trust anchor: {}", verification.trust);
+        println!("  trust anchor: {} ({})", verification.trust, verification.anchor_status);
         println!("  signature: {}", if verification.signature_valid { "valid" } else { "INVALID" });
         println!(
             "  chain: {} (independently recomputed: {})",

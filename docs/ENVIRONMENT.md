@@ -5,8 +5,8 @@ Source of truth: the `std::env::var` / `option_env!` call sites under
 repo root. **Never commit real values** — `.env` and `.env.*` are gitignored;
 `.env.example` is deliberately re-included.
 
-This document covers the 16 deployment-relevant variables called out by the
-production audit. A handful of additional internal/test variables exist in the
+This document covers the 19 deployment-relevant variables called out by the
+production audit and the evidence trust work. A handful of additional internal/test variables exist in the
 source (`OPENLLM_D1_READ_TOKEN` legacy alias, `OPENLLM_CRASH_REPORT_URL`,
 `OPENLLM_RPC_TLS`, `OPENLLM_DATA_REGION`, `OPENLLM_OPENROUTER_BASE_URL`,
 `OPENLLM_NINEROUTER_BASE_URL`, `OPENLLM_LLAMA_BENCH_PATH`,
@@ -29,6 +29,9 @@ the app itself still launches. "Failure mode" describes what an operator sees.
 | `OPENLLM_SUPABASE_URL` | Supabase project URL for the release-manifest service. Runtime wins over compile-time. | debug build: built-in project URL; release build: empty | Release-manifest / release checks. | `Release manifest service is not configured: set OPENLLM_SUPABASE_URL and OPENLLM_SUPABASE_ANON_KEY` | No success line; the error above appears when the manifest is requested. |
 | `OPENLLM_SUPABASE_ANON_KEY` | Public anon key paired with the URL above. Runtime wins over compile-time. | empty | Release-manifest / release checks. | Same "Release manifest service is not configured" error. | None. |
 | `OPENLLM_RECEIPT_KEY_DIR` | Overrides the directory holding the action-receipt Ed25519 key `receipt-signing.key` (test/CI override). | `<local app-data>/openllm-studio/` | Hermetic tests/CI, or relocating the receipt key. | Unreadable dir → key read/write errors during receipt signing; a new key is generated if absent. | None. |
+| `OPENLLM_TRUSTED_SIGNING_PUBKEY` | 64-hex Ed25519 **public** key pinning passport/receipt signatures. Takes precedence over the on-disk anchor file. Empty/whitespace = no anchor (`self-attested`). | unset → check `<app_data>/openllm-studio/trusted-signing.pub` | Independently attributable passports; CI/offline verification. | Present-but-malformed (wrong length, non-hex, invalid curve point) → **fails closed**: verification errors / `unverifiable` verdict. Never silently downgraded to self-attested. | None on startup; the error appears on passport/PDF verification and in `anchor_status`. |
+| `OPENLLM_TRUST_ANCHOR_DIR` | Test/CI override for the directory containing `trusted-signing.pub`. | unset → OS local app data | Hermetic tests that need a per-test anchor directory. | Unreadable/missing dir → `not_configured`; symlinked anchor file → `malformed` (refused). | None. |
+| `OPENLLM_ENVIRONMENT` | `production`/`prod` requires every gateway client key to be bound to an approved use-case intake (`intake_id` + `approval_json`). | unset → sandbox (unbound developer keys allowed) | Production gateway key governance. | Missing binding in production → `Production gateway keys must be bound to an approved use-case intake…`; no key is issued. | None. |
 | `OPENLLM_NOTARY_KEY_DIR` | Overrides the directory holding the shared notary `receipt-signing.key`. | `<data-dir>/com.openllm.studio/` | Relocating the notary key / coordinated tooling. | Unwritable dir → notary signing fails; a new key is generated if absent. | None. |
 | `OPENLLM_DISABLE_AUDIT` | `"1"` disables **ordinary** audit events; security events (policy/credential/secret/tamper/tool_call/access_denied) still log. | unset/0 → auditing on | Debugging only. Leaving it on breaks the audit trail. | Missing audit rows; no error. | None. |
 | `OPENLLM_SSO_REDIRECT_URI` | Pins the allowed SSO callback: `configure_sso` requires an exact normalized match. | unset → no pin (release still requires HTTPS or loopback) | Locking the IdP callback in production. | `redirect_uri must match the configured callback '<expected>'` | None on startup; emitted when SSO is configured. |
@@ -36,6 +39,30 @@ the app itself still launches. "Failure mode" describes what an operator sees.
 | `OPENLLM_LICENSE_PUBKEY` | Base64url, unpadded 32-byte Ed25519 **public** key for license tokens. Baked in at build time; runtime value honored in **debug builds only**. | built-in key at compile time, else none | Activating Pro/Team/Enterprise tiers. | `This build can't verify licence keys. Install the official release, then activate your key again.` | None on startup; the error appears on activation. |
 | `OPENLLM_AIR_GAPPED` | `"1"`/`"true"` forces air-gapped launch; otherwise the stored `deployment_config.air_gap` is used. | unset/0 → stored config (default `false`) | Air-gapped appliances. | Wrong value flips only the app's air-gap *state flag*; it is not a network firewall — see OPS_RUNBOOK. | `Air-gapped launch: true` (tracing INFO — hidden in release unless `RUST_LOG=info`). |
 | `OPENLLM_LLAMA_SERVER_PATH` | Absolute path to `llama-server` / `llama-server.exe`; overrides binary auto-detection. | unset → bundled/candidate binary | Custom/relocated inference binary. | Nonexistent path is ignored → auto-detection; if no binary is usable, model start fails. | None specific; a missing binary surfaces as a model-start error. |
+
+## Bootstrapping the signing trust anchor
+
+The app signs action receipts and Compliance Passports with a device Ed25519
+key. To move a verifier from `self-attested` to a pinned, attributable verdict:
+
+1. Generate and export the first passport on the device that produces evidence.
+2. Copy **only** `signing_public_key` (64 hex characters) out of that JSON.
+   Never copy `receipt-signing.key` or any other private material; no private
+   key is generated or shipped by this procedure.
+3. Configure the pin on every verifier:
+   - write the hex value to `<app_data>/openllm-studio/trusted-signing.pub`
+     (one line, no PEM header), or
+   - set `OPENLLM_TRUSTED_SIGNING_PUBKEY=<same-hex>` in the environment.
+   Environment wins over the file. `OPENLLM_TRUST_ANCHOR_DIR` relocates the file
+   only for tests/CI. Deployment wiring: `deploy/docker-compose.yml`,
+   `deploy/helm/values.yaml`, `deploy/ecs/task-definition.json` and
+   `deploy/terraform/variables.tf`.
+4. Verify: `verify --passport passport.json --anchor <same-hex>`, or call the
+   app verifier and read `trust`, `anchor_status` and `reasons`.
+
+A missing anchor is honestly reported as `self-attested`. A present but
+malformed anchor is a configuration error: verification fails closed with an
+explicit reason (`anchor_status: "malformed: …"`) and is never downgraded.
 
 ## Resolution rules worth knowing
 

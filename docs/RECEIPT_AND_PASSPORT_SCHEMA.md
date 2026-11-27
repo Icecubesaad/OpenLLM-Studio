@@ -51,6 +51,18 @@ or the authenticated gateway-key principal — **never** from renderer input.
 The verifier must treat a missing actor as "unknown", not as a user-supplied
 claim.
 
+The desktop `send_chat_message` path writes an `agent_message` receipt through
+the same signed `log_receipt` API. Its `details` carry `model`, `provider`,
+`provider_data_class`, `sensitivity`, `routing_decision`, `routing_reason`,
+`prompt_hash` (SHA-256 of the user message, never the prompt itself), and the
+minted `correlation_id`; `actor_id`, `conversation_id`, `tool_name=model_call`
+and `decision` are populated on the receipt row itself. Local calls go through
+the identity-aware routing gate, so a policy denial aborts the call and leaves
+a signed `routing_decision` deny receipt with the same correlation id. Cloud
+calls on this legacy path are **observed, not blocked**: `routing_decision` is
+`not_enforced` and `routing_reason` states what the persisted policy would have
+decided. A verifier must not interpret `not_enforced` as an enforced allow.
+
 ### Integrity and signature
 
 `compute_integrity_hash` SHA-256s these fields joined with a separator, in this
@@ -68,8 +80,8 @@ except `signature` is covered by that signature.
 
 | Field | Meaning |
 | --- | --- |
-| `generated_at`, `product`, `signature_trust` | Generation time, product name/version, trust level in force. |
-| `data_inventory`, `posture`, `controls` | Local runtime snapshots and control mappings. |
+| `generated_at`, `product`, `signature_trust` | Generation time, product name/version, trust level in force: `pinned`, `self-attested`, or `unverifiable` when a configured anchor is malformed. |
+| `data_inventory`, `posture`, `controls` | Local runtime snapshots and control mappings. `posture.network.open_ports` is `null` with `open_ports_status: "unavailable"` and `open_ports_reason` — the app has no listener-port inventory, so an empty array would be fabricated. The real enforced egress facts are in `egress_policy` and `posture.network.egress_snapshot`. |
 | `audit_chain` | The generator's `ChainVerification` verdict. **A verifier must not trust this alone.** |
 | `audit_ledger` | The complete signed receipt rows embedded at generation time, sorted by `id`. This is what the verifier replays. |
 | `sbom_hash`, `sbom_status`, `sbom_generated` | SBOM digest and whether a real, reproducible SBOM was produced. |
@@ -93,7 +105,13 @@ anchor. A conforming verifier must:
 2. **Pinned trust.** When an out-of-band anchor is supplied, require the signer
    to be exactly that key, and check that the document's `signature_trust`
    claim says `pinned`. An absent anchor yields `self-attested` trust — the
-   verdict says nothing about who signed.
+   verdict says nothing about who signed. A **present but malformed** anchor
+   (`pinned_anchor_status() == Malformed`) is a configuration error: the
+   app-local `verify_passport` returns an explicit error, and
+   `verify_passport_with_anchor` reports `trust: "unverifiable"` with a
+   `malformed: …` reason and `valid: false`. It is never downgraded to
+   `self-attested`. `anchor_status` reports `provided`, `pinned`,
+   `not_configured`, or `malformed: <reason>`.
 3. **Independent chain replay.** Verify every embedded `audit_ledger` row:
    chained hash, `prev_hash` link, Ed25519 receipt signature, legacy-row
    fallback, and contiguous 1..N `chain_index`. The generator's `audit_chain`
@@ -106,9 +124,9 @@ anchor. A conforming verifier must:
    must not be treated as a real software inventory.
 
 `PassportVerification` reports `valid`, `signature_valid`, `chain_valid`,
-`chain_independently_verified`, `trust`, `sbom_generated` and `reasons`.
-`valid` is the cryptographic integrity verdict — consumers must also read
-`sbom_generated` and `reasons`.
+`chain_independently_verified`, `trust`, `anchor_status`, `sbom_generated` and
+`reasons`. `valid` is the cryptographic integrity verdict — consumers must
+also read `anchor_status`, `sbom_generated` and `reasons`.
 
 ## 4. Standalone verifier CLI
 
@@ -121,8 +139,12 @@ cargo run --bin verify -- \
 ```
 
 - `--passport` (required) is the exported passport JSON; `-` reads stdin.
+  `--ledger -` also reads stdin; when both flags are `-` stdin is consumed once
+  and reused for both documents.
 - `--anchor` is the out-of-band trust anchor. Without it the verifier falls
-  back to the process environment and honestly reports self-attested trust.
+  back to the process environment and honestly reports `self-attested` trust
+  (or `unverifiable` when that anchor is malformed). The JSON verdict's
+  `anchor_source` mirrors `anchor_status`.
 - `--ledger` is an optional JSON **array** of receipt rows, independently
   verified with the anchor (or the passport's own signer when no anchor is
   supplied).
@@ -133,7 +155,19 @@ Exit codes: `0` valid, `1` verification failed, `2` usage or I/O error.
 The verifier does not read the application database or the device signing key;
 it relies only on the supplied files and anchor.
 
-## 5. What verification does not prove
+## 5. Scheduled evidence delivery rows
+
+`evidence_export_schedules` records intent plus run state. Alongside
+`last_run_at`, the scheduler defensively adds `delivery_status` (`local_file`,
+`sent`, `failed`, `skipped`) and `next_retry_at` (RFC 3339). A failed or skipped
+SIEM POST sets `next_retry_at` to a fraction of the configured interval (5–60
+minutes), and the due predicate includes that earlier time — a failed network
+delivery is retried before the next full interval. A successful delivery clears
+`next_retry_at`. The signed `evidence.delivered` receipt remains the durable
+record of the outcome; the columns are only scheduling state, never evidence of
+a successful delivery.
+
+## 6. What verification does not prove
 
 - A valid signature proves integrity and key attribution, not correctness of
   the recorded facts or that every action was recorded.

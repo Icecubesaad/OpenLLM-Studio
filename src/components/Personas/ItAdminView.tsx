@@ -18,6 +18,7 @@ import {
   type SsoConfigView,
   type SsoEnforcementView,
 } from '../../lib/enterpriseIpc';
+import { SETTINGS_TAB_HANDOFF_KEY } from '../../lib/licenseState';
 import { Button, errorMessage } from '../settings/SettingsKit';
 import {
   DataList,
@@ -30,6 +31,16 @@ import {
 } from './PersonaBits';
 import { daysUntil, formatCount, formatDate } from './personaModel';
 import { usePersonaResource } from './usePersonaResource';
+
+/** Land on the Settings surface that owns identity provisioning. */
+function openIdentitySettings(): void {
+  try {
+    sessionStorage.setItem(SETTINGS_TAB_HANDOFF_KEY, 'team');
+  } catch {
+    // Storage can be unavailable; Settings then opens on its defaults.
+  }
+  window.dispatchEvent(new CustomEvent('navigate-to-settings'));
+}
 
 interface ItAdminData {
   members: TeamMemberView[] | null;
@@ -142,7 +153,13 @@ export function ItAdminView() {
               ]}
               rows={data.reviews}
               rowKey={(row) => row.id}
-              empty={<EmptyRecords title="No access reviews" description="Create a campaign from Settings → Team & Enterprise → Identity." />}
+              empty={
+                <EmptyRecords
+                  title="No access reviews"
+                  description="Create a campaign under Settings → Team & Enterprise → Identity."
+                  action={<Button size="sm" className="min-h-11" onClick={openIdentitySettings}>Open identity settings</Button>}
+                />
+              }
             />
           )}
 

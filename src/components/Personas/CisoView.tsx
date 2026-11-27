@@ -1,8 +1,20 @@
 /** CISO: read-only security posture, audit-chain verification, command gating. */
 import { loadEnforcement, verifyChain, type ChainVerificationView, type Enforcement } from '../../lib/enterpriseIpc';
-import { DataList, LoadError, LoadingLine, NotMeasured, Subhead, ViewHeading } from './PersonaBits';
+import { SETTINGS_TAB_HANDOFF_KEY } from '../../lib/licenseState';
+import { Button } from '../settings/SettingsKit';
+import { DataList, EmptyRecords, LoadError, LoadingLine, NotMeasured, Subhead, ViewHeading } from './PersonaBits';
 import { formatCount } from './personaModel';
 import { usePersonaResource } from './usePersonaResource';
+
+/** Land on the Settings tab that owns SSO and local-only policy. */
+function openPolicySettings(): void {
+  try {
+    sessionStorage.setItem(SETTINGS_TAB_HANDOFF_KEY, 'team');
+  } catch {
+    // Storage can be unavailable; Settings then opens on its defaults.
+  }
+  window.dispatchEvent(new CustomEvent('navigate-to-settings'));
+}
 
 interface CisoData {
   chain: ChainVerificationView;
@@ -71,6 +83,13 @@ export function CisoView() {
               hint: 'SSO enforcement is managed under Team & Enterprise → Identity.',
             },
           ]} />
+
+          <Subhead>SSO &amp; policy</Subhead>
+          <EmptyRecords
+            title="Policy is managed by an administrator"
+            description="SSO enforcement and local-only restrictions live under Settings → Team & Enterprise."
+            action={<Button size="sm" className="min-h-11" onClick={openPolicySettings}>Open Team & Enterprise</Button>}
+          />
 
           <Subhead hint="The licence-gating matrix is compiled into the desktop binary; no command reports which endpoints actually ran ungated.">
             Command gating

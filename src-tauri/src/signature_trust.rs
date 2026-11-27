@@ -135,13 +135,17 @@ pub fn pinned_public_key_hex() -> Result<String, AppError> {
     }
 }
 
-/// Honest trust level for generated evidence: `pinned` when an anchor is
-/// configured, otherwise `self-attested`.
+/// Honest trust level for generated and verified evidence.
+///
+/// `pinned` only when a usable anchor was configured, `self-attested` when
+/// none was configured, and `unverifiable` when an anchor is present but
+/// malformed/unreadable. A broken anchor must never be reported as the
+/// self-attested case — that would hide a trust configuration failure.
 pub fn trust_level() -> &'static str {
-    if pinned_public_key_hex().is_ok() {
-        "pinned"
-    } else {
-        "self-attested"
+    match pinned_anchor_status() {
+        AnchorStatus::Configured(_) => "pinned",
+        AnchorStatus::NotConfigured { .. } => "self-attested",
+        AnchorStatus::Malformed(_) => "unverifiable",
     }
 }
 

@@ -10,8 +10,9 @@ import {
   type EvidenceRetentionPolicyView,
   type EvidenceTemplateView,
 } from '../../lib/enterpriseIpc';
+import { SETTINGS_ADOPT_HANDOFF_KEY, SETTINGS_TAB_HANDOFF_KEY } from '../../lib/licenseState';
 import { invoke } from '../../lib/tauriInvoke';
-import { errorMessage } from '../settings/SettingsKit';
+import { Button, errorMessage } from '../settings/SettingsKit';
 import {
   DataList,
   EmptyRecords,
@@ -24,6 +25,17 @@ import {
 } from './PersonaBits';
 import { formatCount, formatDate } from './personaModel';
 import { usePersonaResource } from './usePersonaResource';
+
+/** Land on the local ADOPT tool that owns evidence templates. */
+function openEvidenceTemplates(): void {
+  try {
+    sessionStorage.setItem(SETTINGS_TAB_HANDOFF_KEY, 'team');
+    sessionStorage.setItem(SETTINGS_ADOPT_HANDOFF_KEY, 'evidence-templates');
+  } catch {
+    // Storage can be unavailable; Settings then opens on its defaults.
+  }
+  window.dispatchEvent(new CustomEvent('navigate-to-settings'));
+}
 
 interface GrcData {
   templates: EvidenceTemplateView[] | null;
@@ -156,7 +168,13 @@ export function GrcView() {
               ]}
               rows={data.schedules}
               rowKey={(row) => row.id}
-              empty={<EmptyRecords title="No exports scheduled" description="Schedule an export under Settings → Team & Enterprise → Evidence templates." />}
+              empty={
+                <EmptyRecords
+                  title="No exports scheduled"
+                  description="Schedule an export under Settings → Team & Enterprise → Evidence templates."
+                  action={<Button size="sm" className="min-h-11" onClick={openEvidenceTemplates}>Open evidence templates</Button>}
+                />
+              }
             />
           )}
           {data.retention ? (

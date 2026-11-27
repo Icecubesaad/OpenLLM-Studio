@@ -29,11 +29,22 @@ interface CapturedSend {
   numPredict: number;
 }
 
+interface CapabilityChip {
+  label: string;
+  /** The local-runs chip is an invitation to install, not a false promise. */
+  addModelLink?: boolean;
+}
+
 /** Short factual capabilities, not composer controls. Never promise local
  *  execution or signed receipts that the current state cannot back up. */
-function chatCapabilities(provider: ModelProvider, hasChain: boolean): string[] {
+function chatCapabilities(provider: ModelProvider, hasChain: boolean, hasLocalModels: boolean): CapabilityChip[] {
   const execution = provider === 'local' ? 'Runs on this computer' : 'Cloud provider in use';
-  return hasChain ? [execution, 'Signed receipts', 'Local models available'] : [execution, 'Local models available'];
+  const chips: CapabilityChip[] = [{ label: execution }];
+  if (hasChain) chips.push({ label: 'Signed receipts' });
+  chips.push(hasLocalModels
+    ? { label: 'Local models available' }
+    : { label: 'Add a model for local runs', addModelLink: true });
+  return chips;
 }
 
 interface ChatInterfaceProps {
@@ -99,6 +110,12 @@ export function ChatInterface({
     }
   }, [conversation.id]);
 
+  const refreshChain = useCallback(() => {
+    void verifyAuditChain()
+      .then((result) => setHasChain(Number(result?.checked ?? 0) > 0))
+      .catch(() => undefined);
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     void verifyAuditChain()
@@ -110,6 +127,7 @@ export function ChatInterface({
   }, []);
 
   const addMessage = useAppStore((state) => state.addMessage);
+  const installedModels = useAppStore((state) => state.installedModels);
   const openRouterKey = useAppStore((state) => state.openRouterApiKey);
   const openAiKey = useAppStore((state) => state.openAiApiKey);
   const claudeKey = useAppStore((state) => state.claudeApiKey);
@@ -415,6 +433,9 @@ export function ChatInterface({
       setIsStreaming(false);
       isStreamingRef.current = false;
       isStoppingRef.current = false;
+      // A send writes a signed receipt; re-read the chain so the capability
+      // chip reflects it without forcing a page remount.
+      refreshChain();
     }
   };
 
@@ -494,7 +515,7 @@ export function ChatInterface({
   }
 
   const selectedProvider = modelOptions?.find((m) => m.id === selectedModel)?.provider ?? detectProvider(selectedModel);
-  const capabilities = chatCapabilities(selectedProvider, hasChain);
+  const capabilities = chatCapabilities(selectedProvider, hasChain, installedModels.length > 0);
   const engineStrip = (
     <ChatTelemetryLine modelId={selectedModel} provider={selectedProvider} metrics={currentMetrics} />
   );
@@ -518,9 +539,18 @@ export function ChatInterface({
               <p className="mt-2 text-[13px] text-ink-muted">{privacyLine}</p>
             </div>
             <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-canvas-hairline pt-5" aria-label="Chat capabilities">
-              {capabilities.map((capability) => (
-                <span key={capability} className="rounded-[6px] border border-canvas-hairline px-2.5 py-1 text-[12.5px] font-medium text-ink-muted">
-                  {capability}
+              {capabilities.map((capability) => capability.addModelLink ? (
+                <button
+                  key={capability.label}
+                  type="button"
+                  onClick={() => window.dispatchEvent(new CustomEvent('navigate-to-library'))}
+                  className="rounded-[6px] border border-canvas-hairline px-2.5 py-1 text-[12.5px] font-medium text-ink-muted underline underline-offset-2 transition-colors hover:border-canvas-hairline-strong hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+                >
+                  {capability.label}
+                </button>
+              ) : (
+                <span key={capability.label} className="rounded-[6px] border border-canvas-hairline px-2.5 py-1 text-[12.5px] font-medium text-ink-muted">
+                  {capability.label}
                 </span>
               ))}
             </div>

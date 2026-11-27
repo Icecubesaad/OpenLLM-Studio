@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from '../../lib/tauriInvoke';
 import { useLicenseSnapshot } from '../../hooks/useLicenseSnapshot';
 import { PLAN_LABEL, UNLIMITED_SEATS, formatLicenseDate } from '../../lib/licenseState';
 import { fromWire } from '../../lib/enterpriseIpc';

@@ -29,6 +29,10 @@ env:
   # Optional JSON list of C2 providers, e.g.:
   # [{"id":"local-vllm","type":"vllm","base_url":"http://vllm:8000/v1","model":"llama3.2:1b","data_class":"confidential"}]
   OPENLLM_PROVIDERS_JSON: ""
+  # Optional 64-hex Ed25519 public key pinning passport/receipt signatures.
+  # Empty = self-attested; a malformed value fails closed (never ignored).
+  # This is a public key, not a secret — the ConfigMap is intentional.
+  OPENLLM_TRUSTED_SIGNING_PUBKEY: ""
 
 # Name of an existing Secret containing OPENLLM_GATEWAY_TOKEN (required).
 # Create it with:

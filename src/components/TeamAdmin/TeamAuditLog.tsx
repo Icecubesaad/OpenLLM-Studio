@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from './auditInvoke';
 import { useAppStore } from '../../store/appStore';
 import { downloadFile } from '../../lib/downloadFile';
 import {

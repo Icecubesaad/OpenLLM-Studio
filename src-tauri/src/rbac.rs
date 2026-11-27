@@ -78,6 +78,23 @@ pub fn ensure_gateway_receipt_binding_schema(conn: &Connection) -> Result<(), St
 /// self-contained when compiled outside the migration path.
 const APPROVED_STATUS: &str = "approved";
 
+/// Deployment environment selector. Only `production`/`prod` turns on the
+/// mandatory key↔intake binding; everything else (including unset) keeps the
+/// historical sandbox behaviour where unbound developer keys are allowed.
+pub const ENVIRONMENT_ENV: &str = "OPENLLM_ENVIRONMENT";
+
+pub fn is_production_environment() -> bool {
+    std::env::var(ENVIRONMENT_ENV)
+        .ok()
+        .map(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "production" | "prod"
+            )
+        })
+        .unwrap_or(false)
+}
+
 // ---------------------------------------------------------------------------
 // Roles & permissions
 // ---------------------------------------------------------------------------
@@ -874,6 +891,38 @@ pub fn create_gateway_client_key_bound(
     namespace: Option<String>,
     retention_days: Option<i64>,
 ) -> Result<GatewayKeyCreated, AppError> {
+    create_gateway_client_key_bound_with_environment(
+        conn,
+        actor,
+        name,
+        scopes,
+        token_budget,
+        rate_limit_per_min,
+        intake_id,
+        approval_json,
+        namespace,
+        retention_days,
+        is_production_environment(),
+    )
+}
+
+/// Explicit-environment form used by tests and trusted embedders. Keeping the
+/// environment as a parameter (instead of mutating a process-global env var)
+/// makes the production binding rule deterministically testable.
+#[allow(clippy::too_many_arguments)]
+pub fn create_gateway_client_key_bound_with_environment(
+    conn: &Connection,
+    actor: Option<&str>,
+    name: String,
+    scopes: Option<Vec<String>>,
+    token_budget: Option<i64>,
+    rate_limit_per_min: Option<i64>,
+    intake_id: Option<String>,
+    approval_json: Option<String>,
+    namespace: Option<String>,
+    retention_days: Option<i64>,
+    production: bool,
+) -> Result<GatewayKeyCreated, AppError> {
     ensure_gateway_receipt_binding_schema(conn).map_err(AppError::RuntimeError)?;
 
     let name = name.trim().to_string();
@@ -902,11 +951,14 @@ pub fn create_gateway_client_key_bound(
         None => None,
     };
 
-    let mut intake_id = intake_id
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
+    let explicit_intake_id = intake_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let mut intake_id = explicit_intake_id.clone();
     // Allow a caller to send only approval_json when the approval record itself
-    // identifies the intake.
+    // identifies the intake (sandbox only — production requires both fields).
     if intake_id.is_none() {
         if let Some(raw) = approval_json.as_deref() {
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) {
@@ -919,6 +971,19 @@ pub fn create_gateway_client_key_bound(
                     .filter(|value| !value.is_empty());
             }
         }
+    }
+    let has_approval = approval_json
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .is_some();
+    if production && (explicit_intake_id.is_none() || !has_approval) {
+        return Err(AppError::RuntimeError(
+            "Production gateway keys must be bound to an approved use-case intake: \
+             supply both intake_id and approval_json (set OPENLLM_ENVIRONMENT=sandbox \
+             for local development keys)"
+                .to_string(),
+        ));
     }
     let binding_required = intake_id.is_some() || approval_json.is_some();
 
@@ -1293,5 +1358,122 @@ mod tests {
         assert_eq!(TeamRole::from(Legacy::Member), TeamRole::Member);
         assert_eq!(TeamRole::from(Legacy::Viewer), TeamRole::Viewer);
         assert!(crate::commands::TeamRole::try_from(TeamRole::Owner).is_err());
+    }
+
+    fn bound_key_args(intake: Option<String>, approval: Option<String>) -> (String, Option<String>, Option<String>) {
+        let name = format!("key-{}", Uuid::new_v4().simple());
+        (name, intake, approval)
+    }
+
+    #[test]
+    fn production_keys_require_intake_and_approval_binding() {
+        let conn = test_db();
+        let (name, intake, approval) = bound_key_args(None, None);
+        let error = create_gateway_client_key_bound_with_environment(
+            &conn,
+            Some("admin@example.com"),
+            name,
+            None,
+            None,
+            None,
+            intake,
+            approval,
+            None,
+            None,
+            true,
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("must be bound"),
+            "{error}"
+        );
+
+        // An approval payload alone is not enough in production: the explicit
+        // intake_id must also be supplied.
+        let (name, intake, approval) = bound_key_args(
+            None,
+            Some(r#"{"intake_id":"intake-1","decision":"approved"}"#.to_string()),
+        );
+        let error = create_gateway_client_key_bound_with_environment(
+            &conn,
+            Some("admin@example.com"),
+            name,
+            None,
+            None,
+            None,
+            intake,
+            approval,
+            None,
+            None,
+            true,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("must be bound"), "{error}");
+    }
+
+    #[test]
+    fn production_key_with_approved_intake_succeeds() {
+        let conn = test_db();
+        conn.execute_batch(include_str!("../migrations/045_product_layer.sql"))
+            .unwrap();
+        conn.execute(
+            "INSERT INTO use_cases (id, owner, use_case, data_class, traffic, model_preference, status, created_at, updated_at)
+             VALUES ('intake-1', 'admin@example.com', 'test', 'internal', 'low', 'local', 'approved', '1', '1')",
+            [],
+        )
+        .unwrap();
+        let approval = r#"{"intake_id":"intake-1","decision":"approved"}"#.to_string();
+        let (name, intake, approval) =
+            bound_key_args(Some("intake-1".to_string()), Some(approval));
+        let created = create_gateway_client_key_bound_with_environment(
+            &conn,
+            Some("admin@example.com"),
+            name,
+            None,
+            None,
+            None,
+            intake,
+            approval,
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+        let bound: Option<String> = conn
+            .query_row(
+                "SELECT intake_id FROM gateway_client_keys WHERE id = ?1",
+                params![created.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(bound.as_deref(), Some("intake-1"));
+    }
+
+    #[test]
+    fn sandbox_keys_remain_unbound() {
+        let conn = test_db();
+        let (name, intake, approval) = bound_key_args(None, None);
+        let created = create_gateway_client_key_bound_with_environment(
+            &conn,
+            Some("dev@example.com"),
+            name,
+            None,
+            None,
+            None,
+            intake,
+            approval,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        let bound: Option<String> = conn
+            .query_row(
+                "SELECT intake_id FROM gateway_client_keys WHERE id = ?1",
+                params![created.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(bound, None);
     }
 }

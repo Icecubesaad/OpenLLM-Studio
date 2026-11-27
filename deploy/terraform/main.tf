@@ -19,7 +19,7 @@ locals {
   name = var.name
   # The task definition is a static artifact; only environment-specific values
   # are substituted. No credentials are ever written into Terraform state here.
-  task_definition_json = replace(replace(replace(replace(replace(replace(replace(
+  task_definition_json = replace(replace(replace(replace(replace(replace(replace(replace(
     file("${path.module}/../ecs/task-definition.json"),
     "__TASK_ROLE_ARN__", var.task_role_arn),
     "__EXECUTION_ROLE_ARN__", var.execution_role_arn),
@@ -27,7 +27,8 @@ locals {
     "__GATEWAY_TOKEN_SECRET_ARN__", var.gateway_token_secret_arn),
     "__LOG_GROUP__", aws_cloudwatch_log_group.openllm.name),
     "__AWS_REGION__", var.aws_region),
-    "__EFS_FILE_SYSTEM_ID__", var.efs_file_system_id)
+    "__EFS_FILE_SYSTEM_ID__", var.efs_file_system_id),
+    "__TRUSTED_SIGNING_PUBKEY__", var.trusted_signing_pubkey)
 }
 
 # ---------------------------------------------------------------------------
