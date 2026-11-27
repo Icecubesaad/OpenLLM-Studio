@@ -143,7 +143,7 @@ export function PrivateAiSetup({ onFinished }: Props) {
   const [receipt, setReceipt] = useState<ReceiptState | null>(null);
   const [evidenceStatus, setEvidenceStatus] = useState<WorkStatus>('idle');
   const [evidenceError, setEvidenceError] = useState<string | null>(null);
-  const [exportState, setExportState] = useState<ExportState>({ status: 'idle', detail: null });
+  const [exportState, setExportState] = useState<ExportState>({ status: 'idle', detail: null, filename: null });
   const [tamper, setTamper] = useState<{ status: TamperStatus; message: string | null }>({
     status: 'idle',
     message: null,
@@ -362,12 +362,20 @@ export function PrivateAiSetup({ onFinished }: Props) {
 
   /** The receipt ledger export is a separate milestone; failures stay visible. */
   const exportLedger = useCallback(async () => {
-    setExportState({ status: 'loading', detail: null });
+    setExportState({ status: 'loading', detail: null, filename: null });
     try {
-      await exportSignedReceipts('json');
-      setExportState({ status: 'ready', detail: 'Action-receipt ledger saved locally.' });
+      // The command returns the signed wrapper as text. Write those exact bytes
+      // to a named file so the out-of-band verifier has a real ledger to read.
+      const wrapper = await exportSignedReceipts('json');
+      const filename = `openllm-signed-receipts-${fileDateStamp()}.json`;
+      downloadFile(filename, wrapper, 'application/json');
+      setExportState({
+        status: 'ready',
+        detail: `Saved locally as ${filename} in your downloads folder`,
+        filename,
+      });
     } catch (error) {
-      setExportState({ status: 'error', detail: errorMessage(error) });
+      setExportState({ status: 'error', detail: errorMessage(error), filename: null });
     }
   }, []);
 

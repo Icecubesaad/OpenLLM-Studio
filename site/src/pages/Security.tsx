@@ -32,9 +32,9 @@ const CONTROLS: Array<[string, string]> = [
 
 const EVIDENCE: Array<[string, string]> = [
   ["Receipt chain", "Each new receipt has a chain index, an integrity hash and a signature field. The panel checks the chain and shows the root hash."],
-  ["Identity at the gate", "Model-call receipts carry actor, model, decision, prompt hash and a shared correlation id. Fields the caller could not supply are listed as omitted."],
+  ["Identity at the gate", "Model-call receipts carry actor, model, decision, prompt hash and a shared correlation id. Fields the caller could not supply are listed as omitted. Confidential → cloud is enforced with a signed deny; non-confidential desktop-chat cloud calls are observed-only (not_enforced), not blocked."],
   ["Clean-machine verifier", "The verifier CLI ships. With a pinned public key it re-checks the signature and replays every embedded receipt; it never reads the app database or device key."],
-  ["Signed exports", "Export the complete ledger as JSON or CSV. The passport adds a signed PDF, SBOM and TRACE bundle."],
+  ["Signed exports", "Export the complete ledger as JSON or CSV. The passport adds a signed PDF, SBOM and TRACE bundle; SBOM status is reported and a placeholder digest is labelled as such, not presented as a real inventory."],
   ["Legacy rows", "Records written before enrolment display as unsigned. We do not describe them as signed."],
   ["Open ports", "The passport reports open ports as unavailable rather than fabricating an empty list. Enforced egress policy and its snapshot are recorded separately."],
   ["Own disclaimer", "The passport states that fields are self-reported and signed by this device, and that it is not a certification."],

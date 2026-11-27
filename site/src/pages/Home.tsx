@@ -24,9 +24,9 @@ const ROLES: Array<[string, string]> = [
 ];
 
 const CHECKED: Array<[string, string]> = [
-  ["Receipt chain", "Verify the hash chain and signature in the app, on the device that recorded them."],
+  ["Receipt chain", "Verify the hash chain and signature in the app, on the device that recorded them. Confidential → cloud is enforced with a signed deny; non-confidential desktop-chat cloud calls are observed-only (not_enforced), not blocked."],
   ["Clean-machine verifier", "The verifier CLI ships. A pinned public key and independent ledger replay check the pack on a machine that never held the device key."],
-  ["Passport JSON", "Generate, verify and download the pack. Exports include a signed PDF, SBOM and TRACE bundle."],
+  ["Passport JSON", "Generate, verify and download the pack. Exports include a signed PDF, SBOM and TRACE bundle; SBOM status is reported and a placeholder digest is labelled as such, never presented as a real inventory."],
   ["Network list", "Every destination the app can contact is listed on the security page with the control you have."],
 ];
 

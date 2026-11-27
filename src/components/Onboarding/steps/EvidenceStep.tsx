@@ -2,9 +2,11 @@ import { shortHash } from '../../Enterprise/enterpriseUtils';
 import { isTauri } from '../../../lib/tauriInvoke';
 import { Button, LoadingRows, Notice } from '../../settings/SettingsKit';
 
-/** The verifier lives in the repository; placeholders are filled by the user. */
-const VERIFIER_COMMAND =
-  'cargo run --bin verify -- --passport <file> --anchor <64-hex> --ledger <file> --json';
+/** The verifier lives in the repository. The ledger file is filled from the
+ *  export we just saved; the passport path and pinned key stay user-supplied. */
+function verifierCommand(ledgerFile: string | null): string {
+  return `cargo run --bin verify -- --passport <file> --anchor <64-hex> --ledger ${ledgerFile ?? '<file>'} --json`;
+}
 
 export interface ReceiptState {
   raw: string;
@@ -18,6 +20,8 @@ export interface ReceiptState {
 export interface ExportState {
   status: 'idle' | 'loading' | 'ready' | 'error';
   detail: string | null;
+  /** Filename of the signed ledger wrapper actually downloaded, if any. */
+  filename: string | null;
 }
 
 interface Props {
@@ -57,6 +61,7 @@ export function EvidenceStep({
   onCopyVerifier,
   onOpenActionReceipts,
 }: Props) {
+  const verifyCommand = verifierCommand(exportState.filename);
   if (status === 'loading') {
     return (
       <div>
@@ -124,13 +129,13 @@ export function EvidenceStep({
       <div className="rounded-2xl border border-canvas-hairline bg-canvas-inset p-4">
         <h2 className="text-[14px] font-semibold text-ink">Verify outside the app</h2>
         <p className="mt-1 max-w-[64ch] text-[13px] leading-relaxed text-ink-muted">
-          Run the repository verifier on a machine you control. Replace <code className="font-mono">&lt;file&gt;</code> with exported paths and <code className="font-mono">&lt;64-hex&gt;</code> with the out-of-band key you choose to pin.
+          Run the repository verifier on a machine you control. Replace the passport <code className="font-mono">&lt;file&gt;</code> with its exported path and <code className="font-mono">&lt;64-hex&gt;</code> with the out-of-band key you choose to pin. The ledger path is filled from the export saved above{exportState.filename ? ` (${exportState.filename})` : ' once the export succeeds'}.
         </p>
         <pre
           className="mt-3 overflow-x-auto rounded-xl border border-canvas-hairline bg-canvas-surface px-3 py-2 font-mono text-[12px] leading-relaxed text-ink-soft"
           data-testid="pas-verifier-command"
-        >{VERIFIER_COMMAND}</pre>
-        <Button className="mt-2" size="sm" onClick={() => onCopyVerifier(VERIFIER_COMMAND)} data-testid="pas-copy-verifier">
+        >{verifyCommand}</pre>
+        <Button className="mt-2" size="sm" onClick={() => onCopyVerifier(verifyCommand)} data-testid="pas-copy-verifier">
           Copy command
         </Button>
         <dl className="mt-3 grid gap-2 sm:grid-cols-2">

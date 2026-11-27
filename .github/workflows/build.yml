@@ -172,6 +172,11 @@ jobs:
   # Portable Compliance Passport verifier. Built independently of the signed
   # desktop bundles so assessors can download a standalone `verify` binary.
   verify-binary:
+    # The build job creates the (draft) GitHub Release on tag pushes; wait for
+    # it so verifier assets attach to that same release.
+    needs: build
+    permissions:
+      contents: write # only needed to attach verifier assets to a release
     strategy:
       fail-fast: false
       matrix:
@@ -218,3 +223,27 @@ jobs:
             src-tauri/target/${{ matrix.target }}/release/verify
             src-tauri/target/${{ matrix.target }}/release/verify.exe
           if-no-files-found: error
+
+      # Evaluators need a prebuilt verifier on the release, not just a CI
+      # artifact. Tag pushes only; no code signing or commercial steps here.
+      - name: Attach verify binary to the GitHub Release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="src-tauri/target/${{ matrix.target }}/release"
+          # Release assets share one namespace, so name by platform/target.
+          if [ -f "$SRC/verify.exe" ]; then
+            ASSET="$SRC/verify-${{ matrix.label }}.exe"
+            cp "$SRC/verify.exe" "$ASSET"
+          elif [ -f "$SRC/verify" ]; then
+            ASSET="$SRC/verify-${{ matrix.label }}"
+            cp "$SRC/verify" "$ASSET"
+          else
+            echo "No built verify binary found at $SRC" >&2
+            exit 1
+          fi
+          gh release upload "${{ github.ref_name }}" "$ASSET" --clobber \
+            --repo "${{ github.repository }}"

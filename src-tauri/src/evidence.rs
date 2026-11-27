@@ -1080,9 +1080,12 @@ pub fn verify_passport_with_anchor(
 
 /// Toggle the append-only triggers on `audit_events`.
 ///
-/// The triggers are intentionally NOT installed at startup: normal maintenance
-/// (including legacy migration) updates receipt rows. An administrator or a
-/// governance workflow opts in once the ledger is healthy.
+/// The triggers are installed BY DEFAULT at startup (see `lib.rs`): an evidence
+/// ledger that can be silently edited is not evidence. Only an explicit
+/// developer escape hatch — `OPENLLM_DEV_ALLOW_AUDIT_EDIT=1` (or `true`) — skips
+/// that install for legacy maintenance / dedup work on a local install. An
+/// administrator can still toggle them explicitly with this helper or the
+/// `audit_set_readonly` command (PolicyWrite-gated).
 pub fn set_audit_readonly(db_path: &Path, enabled: bool) -> Result<(), AppError> {
     let conn = Connection::open(db_path)?;
     audit_logger::ensure_table(&conn)?;
@@ -1179,6 +1182,30 @@ pub fn export_signed_receipts(
         other => return Err(format!("Unsupported receipt export format: {other}")),
     };
     audit_logger::export_chain(&conn, format).map_err(|e| e.to_string())
+}
+
+/// Read-only passport facts for the CISO posture view. Exposed to the frontend
+/// as `passport_metadata` (the Rust helper of that name takes a `&Path` and is
+/// defined below alongside the admin dispatcher). It never generates or
+/// mutates a passport, and reports only what this device actually has.
+#[tauri::command(rename = "passport_metadata")]
+pub fn passport_metadata_command(
+    db_path: tauri::State<'_, PathBuf>,
+) -> Result<Value, String> {
+    require_evidence_permission(db_path.as_path(), crate::team_host::rbac::Permission::AuditRead)?;
+    passport_metadata(db_path.as_path()).map_err(|e| e.to_string())
+}
+
+/// Report whether the append-only receipt triggers are installed. Exposed to
+/// the frontend as `audit_readonly_enabled` (the Rust helper of that name takes
+/// a `&Path`). This is a read-only AuditRead command: it never flips the state,
+/// which remains the PolicyWrite-gated `audit_set_readonly` command.
+#[tauri::command(rename = "audit_readonly_enabled")]
+pub fn audit_readonly_enabled_command(
+    db_path: tauri::State<'_, PathBuf>,
+) -> Result<bool, String> {
+    require_evidence_permission(db_path.as_path(), crate::team_host::rbac::Permission::AuditRead)?;
+    audit_readonly_enabled(db_path.as_path()).map_err(|e| e.to_string())
 }
 
 // ── Minimal hand-written PDF 1.4 writer (no PDF crate) ─────────────────────
@@ -2259,6 +2286,7 @@ const ADMIN_READ_ALLOWLIST: &[&str] = &[
     "get_usage_stats",
     "list_team_members",
     "passport_metadata",
+    "audit_readonly_enabled",
     "evidence_due_list",
     "evidence_retention_get",
 ];
@@ -2850,6 +2878,9 @@ pub fn admin_read_only_command(db_path: &Path, cmd: &str) -> Result<Value, AppEr
             )?)
         }
         "passport_metadata" => passport_metadata(db_path),
+        "audit_readonly_enabled" => {
+            Ok(serde_json::to_value(audit_readonly_enabled(db_path)?)?)
+        }
         "evidence_due_list" => {
             let conn = Connection::open(db_path)?;
             Ok(serde_json::to_value(

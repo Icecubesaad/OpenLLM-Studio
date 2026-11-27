@@ -25,7 +25,7 @@ This section states **current** status only. The analysis below it is kept uncha
 
 **CONDITIONAL YES.** Useful now as a *paid design-partner wedge* for a narrow, high-pain scenario; **not yet** as a general "AI governance platform" or a category claim.
 
-The credible core is the evidence engine: hash-chained Ed25519 signed receipts (default-on append-only ledger), Rust-enforced classification/egress refusal, a signed Compliance Passport with SBOM/TRACE, and an implemented intake → risk tier → sandbox/production key → passport workflow. The gap between story and buyer-ready product is still material: receipts do not bind actor/model/prompt, trust is self-attested by default, verification trusts the passport's own flag, E2E uses mocked IPC, and there is no customer or auditor acceptance.
+As of commit b03e7af (see Status update above for current state), the credible core is the evidence engine: hash-chained Ed25519 signed receipts that bind actor, model and prompt hash under a shared correlation id (default-on append-only ledger), Rust-enforced classification/egress refusal including confidential → cloud denial, a signed Compliance Passport with SBOM/TRACE, a standalone verifier that recomputes the embedded chain against an out-of-band anchor instead of trusting the passport's own flag, and an implemented intake → risk tier → sandbox/production key → passport workflow. The gap between story and buyer-ready product is still material, but it now sits in validation rather than the core claims: the browser E2E suite uses mocked IPC and launches no live Tauri backend, and there is no customer or auditor acceptance and no measured time-to-evidence.
 
 ## Why the market context is favourable but not decisive
 
@@ -47,7 +47,7 @@ The credible core is the evidence engine: hash-chained Ed25519 signed receipts (
 - **Most value: IT admin** — approves JIT requests with a signed decision, manages NHIs with expiry, reads access reviews and identity status.
 - **Broadest workflow: platform engineer** — provider registration, discovery, deployment-bundle generation, fleet task queue, GPU pool scheduling (mostly read/generate only).
 - **Well served:** business user (real intake + two working wizards) and developer (real gateway keys, budgets, usage).
-- **Underserved: CISO** — only chain/signature status, two enforcement flags and a *static* code-inventory count; cannot answer the ungated-command or posture question. **Agent/NHI** is second: an admin inventory, not a usable identity, and gated behind `access:read`.
+- **Underserved: CISO** — reads live commands through `CisoView` (`Promise.allSettled` over chain, enforcement, retention, passport, due exports and read-only state), not a static count; several rows are honestly labelled "not measured yet" (ungated command count, passport posture, audit retention, due exports, append-only state, evidence coverage), so the ungated-command and posture questions are still open. **Agent/NHI** is second: an admin inventory, not a usable identity, and gated behind `access:read`.
 
 ## Capability vs story gaps that block a broad sale
 

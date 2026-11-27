@@ -20,6 +20,7 @@ const ADMIN_REST_COMMANDS = new Set([
   'get_usage_stats',
   'list_team_members',
   'passport_metadata',
+  'audit_readonly_enabled',
   'evidence_due_list',
   'evidence_retention_get',
 ]);

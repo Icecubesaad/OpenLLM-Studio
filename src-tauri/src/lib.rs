@@ -1701,6 +1701,8 @@ pub fn run() {
             evidence::verify_passport_json,
             evidence::verify_audit_chain,
             evidence::export_signed_receipts,
+            evidence::passport_metadata_command,
+            evidence::audit_readonly_enabled_command,
             evidence::generate_sbom,
             evidence::generate_compliance_passport_pdf,
             evidence::export_trace_evidence,
