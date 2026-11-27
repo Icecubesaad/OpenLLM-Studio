@@ -749,6 +749,103 @@ samp {
   font-size: var(--text-small);
 }
 
+/* ---------- design-partner application ---------- */
+
+.apply-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-lg);
+  margin-top: var(--space-xl);
+  max-width: 60ch;
+}
+
+.apply-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  min-width: 0;
+}
+
+.apply-field--wide {
+  grid-column: 1 / -1;
+}
+
+.apply-field label {
+  color: var(--color-ink);
+  font-size: var(--text-small);
+  font-weight: 500;
+}
+
+.apply-field input,
+.apply-field select,
+.apply-field textarea {
+  width: 100%;
+  min-height: 48px;
+  padding: var(--space-sm) var(--space-md);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-control);
+  background: var(--color-paper-2);
+  color: var(--color-ink);
+  font: inherit;
+  font-size: var(--text-small);
+}
+
+.apply-field textarea {
+  min-height: 120px;
+  resize: vertical;
+}
+
+.apply-field input::placeholder,
+.apply-field textarea::placeholder {
+  color: var(--color-ink-muted);
+}
+
+.apply-consent {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-sm);
+  color: var(--color-ink-soft);
+  font-size: var(--text-small);
+}
+
+.apply-consent input {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  accent-color: var(--color-accent);
+}
+
+.apply-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+}
+
+.apply-ready {
+  max-width: 70ch;
+  margin-top: var(--space-xl);
+  padding: var(--space-lg);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-panel);
+  background: var(--color-paper-2);
+}
+
+.apply-ready textarea {
+  width: 100%;
+  min-height: 240px;
+  margin-top: var(--space-md);
+  padding: var(--space-md);
+  border: 1px solid var(--color-rule-soft);
+  border-radius: var(--radius-control);
+  background: var(--color-paper);
+  color: var(--color-ink-soft);
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  line-height: 1.5;
+}
+
 /* ---------- pricing ---------- */
 
 .display-sm {
@@ -931,15 +1028,15 @@ samp {
     white-space: nowrap;
   }
 
-  .app-frame .table th:nth-child(3),
-  .app-frame .table td:nth-child(3),
+  /* On narrow screens drop only the model column; keep actor and decision visible. */
   .app-frame .table th:nth-child(4),
   .app-frame .table td:nth-child(4) {
     display: none;
   }
 
   .fields,
-  .stat-row {
+  .stat-row,
+  .apply-form {
     grid-template-columns: minmax(0, 1fr);
   }
 

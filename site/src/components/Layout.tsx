@@ -3,13 +3,14 @@ import { Wordmark } from "./Brand";
 import { ButtonLink, cx } from "./ui";
 import { LINKS, VERSION } from "../lib/site";
 
-export type PageId = "home" | "pricing" | "download" | "security";
+export type PageId = "home" | "pricing" | "download" | "security" | "enterprise";
 
 const NAV: Array<{ id: PageId; label: string; href: string }> = [
   { id: "home", label: "Evidence", href: "/" },
   { id: "pricing", label: "Pricing", href: "/pricing" },
   { id: "download", label: "Download", href: "/download" },
   { id: "security", label: "Security", href: "/security" },
+  { id: "enterprise", label: "Design partners", href: "/enterprise" },
 ];
 
 function Nav({ current }: { current: PageId }) {
@@ -42,6 +43,9 @@ function Nav({ current }: { current: PageId }) {
           <a href={LINKS.repo} target="_blank" rel="noopener noreferrer" className="nav__link">
             GitHub
           </a>
+          <ButtonLink href="/enterprise" size="sm" variant="secondary">
+            Apply as a design partner
+          </ButtonLink>
           <ButtonLink href="/download" size="sm">
             Download
           </ButtonLink>
@@ -98,6 +102,7 @@ function Footer() {
               <li><a href="/download">Download</a></li>
               <li><a href="/pricing">Pricing</a></li>
               <li><a href="/security">Security and privacy</a></li>
+              <li><a href="/enterprise">Design-partner application</a></li>
             </ul>
           </nav>
           <nav aria-label="Project">

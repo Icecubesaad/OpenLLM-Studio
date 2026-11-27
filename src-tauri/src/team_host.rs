@@ -619,12 +619,21 @@ async fn chat_completions(
         num_predict: req.max_tokens.and_then(|v| i32::try_from(v).ok()).filter(|v| *v > 0),
         ..Default::default()
     };
+    // Thread the authenticated principal into the signed routing receipt.
+    // The deprecated shared token is a principal but not a per-client key, so
+    // it is deliberately not reported as a gateway key id.
+    let gateway_key_id = if auth.via_legacy_token {
+        None
+    } else {
+        Some(auth.id.clone())
+    };
     let gateway_req = gateway::GatewayRequest {
         model: model.clone(),
         messages: req.messages,
         options: Some(options),
         tools: req.tools,
         request_id: Some(id.clone()),
+        gateway_key_id,
     };
     let mut rx = state
         .backend

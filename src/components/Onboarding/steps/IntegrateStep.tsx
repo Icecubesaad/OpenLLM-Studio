@@ -75,7 +75,7 @@ export function IntegrateStep({ intakeId, health, test, onCheckHealth, onTestCal
         Want the pass criteria before you go live?{' '}
         <a
           className="text-coral underline decoration-[rgba(139, 139, 139,0.4)] underline-offset-2 hover:text-coral focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
-          href="https://github.com/openllm-studio/openllm-studio/tree/main/evals"
+          href="https://github.com/Icecubesaad/OpenLLM-Studio/tree/main/evals"
           target="_blank"
           rel="noreferrer"
         >

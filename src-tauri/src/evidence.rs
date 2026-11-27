@@ -236,6 +236,24 @@ pub struct CompliancePassport {
     /// Mapping of signed receipt fields to TRACE / RATS / EAT concepts.
     #[serde(default)]
     pub trace_evidence_mapping: Value,
+    /// Regulated use-case intake records from `use_case_intake` at generation
+    /// time. Empty only when the table could not be read; `use_cases_status`
+    /// then says why so an empty array is never passed off as "no use cases".
+    #[serde(default)]
+    pub use_cases: Vec<crate::use_case_intake::UseCase>,
+    /// `captured`, or `unavailable: <reason>` when the intake table could not be
+    /// read. Covered by the passport signature.
+    #[serde(default)]
+    pub use_cases_status: String,
+    /// Real audit-ledger configuration: append-only triggers, the global audit
+    /// kill switch and the count of rows without a receipt hash. Null values
+    /// mean the fact could not be read; `status` explains which.
+    #[serde(default)]
+    pub audit_config: Value,
+    /// Build/runtime provenance: git commit, executable digest and compiler
+    /// version. Null fields are explicitly unavailable, never invented.
+    #[serde(default)]
+    pub build_provenance: Value,
     pub disclaimer: String,
     /// Base64 Ed25519 signature over the canonical JSON of every field above.
     pub signature: Option<String>,
@@ -537,6 +555,80 @@ fn installed_model_names(db_path: &Path) -> Vec<String> {
     names
 }
 
+/// Real audit-ledger configuration snapshot. Every value is read at passport
+/// generation time; a failed read is `null` (with `status` naming the partial
+/// capture) rather than a plausible-looking default.
+fn audit_config_snapshot(db_path: &Path, conn: &Connection) -> Value {
+    let append_only = match audit_readonly_enabled(db_path) {
+        Ok(enabled) => json!(enabled),
+        Err(error) => {
+            eprintln!("[EVIDENCE] append-only trigger state unavailable: {error}");
+            Value::Null
+        }
+    };
+    // Pre-chain rows had no integrity hash at all. Counting them tells an
+    // assessor how much of this ledger predates signed receipts.
+    let legacy_unhashed_rows = match conn.query_row(
+        "SELECT COUNT(*) FROM audit_events WHERE integrity_hash IS NULL OR integrity_hash = ''",
+        [],
+        |row| row.get::<_, i64>(0),
+    ) {
+        Ok(count) => json!(count),
+        Err(error) => {
+            eprintln!("[EVIDENCE] legacy unhashed row count unavailable: {error}");
+            Value::Null
+        }
+    };
+    let status = if append_only.is_null() || legacy_unhashed_rows.is_null() {
+        "partial: one or more facts could not be read (see null fields)"
+    } else {
+        "captured"
+    };
+    json!({
+        "append_only": append_only,
+        "audit_disabled": audit_logger::audit_disabled(),
+        "legacy_unhashed_rows": legacy_unhashed_rows,
+        "status": status,
+    })
+}
+
+/// Build/runtime provenance. `git_sha` and `rustc_version` come from build.rs
+/// (`option_env!`); `binary_sha256` is computed from the executable actually
+/// running when the passport was generated. Unavailable values stay null.
+fn build_provenance_snapshot() -> Value {
+    let git_sha = option_env!("OPENLLM_GIT_SHA")
+        .map(str::trim)
+        .filter(|sha| sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()));
+    let rustc_version = option_env!("OPENLLM_RUSTC_VERSION")
+        .map(str::trim)
+        .filter(|version| !version.is_empty());
+    let binary_sha256 = match std::env::current_exe() {
+        Ok(path) => match std::fs::read(&path) {
+            Ok(bytes) => Some(sha256_hex(&bytes)),
+            Err(error) => {
+                eprintln!("[EVIDENCE] cannot hash running executable: {error}");
+                None
+            }
+        },
+        Err(error) => {
+            eprintln!("[EVIDENCE] cannot locate running executable: {error}");
+            None
+        }
+    };
+    let status = if git_sha.is_some() && rustc_version.is_some() && binary_sha256.is_some() {
+        "captured"
+    } else {
+        "partial: one or more fields were unavailable at build/generation time (see null fields)"
+    };
+    json!({
+        "git_sha": git_sha,
+        "binary_sha256": binary_sha256,
+        "rustc_version": rustc_version,
+        "binary_sha256_source": "SHA-256 of std::env::current_exe() read at passport generation time",
+        "status": status,
+    })
+}
+
 /// Build the signed Compliance Passport for the database at `db_path` and
 /// return pretty-printed JSON.
 pub fn build_compliance_passport(db_path: &Path) -> Result<String, AppError> {
@@ -564,6 +656,17 @@ pub fn build_compliance_passport(db_path: &Path) -> Result<String, AppError> {
     let egress_policy = serde_json::to_value(&egress_snapshot)?;
     let installed_models = installed_model_names(db_path);
     let egress_enabled = egress_snapshot.enabled;
+    // Bind the regulated use case(s) to this evidence pack. A failed read is
+    // reported explicitly instead of presenting an empty array as "no cases".
+    let (use_cases, use_cases_status) = match crate::use_case_intake::list_intakes(&conn) {
+        Ok(records) => (records, "captured".to_string()),
+        Err(error) => {
+            eprintln!("[EVIDENCE] use-case intake records unavailable: {error}");
+            (Vec::new(), format!("unavailable: {error}"))
+        }
+    };
+    let audit_config = audit_config_snapshot(db_path, &conn);
+    let build_provenance = build_provenance_snapshot();
 
     let mut passport = CompliancePassport {
         generated_at: chrono::Utc::now().to_rfc3339(),
@@ -627,6 +730,10 @@ pub fn build_compliance_passport(db_path: &Path) -> Result<String, AppError> {
         installed_models,
         signature_trust,
         trace_evidence_mapping: trace_map,
+        use_cases,
+        use_cases_status,
+        audit_config,
+        build_provenance,
         disclaimer: DISCLAIMER.to_string(),
         signature: None,
         signing_public_key: public_key,
@@ -1110,6 +1217,10 @@ fn passport_pdf_lines(value: &Value) -> Vec<String> {
         ("egress_policy", "Egress policy"),
         ("installed_models", "Installed models"),
         ("signature_trust", "Signature trust"),
+        ("use_cases_status", "Use-case capture status"),
+        ("use_cases", "Use cases"),
+        ("audit_config", "Audit config"),
+        ("build_provenance", "Build provenance"),
         ("sbom_hash", "SBOM SHA-256"),
         ("sbom_status", "SBOM status"),
         ("trace_evidence_mapping", "TRACE/RATS/EAT mapping"),
@@ -1250,11 +1361,11 @@ fn split_pdf_signature(bytes: &[u8]) -> Option<(Vec<u8>, &[u8])> {
     Some((signed, &bytes[block_start..end - 1]))
 }
 
-fn pdf_invalid(reason: impl Into<String>) -> PdfVerification {
+fn pdf_invalid_with_trust(reason: impl Into<String>, trust: &str) -> PdfVerification {
     PdfVerification {
         valid: false,
         reason: reason.into(),
-        trust: crate::signature_trust::trust_level().to_string(),
+        trust: trust.to_string(),
     }
 }
 
@@ -1335,35 +1446,101 @@ pub fn sign_passport_pdf(path: &Path, value: &Value) -> Result<(), AppError> {
 /// the unchanged JSON passport signature, and finally the configured trust
 /// anchor (pinned when one exists, otherwise honestly `self-attested`).
 pub fn verify_passport_pdf(path: &Path) -> Result<PdfVerification, AppError> {
+    verify_passport_pdf_with_anchor(path, None)
+}
+
+/// Portable PDF verifier: an explicitly supplied `pinned_anchor` overrides the
+/// process environment exactly as `verify_passport_with_anchor` does for the
+/// JSON passport. Self-contained PDFs can therefore be checked out of band.
+pub fn verify_passport_pdf_with_anchor(
+    path: &Path,
+    pinned_anchor: Option<&str>,
+) -> Result<PdfVerification, AppError> {
+    // Resolve trust before reading the document so every failure path reports
+    // the trust this verifier actually used, never the device's environment.
+    let (anchor, trust): (Option<String>, String) = match pinned_anchor {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Ok(pdf_invalid_with_trust(
+                    "Supplied trust anchor must be a 64-character hex Ed25519 public key",
+                    "unverifiable",
+                ));
+            }
+            (Some(trimmed.to_ascii_lowercase()), "pinned".to_string())
+        }
+        None => match crate::signature_trust::pinned_anchor_status() {
+            crate::signature_trust::AnchorStatus::Configured(hex) => {
+                (Some(hex), "pinned".to_string())
+            }
+            crate::signature_trust::AnchorStatus::NotConfigured { .. } => {
+                (None, "self-attested".to_string())
+            }
+            crate::signature_trust::AnchorStatus::Malformed(error) => {
+                // Fail closed: a broken anchor is a configuration error, not a
+                // reason to silently accept a self-attested PDF.
+                return Ok(pdf_invalid_with_trust(
+                    &format!("Pinned trust anchor is unusable: {error}"),
+                    "unverifiable",
+                ));
+            }
+        },
+    };
+
     let bytes = std::fs::read(path)?;
     let Some((body, block)) = split_pdf_signature(&bytes) else {
-        return Ok(pdf_invalid("PDF passport has no OPENLLM signature block"));
+        return Ok(pdf_invalid_with_trust(
+            "PDF passport has no OPENLLM signature block",
+            &trust,
+        ));
     };
     if !body.starts_with(b"%PDF-1.") || !body.windows(5).any(|w| w == b"%%EOF") {
-        return Ok(pdf_invalid("Signed bytes are not a PDF 1.x document"));
+        return Ok(pdf_invalid_with_trust(
+            "Signed bytes are not a PDF 1.x document",
+            &trust,
+        ));
     }
 
     let block_text = std::str::from_utf8(block).unwrap_or("");
     let manifest_bytes = match B64.decode(block_text.trim()) {
         Ok(bytes) => bytes,
-        Err(_) => return Ok(pdf_invalid("Signature manifest is not valid base64")),
+        Err(_) => {
+            return Ok(pdf_invalid_with_trust(
+                "Signature manifest is not valid base64",
+                &trust,
+            ))
+        }
     };
     // Reject any non-canonical spelling of the base64 block (e.g. a changed
     // padding bit that would decode to the same bytes).
     if B64.encode(&manifest_bytes) != block_text.trim() {
-        return Ok(pdf_invalid("Signature manifest encoding was modified"));
+        return Ok(pdf_invalid_with_trust(
+            "Signature manifest encoding was modified",
+            &trust,
+        ));
     }
     let manifest: Value = match serde_json::from_slice(&manifest_bytes) {
         Ok(value) => value,
-        Err(_) => return Ok(pdf_invalid("Signature manifest is not valid JSON")),
+        Err(_) => {
+            return Ok(pdf_invalid_with_trust(
+                "Signature manifest is not valid JSON",
+                &trust,
+            ))
+        }
     };
     if manifest.get("alg").and_then(Value::as_str) != Some(PDF_SIG_ALG) {
-        return Ok(pdf_invalid("Unsupported PDF passport signature algorithm"));
+        return Ok(pdf_invalid_with_trust(
+            "Unsupported PDF passport signature algorithm",
+            &trust,
+        ));
     }
 
     let actual_pdf_hash = sha256_hex(&body);
     if manifest.get("pdf_sha256").and_then(Value::as_str) != Some(actual_pdf_hash.as_str()) {
-        return Ok(pdf_invalid("PDF document bytes were modified after signing"));
+        return Ok(pdf_invalid_with_trust(
+            "PDF document bytes were modified after signing",
+            &trust,
+        ));
     }
     let payload_bytes = match manifest
         .get("payload_base64")
@@ -1371,15 +1548,28 @@ pub fn verify_passport_pdf(path: &Path) -> Result<PdfVerification, AppError> {
         .and_then(|s| B64.decode(s).ok())
     {
         Some(bytes) => bytes,
-        None => return Ok(pdf_invalid("Embedded passport payload is missing or corrupt")),
+        None => {
+            return Ok(pdf_invalid_with_trust(
+                "Embedded passport payload is missing or corrupt",
+                &trust,
+            ))
+        }
     };
     let payload_hash = sha256_hex(&payload_bytes);
     if manifest.get("payload_sha256").and_then(Value::as_str) != Some(payload_hash.as_str()) {
-        return Ok(pdf_invalid("Embedded passport payload hash does not match"));
+        return Ok(pdf_invalid_with_trust(
+            "Embedded passport payload hash does not match",
+            &trust,
+        ));
     }
     let payload: Value = match serde_json::from_slice::<Value>(&payload_bytes) {
         Ok(value) if value.is_object() => value,
-        _ => return Ok(pdf_invalid("Embedded passport payload is not a JSON object")),
+        _ => {
+            return Ok(pdf_invalid_with_trust(
+                "Embedded passport payload is not a JSON object",
+                &trust,
+            ))
+        }
     };
 
     let mut unsigned = manifest.clone();
@@ -1389,7 +1579,10 @@ pub fn verify_passport_pdf(path: &Path) -> Result<PdfVerification, AppError> {
     }
     let manifest_hash = sha256_hex(canonical_json(&unsigned).as_bytes());
     if manifest.get("manifest_sha256").and_then(Value::as_str) != Some(manifest_hash.as_str()) {
-        return Ok(pdf_invalid("Signature manifest hash does not match"));
+        return Ok(pdf_invalid_with_trust(
+            "Signature manifest hash does not match",
+            &trust,
+        ));
     }
 
     let public_key = manifest
@@ -1402,34 +1595,45 @@ pub fn verify_passport_pdf(path: &Path) -> Result<PdfVerification, AppError> {
         .and_then(Value::as_str)
         .unwrap_or("");
     if !audit_logger::verify_signature_with_public_key(public_key, &manifest_hash, signature)? {
-        return Ok(pdf_invalid("PDF passport signature is invalid"));
+        return Ok(pdf_invalid_with_trust(
+            "PDF passport signature is invalid",
+            &trust,
+        ));
     }
     if !audit_logger::verify_signature_with_public_key(public_key, &payload_hash, payload_signature)? {
-        return Ok(pdf_invalid("Embedded JSON passport signature is invalid"));
+        return Ok(pdf_invalid_with_trust(
+            "Embedded JSON passport signature is invalid",
+            &trust,
+        ));
     }
 
-    let trust = crate::signature_trust::trust_level().to_string();
-    match crate::signature_trust::pinned_anchor_status() {
-        crate::signature_trust::AnchorStatus::Configured(pinned) => {
-            let manifest_digest = hex::decode(&manifest_hash).unwrap_or_default();
-            let payload_digest = hex::decode(&payload_hash).unwrap_or_default();
-            if !crate::signature_trust::verify_with_pinned_key(&pinned, signature, &manifest_digest)
-                || !crate::signature_trust::verify_with_pinned_key(&pinned, payload_signature, &payload_digest)
-            {
-                return Ok(pdf_invalid("PDF passport signer is not the pinned trust anchor"));
-            }
+    if let Some(pinned) = anchor.as_deref() {
+        if public_key != pinned {
+            return Ok(pdf_invalid_with_trust(
+                "Pinned trust anchor does not match the passport's receipt signer",
+                &trust,
+            ));
         }
-        crate::signature_trust::AnchorStatus::NotConfigured { .. } => {}
-        crate::signature_trust::AnchorStatus::Malformed(error) => {
-            // Fail closed: a broken anchor is a configuration error, not a
-            // reason to silently accept a self-attested PDF.
-            return Ok(pdf_invalid(&format!(
-                "Pinned trust anchor is unusable: {error}"
-            )));
+        let manifest_digest = hex::decode(&manifest_hash).unwrap_or_default();
+        let payload_digest = hex::decode(&payload_hash).unwrap_or_default();
+        if !crate::signature_trust::verify_with_pinned_key(pinned, signature, &manifest_digest)
+            || !crate::signature_trust::verify_with_pinned_key(
+                pinned,
+                payload_signature,
+                &payload_digest,
+            )
+        {
+            return Ok(pdf_invalid_with_trust(
+                "PDF passport signer is not the pinned trust anchor",
+                &trust,
+            ));
         }
     }
     if manifest.get("signature_trust").and_then(Value::as_str) != Some(trust.as_str()) {
-        return Ok(pdf_invalid("PDF passport trust claim does not match this verifier"));
+        return Ok(pdf_invalid_with_trust(
+            "PDF passport trust claim does not match this verifier",
+            &trust,
+        ));
     }
     // Keep the parsed payload in scope: it is the evidence an assessor reads.
     let _ = payload;

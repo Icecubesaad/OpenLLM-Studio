@@ -10,30 +10,32 @@ web
 
 All personas use the same product in role-scoped views: regulated-enterprise IT/security admins (CISO, GRC, IT admin), platform/AI engineers, developers working locally, business users, and non-human agent identities. **Confirmed by the user for this redesign** (answer: "all").
 
-Typical situations: governing private AI across an organisation; standing up a runtime/gateway on one GPU or a small team server; proving to an assessor what a model or agent did; onboarding a new use case from sandbox to production.
+Typical situations in this wedge: one regulated private-AI use case on one GPU or a small team server — a confidential document to a local model — recorded as a signed evidence pack and handed to an assessor. Standing up a runtime/gateway and onboarding that use case from sandbox to production are in service of that one pack. "All personas" describes who reads the pack, not a broad governance platform claim.
 
 ## Product Purpose
 
-OpenLLM Studio is a local-first private-AI governance and evidence platform. It runs alongside existing inference (llama.cpp, vLLM, SGLang, Ollama, AWS Bedrock/SageMaker, Azure, Vertex) and turns model calls, agent actions, approvals and policy decisions into hash-chained, signed receipts. A Compliance Passport bundles that evidence into a verifiable pack. Success = a company can answer "who used which model with which data, and can you prove it?" without migrating its stack.
+OpenLLM Studio is a local-first private-AI evidence tool for **one regulated use case**. It runs alongside existing inference (llama.cpp, vLLM, SGLang, Ollama, AWS Bedrock/SageMaker, Azure, Vertex) and turns that use case's model calls, tool actions and routing decisions into hash-chained, signed receipts. A Compliance Passport bundles the receipt rows into a pack a reviewer can replay independently. Success = one named use case can answer "who used which model with which data, and can you prove it?" with a signed pack, without migrating the serving stack. It is not a general AI-governance platform.
 
 **Source:** repository implementation and the user's product brief (inference confirmed in `src-tauri/src/`; positioning from `docs/OPENLLM_MARKET_READY_PRODUCT_PLAN.md`, used as product-history evidence only — not as visual authority).
 
 ## Positioning
 
-The trust layer for private AI: signed runtime evidence across device, on-prem and cloud, with integration rather than migration. Neighbouring platforms produce policy documents or govern only traffic that passes through their gateway; OpenLLM produces device-generated, independently checkable proof.
+**The signed evidence pack for one regulated private-AI use case.** Device-generated receipts, identity-bound at the model-call gate, and a verifier that replays the ledger with a pinned public key on a machine that never held the device key. The wedge is narrow on purpose: one scenario, one pack, one pass/fail gate ([`docs/WEDGE_ACCEPTANCE.md`](docs/WEDGE_ACCEPTANCE.md)).
+
+One chain spanning device, on-prem and cloud is a **design-partner measurement target**, not a shipped claim. Neighbouring platforms produce policy documents or govern only traffic through their gateway; OpenLLM produces independently checkable proof for one use case.
 
 **Inferred from confirmed code and research** (`docs/MARKET_ATTENTION_AND_E2E_COVERAGE_STUDY.md`), labelled as inference rather than user-stated fact.
 
 ## Operating Context
 
 - Desktop app (Tauri 2 + React + TypeScript) with a Rust backend; browser/headless admin host also exists.
-- Workflows: 7-stage first-run setup, use-case intake and risk tiering (5/15/30 business-day SLA), sandbox → production promotion, gateway key management, receipt inspection and tamper test, passport generation/verification, access reviews/JIT, fleet and GPU pool, evidence templates, scheduled evidence export.
-- Environments: one local GPU/machine; small team server; company VPC/on-prem/cloud.
+- Workflows: 7-stage first-run setup (`src/components/Onboarding/PrivateAiSetup.tsx`), use-case intake and risk tiering (5/15/30 business-day SLA), sandbox → production promotion, gateway key management, receipt inspection and tamper test, passport generation/verification, access reviews/JIT, fleet and GPU pool, evidence templates, scheduled evidence export.
+- Environments: one local GPU/machine; small team server; company VPC/on-prem/cloud. Cross-environment single-chain continuity is measured with design partners, not asserted here.
 - Evidence discipline: no "HIPAA certified" or invented metrics; research targets are labelled as targets, never shown as current values.
 
 ## Capabilities and Constraints
 
-- Confirmed in code: signed receipts, signed JSON/PDF passport, reproducible SBOM, TRACE mapping, gateway with per-client keys/scopes/budgets, provider adapters, egress enforcement, data-classification routing, RBAC, OIDC+PKCE+JWKS, signed SAML with claim-scope checks, SCIM 2.0, approved MCP registry, fleet tasks, GPU pool, usage attestation, vertical starter kits, metrics dashboard, persona views, scheduled evidence export.
+- Confirmed in code: signed receipts with actor/model/decision/correlation id at the model-call gate, append-only receipt triggers on by default, standalone verifier CLI with pinned anchor and independent ledger replay, egress enforcement in Rust, retention read command, SIEM webhook delivery with retry, admin write tier with a separate token, signed JSON/PDF passport, SBOM generation with a labelled placeholder on failure, TRACE mapping, gateway with per-client keys/scopes/budgets, provider adapters, data-classification routing, RBAC, OIDC+PKCE+JWKS, signed SAML with claim-scope checks, SCIM 2.0, approved MCP registry, fleet tasks, GPU pool, usage attestation, vertical starter kits, metrics dashboard, persona views, scheduled evidence export. See [`docs/RECEIPT_AND_PASSPORT_SCHEMA.md`](docs/RECEIPT_AND_PASSPORT_SCHEMA.md).
 - Local demo preview uses the process-env override `OPENLLM_DEV_TIER`; shipped builds use signed keys.
 - Full test suite is green at the start of this redesign: 616 Rust lib tests, all integration suites, 1355 Vitest tests, 14/14 Wdio specs.
 - Open decisions: design system is being replaced in this run; `docs/DESIGN.md` is explicitly out of scope and must not be consulted.

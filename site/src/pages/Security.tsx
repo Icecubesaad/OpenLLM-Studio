@@ -32,15 +32,18 @@ const CONTROLS: Array<[string, string]> = [
 
 const EVIDENCE: Array<[string, string]> = [
   ["Receipt chain", "Each new receipt has a chain index, an integrity hash and a signature field. The panel checks the chain and shows the root hash."],
+  ["Identity at the gate", "Model-call receipts carry actor, model, decision, prompt hash and a shared correlation id. Fields the caller could not supply are listed as omitted."],
+  ["Clean-machine verifier", "The verifier CLI ships. With a pinned public key it re-checks the signature and replays every embedded receipt; it never reads the app database or device key."],
   ["Signed exports", "Export the complete ledger as JSON or CSV. The passport adds a signed PDF, SBOM and TRACE bundle."],
   ["Legacy rows", "Records written before enrolment display as unsigned. We do not describe them as signed."],
+  ["Open ports", "The passport reports open ports as unavailable rather than fabricating an empty list. Enforced egress policy and its snapshot are recorded separately."],
   ["Own disclaimer", "The passport states that fields are self-reported and signed by this device, and that it is not a certification."],
 ];
 
 const LIMITS: Array<[string, string]> = [
-  ["Independent verifier", "A standalone verifier for a clean machine is in progress. Until then, verification runs in the app on your device."],
-  ["Enforced egress", "The egress view is a snapshot. Air-gap mode is configuration, not an enforced network boundary."],
-  ["UI tests", "The enterprise end-to-end suite runs against a mocked backend. Real-backend acceptance tests are in progress."],
+  ["Enforced egress", "Egress is enforced in Rust: a persisted allowlist/deny-all policy gates outbound requests before they are made. Air-gap mode persists that enforced policy; the passport records a real egress snapshot, not a promise."],
+  ["Browser E2E scope", "The browser suite drives the React app with mocked IPC. It does not launch a Tauri binary or Rust backend. Rust integration tests cover backend logic; acceptance against a live install is a design-partner activity."],
+  ["Completeness", "A valid signature proves integrity and key attribution, not that every action was recorded or that the recorded facts are correct. Legacy rows and omitted identity fields stay visible."],
   ["Certification", "No HIPAA, SOC 2 or FedRAMP certification is claimed. Compliance attaches to your deployment, not to this product."],
 ];
 
@@ -61,7 +64,7 @@ export function Security() {
       <Section id="evidence">
         <div className="section__head">
           <SectionTitle>What the evidence contains</SectionTitle>
-          <Lead>Use these controls to decide what the pack proves. The last column is the part we are still building.</Lead>
+          <Lead>Use these controls to decide what the pack proves, and where its limits are. The verifier is shipped; the limits below are stated plainly.</Lead>
         </div>
         <div className="section__body split">
           <table className="table">
@@ -74,7 +77,7 @@ export function Security() {
             </tbody>
           </table>
           <table className="table">
-            <caption>Still in progress</caption>
+            <caption>Where the evidence stops</caption>
             <thead><tr><th scope="col">Limit</th><th scope="col">What it means</th></tr></thead>
             <tbody>
               {LIMITS.map(([name, text]) => (

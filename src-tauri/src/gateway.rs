@@ -82,6 +82,12 @@ pub struct GatewayRequest {
     pub options: Option<ChatOptions>,
     pub tools: Option<serde_json::Value>,
     pub request_id: Option<String>,
+    /// Authenticated per-client key id from the team-host auth middleware.
+    /// `None` for the deprecated shared token (which is a principal, not a
+    /// per-client key) and for callers that have no authenticated key. It is
+    /// recorded on the signed routing receipt so an assessor can answer
+    /// "which key made this call" without guessing.
+    pub gateway_key_id: Option<String>,
 }
 
 /// Events emitted by an inference backend while a completion is in flight.
@@ -513,9 +519,10 @@ fn enforce_chat_routing(
         .collect::<Vec<_>>()
         .join("\n");
     // `request_id` is minted server-side by the team host, so it is a valid
-    // shared correlation id. The authenticated gateway key id lives in the
-    // auth middleware (team_host.rs) and is not threaded into this backend
-    // layer; it is deliberately left unset instead of guessed.
+    // shared correlation id. `gateway_key_id` is supplied by the authenticated
+    // principal in team_host.rs; when it is absent the receipt records it in
+    // `identity_omitted` rather than guessing a key. Session/conversation ids
+    // are not available at this layer and remain omitted truthfully.
     crate::classification::enforce_model_call_routing_with_identity(
         Some(db_path),
         &text,
@@ -524,6 +531,7 @@ fn enforce_chat_routing(
         crate::classification::RoutingIdentity {
             model_id: Some(&req.model),
             correlation_id: req.request_id.as_deref(),
+            gateway_key_id: req.gateway_key_id.as_deref(),
             ..Default::default()
         },
     )

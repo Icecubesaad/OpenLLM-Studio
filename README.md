@@ -5,7 +5,7 @@
 <h1 align="center">OpenLLM Studio</h1>
 
 <p align="center">
-  <strong>A local workshop for open-source models: run them, chat with them, and hand them real coding work.</strong>
+  <strong>Private AI with receipts. Signed evidence for one regulated use case.</strong>
 </p>
 
 <p align="center">
@@ -24,6 +24,8 @@
 </p>
 
 <p align="center">
+  <a href="#first-hour">First hour</a> •
+  <a href="#proof">Proof &amp; limits</a> •
   <a href="#features">Features</a> •
   <a href="#installation">Install</a> •
   <a href="#building-from-source">Build</a> •
@@ -35,15 +37,18 @@
 
 ---
 
-OpenLLM Studio is a desktop app for people who run open-source models on their own hardware. It detects your GPU, installs the right llama.cpp runtime, manages your GGUF library, and includes an **agent tab** that plans, edits files, runs commands and verifies its own work — with every change reviewable and every risky action approved by you. Nothing leaves your machine unless you connect a cloud provider.
+OpenLLM Studio is a desktop app for **one regulated private-AI use case**. A confidential document goes to a local model; every related model call, tool action and routing decision becomes a hash-chained, signed receipt. It runs alongside the inference stack you already have (llama.cpp, Ollama, vLLM or an approved cloud endpoint), exports a Compliance Passport, and ships a verifier that replays the evidence on a machine that never saw the device. No serving-stack migration.
 
-- **Small installer** — about 5 MB; runtime binaries download on demand for your GPU (CUDA, Vulkan, SYCL, Metal or CPU)
+- **One use case, end to end** — intake → risk tier → cloud route refused with a signed deny → local inference → scoped gateway key → passport
+- **Identity-bound receipts** — actor, model, decision, prompt hash and correlation id are covered by the receipt signature; legacy rows are labelled unsigned
+- **Verifier CLI ships** — a standalone `--anchor` verifier replays the embedded ledger instead of trusting the passport's own flag
+- **Append-only by default** — receipt triggers are enabled at startup; only an explicit developer escape hatch disables them
 - **Private by default** — models, projects and chat history stay local; provider keys are stored in an encrypted vault
-- **Agent tab** — plan, tool calls, approvals, diffs and test runs in one conversation; sessions, checkpoints and rewind
-- **Model library** — search and download GGUF models from Hugging Face, with hardware-fit guidance
-- **MCP and skills** — one-click MCP servers and reusable agent skills
-- **Documents** — attach PDF, DOCX or text files as context; parsed locally
-- **Teams** — licence activation, seats, audit log and compliance export for organisations
+- **Keeps your agent** — plan, tool calls, approvals, diffs and test runs in one conversation; sessions, checkpoints and rewind
+
+<a id="proof"></a>
+
+**What this proves / does not prove:** the single pass/fail scenario is in [`docs/WEDGE_ACCEPTANCE.md`](docs/WEDGE_ACCEPTANCE.md); the verification contract and its limits are in [`docs/RECEIPT_AND_PASSPORT_SCHEMA.md`](docs/RECEIPT_AND_PASSPORT_SCHEMA.md) (especially §6, "What verification does not prove"). Evidence is device-generated and self-reported; no certification is claimed. One chain across device, on-prem and cloud is a design-partner measurement target, not a shipped claim.
 
 ## Features
 
@@ -128,14 +133,17 @@ Download the latest release for your platform:
 
 Installers are published on the [Releases](https://github.com/Icecubesaad/OpenLLM-Studio/releases) page. Each ships with a `.sig` signature that the in-app updater verifies.
 
-### First Run Experience
+<a id="first-hour"></a>
 
-On first launch, the app will:
-1. **Detect your hardware** — GPU, RAM, CPU
-2. **Recommend the best runtime** — CPU, CUDA, Vulkan, or Metal
-3. **Download optimized binaries** — Only what you need (~100-200 MB)
+### First Hour
 
-This keeps the installer tiny while ensuring you get GPU acceleration when available.
+Run the wedge end to end. No serving-stack migration.
+
+1. **Set up — seven stages.** The first-run "Set up Private AI" wizard walks environment → use case → risk tier → sandbox key → integration → promotion → evidence, and emits an artifact at each gate ([`src/components/Onboarding/PrivateAiSetup.tsx`](src/components/Onboarding/PrivateAiSetup.tsx), steps in [`src/components/Onboarding/steps/`](src/components/Onboarding/steps/)). Hardware detection and the on-demand llama.cpp runtime download happen on the way; the installer stays small (about 5 MB).
+2. **Create the record — one confidential prompt.** A cloud route is refused with a signed `routing_decision` deny receipt; the local answer carries actor, model, decision, prompt hash and a shared correlation id ([schema §1](docs/RECEIPT_AND_PASSPORT_SCHEMA.md#1-signed-action-receipts)).
+3. **Export the pack.** Download the signed ledger as JSON or CSV and generate a Compliance Passport with its SBOM hash and TRACE mapping ([schema §2](docs/RECEIPT_AND_PASSPORT_SCHEMA.md#2-compliance-passport-json-export)).
+4. **Verify on a clean machine.** The verifier CLI ships: `cargo run --bin verify -- --passport pack.json --anchor <64-hex-key> --ledger ledger.json --json` ([`src-tauri/src/bin/verify.rs`](src-tauri/src/bin/verify.rs), [schema §4](docs/RECEIPT_AND_PASSPORT_SCHEMA.md#4-standalone-verifier-cli)). Exit `0` with `chain_independently_verified: true` is the pass gate.
+5. **Run the pilot.** [`docs/PILOT_RUNBOOK.md`](docs/PILOT_RUNBOOK.md) covers prep, the five-step demo, expected artifacts and disclosure conditions. The pass/fail gates are in [`docs/WEDGE_ACCEPTANCE.md`](docs/WEDGE_ACCEPTANCE.md).
 
 ---
 

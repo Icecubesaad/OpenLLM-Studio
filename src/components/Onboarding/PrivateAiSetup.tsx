@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createGatewayKey, type GatewayKeyCreatedView } from '../../lib/enterpriseIpc';
 import { downloadFile, fileDateStamp } from '../../lib/downloadFile';
+import { SETTINGS_ADOPT_HANDOFF_KEY, SETTINGS_TAB_HANDOFF_KEY } from '../../lib/licenseState';
 import {
   checkOllamaHealth,
   deployBundleGenerate,
@@ -19,7 +20,7 @@ import { useAppStore } from '../../store/appStore';
 import { BrandMark } from '../brand/BrandMark';
 import { Button, TouchTargetProvider, errorMessage } from '../settings/SettingsKit';
 import { EnvironmentStep, type ScanState } from './steps/EnvironmentStep';
-import { EvidenceStep, type ReceiptState } from './steps/EvidenceStep';
+import { EvidenceStep, type ExportState, type ReceiptState } from './steps/EvidenceStep';
 import { IntegrateStep } from './steps/IntegrateStep';
 import { PromoteStep } from './steps/PromoteStep';
 import { RiskTierStep } from './steps/RiskTierStep';
@@ -44,6 +45,7 @@ import {
 import './onboarding.css';
 
 const SKIPPED = 'skipped';
+const EVIDENCE_DESCRIPTION = 'Generate a Compliance Passport and see how tampering is detected.';
 
 export function privateAiSetupDone(): boolean {
   try {
@@ -141,6 +143,7 @@ export function PrivateAiSetup({ onFinished }: Props) {
   const [receipt, setReceipt] = useState<ReceiptState | null>(null);
   const [evidenceStatus, setEvidenceStatus] = useState<WorkStatus>('idle');
   const [evidenceError, setEvidenceError] = useState<string | null>(null);
+  const [exportState, setExportState] = useState<ExportState>({ status: 'idle', detail: null });
   const [tamper, setTamper] = useState<{ status: TamperStatus; message: string | null }>({
     status: 'idle',
     message: null,
@@ -357,6 +360,17 @@ export function PrivateAiSetup({ onFinished }: Props) {
     }
   };
 
+  /** The receipt ledger export is a separate milestone; failures stay visible. */
+  const exportLedger = useCallback(async () => {
+    setExportState({ status: 'loading', detail: null });
+    try {
+      await exportSignedReceipts('json');
+      setExportState({ status: 'ready', detail: 'Action-receipt ledger saved locally.' });
+    } catch (error) {
+      setExportState({ status: 'error', detail: errorMessage(error) });
+    }
+  }, []);
+
   const generateReceipt = async () => {
     setEvidenceStatus('loading');
     setEvidenceError(null);
@@ -365,14 +379,16 @@ export function PrivateAiSetup({ onFinished }: Props) {
       const parsed: unknown = JSON.parse(raw);
       const row = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
       const verification = await verifyPassportJson(raw);
-      void exportSignedReceipts('json').catch(() => { /* passport is the primary artifact */ });
       setReceipt({
         raw,
         signature: typeof row.signature === 'string' ? row.signature : null,
         verification: verification.valid ? 'Signature valid' : 'Signature not valid',
         generatedAt: typeof row.generated_at === 'string' ? row.generated_at : '',
+        signingPublicKey: typeof row.signing_public_key === 'string' ? row.signing_public_key : null,
+        signatureTrust: typeof row.signature_trust === 'string' ? row.signature_trust : null,
       });
       setEvidenceStatus('idle');
+      void exportLedger();
     } catch (error) {
       setEvidenceError(errorMessage(error));
       setEvidenceStatus('error');
@@ -421,6 +437,19 @@ export function PrivateAiSetup({ onFinished }: Props) {
     }
     addToast(`${label} copied`, 'success');
   };
+
+  /** Close the wizard and land on the receipts panel where each signed
+   *  action receipt is listed individually, not just inside the passport. */
+  const openActionReceipts = useCallback(() => {
+    try {
+      sessionStorage.setItem(SETTINGS_TAB_HANDOFF_KEY, 'team');
+      sessionStorage.setItem(SETTINGS_ADOPT_HANDOFF_KEY, 'receipts');
+    } catch {
+      // Storage can be unavailable; Settings then opens on its defaults.
+    }
+    onFinished();
+    window.dispatchEvent(new CustomEvent('navigate-to-settings'));
+  }, [onFinished]);
 
   const goNext = () => {
     if (step === 1) {
@@ -501,15 +530,19 @@ export function PrivateAiSetup({ onFinished }: Props) {
           <EvidenceStep
             status={evidenceStatus}
             error={evidenceError}
+            exportState={exportState}
             receipt={receipt}
             tamper={tamper}
             onGenerate={() => void generateReceipt()}
             onTamperTest={() => void runTamperTest()}
             onDownload={() => {
               if (!receipt) return;
-              downloadFile(`openllm-receipt-${fileDateStamp()}.json`, receipt.raw, 'application/json');
-              addToast('Receipt saved to your downloads folder', 'success');
+              downloadFile(`openllm-compliance-passport-${fileDateStamp()}.json`, receipt.raw, 'application/json');
+              addToast('Compliance Passport saved to your downloads folder', 'success');
             }}
+            onRetryExport={() => void exportLedger()}
+            onCopyVerifier={(command) => void copy(command, 'Verifier command')}
+            onOpenActionReceipts={openActionReceipts}
           />
         );
       default:
@@ -575,7 +608,7 @@ export function PrivateAiSetup({ onFinished }: Props) {
                 {STEP_TITLES[step]}
               </h1>
               <p className="mt-2 max-w-[64ch] text-[14px] leading-relaxed text-ink-muted">
-                {STEP_DESCRIPTIONS[step]}
+                {step === 6 ? EVIDENCE_DESCRIPTION : STEP_DESCRIPTIONS[step]}
               </p>
               <div key={step} className="openllm-step-settle mt-6">
                 {stepBody()}

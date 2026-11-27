@@ -4,7 +4,8 @@ This document describes the **shipped** wire formats for signed action receipts
 and the Compliance Passport, and the contract a verifier must implement. It is
 evidence for an assessor, **not a certification**. Fields below are read from
 the Rust sources (`audit_logger.rs`, `classification.rs`, `evidence.rs`,
-`it_admin.rs`); no value is illustrative.
+`use_case_intake.rs`, `gateway.rs`, `commands.rs`, `bin/verify.rs`); no value is
+illustrative.
 
 ## 1. Signed action receipts (`audit_events`)
 
@@ -51,17 +52,34 @@ or the authenticated gateway-key principal — **never** from renderer input.
 The verifier must treat a missing actor as "unknown", not as a user-supplied
 claim.
 
+On the OpenAI-compatible gateway (`POST /v1/chat/completions`), the same gate is
+called with `gateway_key_id` set from the authenticated `GatewayAuth.id` in the
+auth middleware. The deprecated shared token (`via_legacy_token`) is a principal
+but **not** a per-client key, so it is reported as `null` and `gateway_key_id`
+appears in `identity_omitted`. Session and conversation ids are not available at
+the backend layer and remain omitted truthfully; a verifier must not infer them
+from the request id.
+
 The desktop `send_chat_message` path writes an `agent_message` receipt through
 the same signed `log_receipt` API. Its `details` carry `model`, `provider`,
 `provider_data_class`, `sensitivity`, `routing_decision`, `routing_reason`,
-`prompt_hash` (SHA-256 of the user message, never the prompt itself), and the
-minted `correlation_id`; `actor_id`, `conversation_id`, `tool_name=model_call`
-and `decision` are populated on the receipt row itself. Local calls go through
-the identity-aware routing gate, so a policy denial aborts the call and leaves
-a signed `routing_decision` deny receipt with the same correlation id. Cloud
-calls on this legacy path are **observed, not blocked**: `routing_decision` is
-`not_enforced` and `routing_reason` states what the persisted policy would have
-decided. A verifier must not interpret `not_enforced` as an enforced allow.
+`prompt_hash` (SHA-256 of the user message, never the prompt itself), the
+minted `correlation_id`, and `routing_enforcement` (`"enforced"` or
+`"not_enforced"`); `actor_id`, `conversation_id`, `tool_name=model_call`
+and `decision` are populated on the receipt row itself.
+
+- **Local** calls and **confidential → cloud** calls go through the enforced
+  identity-aware routing gate. A policy denial aborts the call and leaves a
+  signed `routing_decision` deny receipt with the same correlation id; an allow
+  for confidential → cloud means an administrator explicitly opted in via the
+  persisted routing policy. Both set `routing_enforcement: "enforced"`.
+- **Non-confidential cloud** calls on this legacy path remain **observed, not
+  blocked**: the default allowlist contains only local/on-prem classes, so
+  enforcing it here would deny every cloud chat in a fresh install — a material
+  product change. These set `routing_decision: "not_enforced"`,
+  `routing_enforcement: "not_enforced"`, and `routing_reason` states what the
+  persisted policy would have decided. A verifier must not interpret
+  `not_enforced` as an enforced allow.
 
 ### Integrity and signature
 
@@ -86,6 +104,9 @@ except `signature` is covered by that signature.
 | `audit_ledger` | The complete signed receipt rows embedded at generation time, sorted by `id`. This is what the verifier replays. |
 | `sbom_hash`, `sbom_status`, `sbom_generated` | SBOM digest and whether a real, reproducible SBOM was produced. |
 | `trace_evidence_mapping` | Map from receipt fields to TRACE / RATS / EAT concepts. |
+| `use_cases`, `use_cases_status` | The full `use_case_intake::list_intakes` records captured at generation time, binding the pack to the regulated use case(s). `use_cases_status` is `captured` or `unavailable: <reason>`; an empty array with a non-`captured` status is **not** a claim that no use case exists. |
+| `audit_config` | `append_only` (bool/null: migration 044 UPDATE/DELETE triggers installed), `audit_disabled` (bool: `OPENLLM_DISABLE_AUDIT=1` at generation time), `legacy_unhashed_rows` (int/null: rows whose `integrity_hash` is NULL or empty), and `status` (`captured` or `partial: …`). Null means the fact could not be read, never "false". Append-only triggers are enabled by default at startup for all installs except the `OPENLLM_DEV_ALLOW_AUDIT_EDIT=1` escape hatch (see `lib.rs`). |
+| `build_provenance` | `git_sha` (build-time `git rev-parse HEAD`, 40 hex chars), `binary_sha256` (SHA-256 of the executable actually running at generation time, read from `std::env::current_exe()`), `rustc_version` (build-time `rustc --version`), `binary_sha256_source`, and `status`. Unavailable values are `null`; the verifier must not substitute plausible values. |
 | `disclaimer` | Required text stating this is not a certification. |
 | `signature` | Base64 Ed25519 signature over `sha256(canonical_json(unsigned))`. |
 | `signing_public_key` | Hex Ed25519 public key that produced `signature`. |
@@ -128,6 +149,13 @@ anchor. A conforming verifier must:
 `reasons`. `valid` is the cryptographic integrity verdict — consumers must
 also read `anchor_status`, `sbom_generated` and `reasons`.
 
+`use_cases`, `audit_config` and `build_provenance` are covered by the passport
+signature but are **generator-reported facts**, not independently attested by
+the verifier. In particular, a signed `append_only: true` proves only that the
+generator read two trigger names at generation time; it does not prove the
+triggers were effective for the whole ledger lifetime. Cross-check these fields
+against the ledger and the deployment when making an assessment.
+
 ## 4. Standalone verifier CLI
 
 ```text
@@ -135,22 +163,42 @@ cargo run --bin verify -- \
   --passport exported-passport.json \
   --anchor <64-hex-ed25519-public-key> \
   --ledger exported-ledger.json \
-  [--json]
+  [--pdf exported-passport.pdf] [--json]
+
+# Self-contained PDF only (the JSON export is not required):
+cargo run --bin verify -- --pdf exported-passport.pdf \
+  --anchor <64-hex-ed25519-public-key> [--json]
+
+cargo run --bin verify -- --version
 ```
 
-- `--passport` (required) is the exported passport JSON; `-` reads stdin.
-  `--ledger -` also reads stdin; when both flags are `-` stdin is consumed once
-  and reused for both documents.
+- `--passport` is the exported passport JSON; `-` reads stdin. It is required
+  unless `--pdf` is supplied. `--ledger -` also reads stdin; when both flags are
+  `-` stdin is consumed once and reused for both documents.
 - `--anchor` is the out-of-band trust anchor. Without it the verifier falls
   back to the process environment and honestly reports `self-attested` trust
   (or `unverifiable` when that anchor is malformed). The JSON verdict's
-  `anchor_source` mirrors `anchor_status`.
-- `--ledger` is an optional JSON **array** of receipt rows, independently
-  verified with the anchor (or the passport's own signer when no anchor is
-  supplied).
-- `--json` emits a machine-readable report.
+  `anchor_source` mirrors `anchor_status` for the passport. It is threaded into
+  PDF verification too: an explicitly supplied anchor makes the PDF verdict
+  `pinned`, and a mismatched key or manifest trust claim fails closed.
+- `--ledger` is optional and accepts **either** a bare JSON array of receipt
+  rows **or** the exported wrapper `{ "events": [...] }` (as emitted by
+  `export_signed_receipts` / `export_audit_events`, including their `root_hash`
+  and `export_integrity` fields). Rows are independently verified with the
+  anchor, or with the passport's own signer when no anchor is supplied; in the
+  latter case a passport (or `--anchor`) is required to source the key.
+- `--pdf` verifies the self-contained signature block of a signed PDF passport
+  (PDF body hash, embedded payload hash, manifest hash, both Ed25519 signatures
+  and trust anchor). It may be used alone or together with `--passport` and
+  `--ledger`; all supplied documents must verify for exit code `0`.
+- `--json` emits a machine-readable report with `valid`, `anchor_source`,
+  `passport`, `ledger` and `pdf` keys (absent documents are `null`).
+- `--version` prints `verify <crate-version>` plus `(git <commit>)` when the
+  commit was available at build time, then exits `0`.
 
-Exit codes: `0` valid, `1` verification failed, `2` usage or I/O error.
+Exit codes: `0` valid, `1` verification failed, `2` usage or I/O error. A
+document that parses but fails verification (including a tampered PDF) is `1`;
+an unreadable file or malformed argument is `2`.
 
 The verifier does not read the application database or the device signing key;
 it relies only on the supplied files and anchor.

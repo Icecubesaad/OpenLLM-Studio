@@ -762,14 +762,19 @@ fn is_security_event(event_type: &str) -> bool {
     .any(|k| t.contains(k))
 }
 
+/// Whether the global audit kill switch is set. Public so the Compliance
+/// Passport can report the real audit posture instead of assuming it is on.
+pub fn audit_disabled() -> bool {
+    std::env::var(DISABLE_AUDIT_VAR)
+        .map(|v| v == "1")
+        .unwrap_or(false)
+}
+
 /// Auditing is enabled on every tier. The only supported escape hatch is the
 /// `OPENLLM_DISABLE_AUDIT=1` environment variable; security events bypass it.
 fn should_log_audit(conn: &Connection, event_type: &str) -> bool {
     let _ = conn;
-    let disabled = std::env::var(DISABLE_AUDIT_VAR)
-        .map(|v| v == "1")
-        .unwrap_or(false);
-    !disabled || is_security_event(event_type)
+    !audit_disabled() || is_security_event(event_type)
 }
 
 /// Lightweight helper that constructs and inserts an audit event.

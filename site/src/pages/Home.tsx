@@ -25,13 +25,14 @@ const ROLES: Array<[string, string]> = [
 
 const CHECKED: Array<[string, string]> = [
   ["Receipt chain", "Verify the hash chain and signature in the app, on the device that recorded them."],
+  ["Clean-machine verifier", "The verifier CLI ships. A pinned public key and independent ledger replay check the pack on a machine that never held the device key."],
   ["Passport JSON", "Generate, verify and download the pack. Exports include a signed PDF, SBOM and TRACE bundle."],
   ["Network list", "Every destination the app can contact is listed on the security page with the control you have."],
 ];
 
 const OPEN: Array<[string, string]> = [
-  ["Independent verifier", "A standalone verifier for a clean machine is in progress, not shipped."],
-  ["One chain across environments", "Laptop, on-prem and cloud under one chain is what our design partners will measure."],
+  ["One chain across environments", "Laptop, on-prem and cloud under one chain is what our design partners will measure, not a shipped claim."],
+  ["All actions recorded", "A signature shows integrity, not completeness. An unattributed receipt lists its missing fields; legacy rows are unsigned."],
   ["Certification", "We make no third-party certification claim. Passport fields are self-reported and device-signed."],
 ];
 
@@ -41,20 +42,20 @@ function Hero() {
     <section className="hero section--flush" id="top" data-enter>
       <div className="wrap hero__grid">
         <div className="hero__text hero-text">
-          <h1 className="display hero__title">Private AI with receipts.</h1>
+          <h1 className="display hero__title">Private AI. Proof you can replay.</h1>
           <p className="hero__lead">
-            Verifiable evidence for model and agent actions on your laptop, your servers and your cloud. Signed receipts
-            cover new actions once enabled.
+            One regulated use case: a confidential document to a local model. The model call, the tool action and the
+            refusal of a cloud route become signed receipts you can replay on a clean machine — without replacing the
+            inference stack you already run.
           </p>
           <div className="hero__actions">
-            <ButtonLink href="/download" size="lg">
-              {downloadLabel(os)}
-            </ButtonLink>
-            <ButtonLink href="#receipts" variant="secondary" size="lg">
+            <ButtonLink href="#receipts" size="lg">
               See the receipts
             </ButtonLink>
+            <ButtonLink href="/download" variant="secondary" size="lg">
+              {downloadLabel(os)}
+            </ButtonLink>
           </div>
-          <p className="hero__note">Older records show as unsigned. One chain across environments is a design-partner goal.</p>
         </div>
         <ReceiptsApp />
       </div>
@@ -106,12 +107,16 @@ export function Home() {
             <SectionTitle>Receipt tamper test</SectionTitle>
             <Lead>Change one byte in a copy of a receipt. The signature check fails while the original stays intact.</Lead>
             <p className="section__intro">
-              This is the check an assessor runs, shown here as the same control you get in Settings.{" "}
+              Illustrative animation, not the check an assessor runs. The real check is the signed chain plus the
+              standalone verifier CLI with a pinned key.{" "}
               <ButtonLink href="/security" variant="quiet" className="link">Read the scope</ButtonLink>
             </p>
           </div>
           <TamperApp />
         </div>
+        <p className="section__intro">
+          The animation demonstrates the property; an assessor replays the exported ledger with the shipped verifier.
+        </p>
       </Section>
 
       <Section id="passport">
@@ -202,13 +207,13 @@ export function Home() {
       <Section id="partners">
         <div className="section__head">
           <SectionTitle>Design partner measurement</SectionTitle>
-          <Lead>We are looking for five paid design partners to run one real scenario and time the pack from action to check.</Lead>
+          <Lead>We are looking for five design partners to run one real scenario and time the pack from action to check.</Lead>
         </div>
         <p className="type-moment">Action to verified pack, timed by you.</p>
         <div className="stat-row" data-moment="counter-rolls">
           <div className="stat">
             <p className="stat__value t-stat">5</p>
-            <p className="stat__label">paid design partners</p>
+            <p className="stat__label">design partner slots</p>
           </div>
           <div className="stat">
             <p className="stat__value t-stat">1</p>
@@ -220,7 +225,7 @@ export function Home() {
           </div>
         </div>
         <div className="hero__actions">
-          <ButtonLink href="/download" size="lg">Download OpenLLM Studio</ButtonLink>
+          <ButtonLink href="/enterprise" size="lg">Apply as a design partner</ButtonLink>
           <ButtonLink href={LINKS.repo} variant="quiet" external>Read the source</ButtonLink>
         </div>
       </Section>

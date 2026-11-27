@@ -13,8 +13,8 @@ const tauriConf = JSON.parse(readFileSync(resolve(repoRoot, "src-tauri/tauri.con
 const APP_VERSION = tauriConf.version;
 const REPO = "https://github.com/openllm-studio/openllm-studio";
 
-const PAGES = ["index", "pricing", "download", "security"];
-const CLEAN_ROUTES = /^\/(pricing|download|security)\/?$/;
+const PAGES = ["index", "pricing", "download", "security", "enterprise"];
+const CLEAN_ROUTES = /^\/(pricing|download|security|enterprise)\/?$/;
 
 /** The desktop app polls https://openllm.studio/version.json (src/lib/release.ts); keep it in step with tauri.conf.json. */
 const releaseManifest = () =>

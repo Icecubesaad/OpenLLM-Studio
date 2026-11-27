@@ -34,13 +34,14 @@ export function ReceiptsApp() {
       </div>
       <p className="hash app-frame__meta">root hash 4f8c9a2e…b3a1</p>
       <table className="table">
-        <caption>Recent actions recorded on this device</caption>
+        <caption>Illustrative rows — legacy rows unsigned</caption>
         <thead>
           <tr>
             <th scope="col">When</th>
             <th scope="col">Event</th>
-            <th scope="col">Severity</th>
             <th scope="col">Actor</th>
+            <th scope="col">Model</th>
+            <th scope="col">Decision</th>
             <th scope="col">Signature</th>
           </tr>
         </thead>
@@ -48,35 +49,39 @@ export function ReceiptsApp() {
           <tr>
             <td className="num">14:02:11</td>
             <td><strong>chat</strong></td>
-            <td>info</td>
-            <td>device</td>
+            <td>analyst@clinic</td>
+            <td>llama-3.1-8b (local)</td>
+            <td>allow</td>
             <td className="hash">9f2c…41</td>
           </tr>
           <tr>
             <td className="num">14:02:09</td>
             <td><strong>tool.call</strong></td>
-            <td>info</td>
-            <td>device</td>
+            <td>agent:semantic-search</td>
+            <td>llama-3.1-8b (local)</td>
+            <td>completed</td>
             <td className="hash">3a10…7e</td>
           </tr>
           <tr>
             <td className="num">14:01:52</td>
-            <td><strong>model.load</strong></td>
-            <td>info</td>
-            <td>device</td>
+            <td><strong>routing_decision</strong></td>
+            <td>gateway:key-7f3</td>
+            <td>cloud:provider</td>
+            <td><strong>deny</strong></td>
             <td className="hash">b7d4…09</td>
           </tr>
           <tr>
             <td>legacy</td>
             <td><strong>session.start</strong></td>
-            <td>info</td>
-            <td>device</td>
+            <td>unknown</td>
+            <td>—</td>
+            <td>—</td>
             <td>Unsigned</td>
           </tr>
         </tbody>
       </table>
       <div className="app-frame__foot">
-        <span>Export the full signed ledger, filters aside.</span>
+        <span>A signed deny is evidence too. Prompt text is never stored in a receipt.</span>
         <span className="pill">Export JSON</span>
         <span className="pill">Export CSV</span>
       </div>

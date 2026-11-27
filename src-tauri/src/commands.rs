@@ -1564,15 +1564,18 @@ pub async fn send_chat_message(
 
     // Enforce the identity-aware gate where a denial cannot silently regress
     // this legacy chat path: local providers are in the closed default
-    // allowlist. Cloud calls are already gated on the coding/provider/gateway
-    // choke points; here we record the policy verdict honestly but do not
-    // change cloud routing behaviour.
-    let (routing_decision, routing_reason) = if provider_data_class == "local" {
-        match crate::classification::enforce_model_call_routing_with_identity(
+    // allowlist, and confidential content may never be sent to a cloud provider
+    // without an explicit administrator opt-in. Ordinary (non-confidential)
+    // cloud calls keep the legacy observed-only behaviour: the closed default
+    // provider allowlist would otherwise deny every cloud chat in a fresh
+    // install, which is a material product change. The receipt states exactly
+    // which of the two paths was taken via `routing_enforcement`.
+    let enforced_call = |data_class: &'static str, label: &str| {
+        crate::classification::enforce_model_call_routing_with_identity(
             Some(canonical_db_path.as_path()),
             &user_message.content,
-            provider_data_class,
-            provider_label,
+            data_class,
+            label,
             crate::classification::RoutingIdentity {
                 actor_id: actor,
                 conversation_id: Some(&conversation_id),
@@ -1580,29 +1583,54 @@ pub async fn send_chat_message(
                 model_id: Some(model_name.as_str()),
                 ..Default::default()
             },
-        ) {
-            Ok(_) => ("allow", "local routing gate allowed the call".to_string()),
-            Err(error) => {
-                // The gate already wrote a signed deny receipt with the same
-                // correlation id. Surface the denial instead of routing anyway.
-                return Err(error.to_string());
-            }
-        }
-    } else {
-        let policy = crate::classification::load_routing_policy(canonical_db_path.as_path());
-        match crate::classification::route(sensitivity, provider_data_class, &policy) {
-            Ok(()) => (
-                "not_enforced",
-                "cloud routing policy would allow this call; desktop chat path does not enforce cloud denials".to_string(),
-            ),
-            Err(error) => (
-                "not_enforced",
-                format!(
-                    "cloud routing policy would deny this call ({error}); desktop chat path keeps existing cloud routing"
-                ),
-            ),
-        }
+        )
     };
+    let (routing_decision, routing_reason, routing_enforcement) =
+        if provider_data_class == "local" {
+            match enforced_call("local", provider_label) {
+                Ok(_) => (
+                    "allow",
+                    "local routing gate allowed the call".to_string(),
+                    "enforced",
+                ),
+                Err(error) => {
+                    // The gate already wrote a signed deny receipt with the same
+                    // correlation id. Surface the denial instead of routing anyway.
+                    return Err(error.to_string());
+                }
+            }
+        } else if sensitivity == crate::classification::Sensitivity::Confidential {
+            // Confidential -> cloud is the Data Never Crosses boundary. Route it
+            // through the same enforced gate as local calls: a denial aborts the
+            // chat, and an allow means an administrator explicitly opted in.
+            match enforced_call("cloud", provider_label) {
+                Ok(_) => (
+                    "allow",
+                    "confidential cloud routing gate allowed the call (explicit policy opt-in)".to_string(),
+                    "enforced",
+                ),
+                Err(error) => {
+                    // Signed routing_decision deny receipt is already written.
+                    return Err(error.to_string());
+                }
+            }
+        } else {
+            let policy = crate::classification::load_routing_policy(canonical_db_path.as_path());
+            match crate::classification::route(sensitivity, provider_data_class, &policy) {
+                Ok(()) => (
+                    "not_enforced",
+                    "cloud routing policy would allow this call; desktop chat path does not enforce cloud denials for non-confidential content".to_string(),
+                    "not_enforced",
+                ),
+                Err(error) => (
+                    "not_enforced",
+                    format!(
+                        "cloud routing policy would deny this call ({error}); desktop chat path keeps existing cloud routing for non-confidential content"
+                    ),
+                    "not_enforced",
+                ),
+            }
+        };
 
     let details = serde_json::json!({
         "model": model_name,
@@ -1610,6 +1638,7 @@ pub async fn send_chat_message(
         "provider_data_class": provider_data_class,
         "sensitivity": sensitivity.as_str(),
         "routing_decision": routing_decision,
+        "routing_enforcement": routing_enforcement,
         "routing_reason": routing_reason,
         "prompt_hash": prompt_hash,
         "correlation_id": correlation_id,
