@@ -35,7 +35,7 @@ describe('persona views show only their own job', () => {
     expect(await screen.findByText('Evidence & compliance')).toBeInTheDocument();
     expect(screen.getByText(/Evidence coverage not measured yet/)).toBeInTheDocument();
     expect(screen.getAllByText('SOC 2 baseline').length).toBeGreaterThan(0);
-    expect(screen.getByText(/Retention policy value not measured yet/)).toBeInTheDocument();
+    expect(screen.getByText(/Retention policy is unavailable from this backend/)).toBeInTheDocument();
     expect(screen.getByText('grc@example.com')).toBeInTheDocument();
   });
 
