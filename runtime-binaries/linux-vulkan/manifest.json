@@ -1,0 +1,6 @@
+{
+  "os": "linux",
+  "backend": "vulkan",
+  "download_url": "https://github.com/ggml-org/llama.cpp/releases/download/b9551/llama-b9551-bin-ubuntu-vulkan-x64.tar.gz",
+  "binaries": ["llama-server", "llama-cli", "rpc-server"]
+}

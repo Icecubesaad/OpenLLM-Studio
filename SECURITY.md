@@ -4,16 +4,14 @@
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 1.0.x   | :white_check_mark: |
-| < 1.0   | :x:                |
+| 0.1.x   | :white_check_mark: |
+| < 0.1   | :x:                |
 
 ## Reporting a Vulnerability
 
 **Please do not report security vulnerabilities through public GitHub issues.**
 
-Instead, please report them via email to: **security@yourdomain.com**
-
-You should receive a response within 48 hours. If for some reason you do not, please follow up via email to ensure we received your original message.
+Instead, report them privately through GitHub: open the repository's **Security** tab and choose **Report a vulnerability** (private vulnerability reporting). Reports are acknowledged within 48 hours.
 
 Please include the following information:
 

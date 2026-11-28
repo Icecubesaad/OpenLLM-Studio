@@ -1,0 +1,10 @@
+apiVersion: v2
+name: openllm-studio
+description: OpenLLM headless team gateway + console (runs entirely in the customer VPC)
+type: application
+version: 0.1.7
+appVersion: "0.1.7"
+keywords:
+  - openllm
+  - private-ai
+  - governance

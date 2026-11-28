@@ -1,0 +1,167 @@
+import { useState, useCallback, useRef, useEffect } from 'react';
+import { McpInstalledTab, type McpInstalledTabProps } from './McpInstalledTab';
+import { McpMarketplaceTab, buildPrefillFromEntry } from './McpMarketplaceTab';
+import { mcpGetConfig } from '../../lib/coding/tauri';
+import type { McpMarketplaceEntry } from '../../lib/coding/mcpMarketplace';
+import { useAppStore } from '../../store/appStore';
+import { McpIcon } from '../AgentTab/McpPanel';
+
+export type McpPageTab = 'installed' | 'discover';
+
+export interface McpPageProps {
+  onClose: () => void;
+  initialTab?: McpPageTab;
+}
+
+interface Toast {
+  id: number;
+  kind: 'info' | 'error';
+  message: string;
+}
+
+let toastSeq = 0;
+
+/**
+ * Full-page MCP Servers surface.
+ *
+ * Design mirrors the right-hand AgentInspector: same #141414 canvas, same
+ * 40px header bar with the small muted title, same card language (rounded-lg
+ * bordered cards on rgba(248, 248, 248,x) fills), same segmented pill tabs —
+ * so the page reads as an expansion of the inspector rather than a separate
+ * screen.
+ */
+export function McpPage({ onClose, initialTab = 'installed' }: McpPageProps) {
+  const workspaceRoot = useAppStore((s) => s.workspaceRoot) || undefined;
+  const [tab, setTab] = useState<McpPageTab>(initialTab);
+  const [pendingPrefill, setPendingPrefill] = useState<McpInstalledTabProps['pendingPrefill']>(null);
+  const [installedNames, setInstalledNames] = useState<Set<string>>(new Set());
+  const [toast, setToast] = useState<Toast | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Refresh installed names from the MCP config so the marketplace can show
+  // "Installed" badges on cards that are already configured.
+  // Uses marketplace_id first (for precise matching), falls back to name.
+  const refreshInstalledNames = useCallback(async () => {
+    try {
+      const cfg = await mcpGetConfig(workspaceRoot);
+      const names = new Set<string>();
+      for (const s of cfg?.servers || []) {
+        names.add(s.marketplace_id ?? s.name);
+      }
+      setInstalledNames(names);
+    } catch {
+      // ignore — best effort
+    }
+  }, [workspaceRoot]);
+
+  useEffect(() => {
+    refreshInstalledNames();
+  }, [refreshInstalledNames]);
+
+  const showToast = useCallback((kind: 'info' | 'error', message: string) => {
+    setToast({ id: ++toastSeq, kind, message });
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(null), 4000);
+  }, []);
+
+  const handleInstall = useCallback(
+    (entry: McpMarketplaceEntry) => {
+      const prefill = buildPrefillFromEntry(entry);
+      setPendingPrefill({
+        values: prefill.values,
+        envSchema: prefill.envSchema,
+        marketplaceId: prefill.marketplaceId,
+      });
+      setTab('installed');
+    },
+    [],
+  );
+
+  const handleConfigChanged = useCallback(() => {
+    refreshInstalledNames();
+  }, [refreshInstalledNames]);
+
+  const handlePrefillConsumed = useCallback(() => {
+    setPendingPrefill(null);
+  }, []);
+
+  return (
+    <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-canvas text-ink overflow-hidden">
+      {/* Header — matches AgentInspector's 40px header bar */}
+      <div className="flex items-center justify-between px-4 h-12 flex-shrink-0 border-b border-canvas-hairline bg-canvas min-w-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <McpIcon className="w-4 h-4 text-coral flex-shrink-0" />
+          <h1 className="text-[13px] font-medium text-ink truncate">MCP servers</h1>
+          <span className="text-[12px] text-ink-faint hidden md:inline">
+            Extra tools the agent can call, named <span className="font-mono">mcp_&lt;server&gt;__&lt;tool&gt;</span>
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1">
+          {/* Segmented pill tabs (inspector-style) */}
+          <div className="flex items-center gap-0.5 mr-1 p-0.5 rounded-lg bg-canvas-hairline border border-canvas-hairline">
+            {(['installed', 'discover'] as const).map((t) => (
+              <button
+                key={t}
+                type="button"
+                onClick={() => setTab(t)}
+                aria-pressed={tab === t}
+                className={`click-scale px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors ${
+                  tab === t
+                    ? 'bg-coral-tint text-coral'
+                    : 'text-ink-muted hover:text-ink hover:bg-canvas-hairline'
+                }`}
+              >
+                {t === 'installed' ? 'Installed' : 'Discover'}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            className="click-scale inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-ink-muted hover:text-ink hover:bg-canvas-hairline transition-colors"
+            title="Back to agent workspace"
+            aria-label="Back to agent workspace"
+          >
+            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M15 18l-6-6 6-6" />
+            </svg>
+            <span className="text-[11px] font-medium">Back</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Tab content — open layout, no card chrome */}
+      <div className="flex-1 min-h-0 overflow-hidden">
+        <div className="h-full min-h-0 overflow-hidden flex flex-col">
+          {tab === 'installed' ? (
+            <McpInstalledTab
+              pendingPrefill={pendingPrefill}
+              onPrefillConsumed={handlePrefillConsumed}
+              onShowToast={showToast}
+              onConfigChanged={handleConfigChanged}
+              workspaceRoot={workspaceRoot}
+            />
+          ) : (
+            <McpMarketplaceTab installedNames={installedNames} onInstall={handleInstall} />
+          )}
+        </div>
+      </div>
+
+      {/* Toast */}
+      {toast && (
+        <div
+          className={`absolute bottom-5 left-1/2 -translate-x-1/2 px-4 py-2 rounded-[10px] shadow-glow-sm border text-[12px] z-50 animate-fade-in-soft ${
+            toast.kind === 'error'
+              ? 'bg-canvas-surface border-hairline-coral text-coral'
+              : 'bg-canvas-surface border-coral-tint text-ink'
+          }`}
+          role="status"
+        >
+          {toast.message}
+        </div>
+      )}
+    </div>
+  );
+}

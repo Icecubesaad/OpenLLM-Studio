@@ -1,0 +1,44 @@
+{
+  "graph": {
+    "entities": {
+      "project": [
+        {
+          "id": "mt3xjl1h-8geaac",
+          "entity": "project",
+          "relation": "uses_language",
+          "observation": "TypeScript/JavaScript",
+          "tags": [
+            "tech-stack",
+            "seed"
+          ],
+          "timestamp": "2026-08-22T05:20:37.445Z"
+        },
+        {
+          "id": "mt3xjl1r-hwqdk3",
+          "entity": "project",
+          "relation": "named",
+          "observation": "qa-ws",
+          "tags": [
+            "identity",
+            "seed"
+          ],
+          "timestamp": "2026-08-22T05:20:37.455Z"
+        }
+      ],
+      "workspace": [
+        {
+          "id": "mt3xjl2e-hw54eo",
+          "entity": "workspace",
+          "relation": "located_at",
+          "observation": "C:\\Users\\saadq\\OneDrive\\Documents\\code\\startups\\OPENLLM\\.qa-ws-s4",
+          "tags": [
+            "environment",
+            "seed"
+          ],
+          "timestamp": "2026-08-22T05:20:37.478Z"
+        }
+      ]
+    }
+  },
+  "profile": {}
+}

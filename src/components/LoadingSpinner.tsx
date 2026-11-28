@@ -10,17 +10,16 @@ export function LoadingSpinner({ size = 'md', color = 'coral' }: LoadingSpinnerP
     lg: 'w-8 h-8',
   };
 
+  // `coral` is the accent spinner; the name is kept for existing callers.
   const colorClasses = {
-    coral: 'border-[#d4d0c6] border-t-[#DE7356]',
-    dark: 'border-[#d4d0c6] border-t-[#1a1a1a]',
-    gray: 'border-[#d4d0c6] border-t-[#6a6a6a]',
+    coral: 'border-canvas-hairline-strong border-t-coral',
+    dark: 'border-canvas-hairline-strong border-t-ink-soft',
+    gray: 'border-canvas-hairline-strong border-t-ink-faint',
   };
 
   return (
-    <div className="flex items-center justify-center">
-      <div
-        className={`${sizeClasses[size]} border-2 ${colorClasses[color]} rounded-full animate-spin`}
-      />
+    <div className="flex items-center justify-center" role="status" aria-label="Loading">
+      <div className={`${sizeClasses[size]} border-2 ${colorClasses[color]} rounded-full animate-spin`} />
     </div>
   );
 }

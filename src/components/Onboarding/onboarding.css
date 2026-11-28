@@ -1,0 +1,29 @@
+/* Hallmark | world: notarys-ledger | genre: modern-minimal | mode: operate | posture: restrained | surface: onboarding | theme: dark by request */
+/* One authored motion moment for the Private AI setup: the step body settles
+   into place once per step change. Everything else uses the existing slate
+   system and its instant focus rings. */
+@keyframes openllm-step-settle {
+  from { opacity: 0.72; transform: translateY(6px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+.openllm-step-settle {
+  /* The default is already visible; the animation is decoration only. */
+  opacity: 1;
+  animation: openllm-step-settle 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .openllm-step-settle {
+    animation: none;
+  }
+}
+
+/* Keyboard and touch targets stay generous without changing the visual rhythm. */
+.pas-footer button {
+  min-height: 44px;
+}
+.openllm-step-settle input:not([type='radio']),
+.openllm-step-settle select {
+  min-height: 44px;
+}

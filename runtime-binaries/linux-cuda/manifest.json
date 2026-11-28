@@ -1,0 +1,7 @@
+{
+  "os": "linux",
+  "backend": "cuda",
+  "download_url": "https://github.com/ggml-org/llama.cpp/releases/download/b9551/llama-b9551-bin-ubuntu-x64.tar.gz",
+  "note": "Use the CUDA-specific prebuilt binary when available, otherwise build from source with GGML_CUDA=ON",
+  "binaries": ["llama-server", "llama-cli", "rpc-server"]
+}

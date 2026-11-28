@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "fermentId": "019f5380-a0f6-74ab-b502-f24a69cc4bfa",
+  "phaseId": "phase-3",
+  "phaseName": "Implement remote client routing",
+  "attempt": 1,
+  "timestamp": "2026-07-12T14:44:54.874Z",
+  "goal": "Make the zcode frontend chat/agent paths use the Team host base URL and auth token when joined, instead of localhost.",
+  "summary": "Phase 3 completed. The frontend now routes chat completions through the Team host when joined. `src/lib/tauri.ts` tracks the active team connection, `sendChatMessage` fetches `{host}/v1/chat/completions` with Bearer auth, and persists the assistant response locally. `src/store/appStore.ts` keeps the routing layer in sync on connect. The previously missing `src/lib/coding/tauri.ts` module was created with workspace, search, MCP, and `codingAgentChat` helpers, all of which also route through the Team host when connected. `npx tsc --noEmit` passes with 0 errors.",
+  "stepSummaries": "  1. Locate frontend API base URL builder and team client state [verified]\n  2. Add remote-mode routing so chat completions call the Team host endpoint with bearer token [verified]",
+  "diffAvailable": false,
+  "diffFilesChanged": "(git unavailable)",
+  "flags": [],
+  "derivedGrade": "A",
+  "reviewerRationale": "All gates pass; project checks validate.",
+  "gateVerdicts": [
+    {
+      "id": "F1",
+      "verdict": "pass",
+      "rationale": "Step 1 used grep and file reads to locate seams; Step 2 implemented the routing and verified with grep and tsc.",
+      "evidence": "Step 1: grep and targeted reads confirmed appStore teamConnection, tauri.ts sendChatMessage, and missing coding/tauri.ts. Step 2: grep found /v1/chat/completions in src/lib/tauri.ts and src/lib/coding/tauri.ts; tsc passed."
+    },
+    {
+      "id": "F2",
+      "verdict": "pass",
+      "rationale": "The phase goal is met: frontend chat and agent chat paths use the Team host base URL and bearer token when a team connection is active, otherwise fall back to local Tauri commands.",
+      "evidence": "sendChatMessage and codingAgentChat both check activeTeamConnection and POST to {host}/v1/chat/completions with Authorization: Bearer {token}."
+    },
+    {
+      "id": "F3",
+      "verdict": "pass",
+      "rationale": "Nothing was deferred within Phase 3. Full project cargo test --lib is a Phase 4/verification gate.",
+      "evidence": "Phase 4 success criteria require cargo test --lib in zcode/src-tauri; Phase 3 scoped only to frontend routing."
+    }
+  ],
+  "projectChecks": {
+    "discovered": true,
+    "anyFailed": false,
+    "commands": [
+      {
+        "kind": "test",
+        "command": "npm test",
+        "exitCode": 0,
+        "durationMs": 7,
+        "timedOut": false
+      }
+    ]
+  }
+}

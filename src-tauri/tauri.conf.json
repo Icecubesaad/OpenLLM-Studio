@@ -1,6 +1,6 @@
 {
   "productName": "OpenLLM Studio",
-  "version": "0.1.0",
+  "version": "0.1.7",
   "identifier": "com.openllm.studio",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -15,11 +15,23 @@
         "width": 1200,
         "height": 800,
         "decorations": false,
+        "resizable": true,
         "transparent": false
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://localhost:* ws://localhost:* http://127.0.0.1:* https://openrouter.ai https://api.openai.com https://api.anthropic.com https://api.together.xyz https://api.cohere.com https://api.jina.ai https://huggingface.co https://registry.smithery.ai; img-src 'self' blob: data: asset:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; object-src 'none'; frame-src 'none'"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/openllm-studio/openllm-studio/releases/latest/download/{{target}}-{{arch}}-{{current_version}}"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDdBNDI2NDlFRDc5OTI0QTkKUldTcEpKblhubVJDZXJFSlR0cDliZDVIWDhXMnhyTVYxdm5XUTM0U0VJTmlsb3JDZy93VmVjdTAK",
+      "windows": {
+        "installMode": "passive"
+      }
     }
   },
   "bundle": {
@@ -32,6 +44,17 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "macOS": {
+      "signingIdentity": "-",
+      "entitlements": "entitlements.plist",
+      "minimumSystemVersion": "11.0",
+      "exceptionDomain": "localhost",
+      "hardenedRuntime": true
+    },
+    "windows": {
+      "digestAlgorithm": "sha256",
+      "timestampUrl": "http://timestamp.digicert.com"
+    }
   }
 }

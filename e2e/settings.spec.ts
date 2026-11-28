@@ -1,122 +1,88 @@
 import { browser, $, expect } from '@wdio/globals';
+import { navigateTo } from './helpers';
 
 describe('Settings Page Tests', () => {
-  beforeEach(async () => {
-    await browser.pause(2000);
-    
-    // Navigate to settings
-    const settingsBtn = await $('button*=Settings').catch(() => 
-      $('[aria-label="Settings"]').catch(() => null)
-    );
-    
-    if (settingsBtn) {
-      await settingsBtn.click();
-      await browser.pause(1000);
-    }
+  before(async () => {
+    await navigateTo('settings');
+  });
+
+  it('should display the settings page heading', async () => {
+    const heading = await $('h1*=General');
+    await heading.waitForExist({ timeout: 10000 });
+    await expect(heading).toBeDisplayed();
   });
 
   it('should display all settings tabs', async () => {
-    await browser.pause(500);
-    
-    const tabs = ['General', 'Performance', 'Integrations', 'Security', 'About'];
-    
-    for (const tabName of tabs) {
-      const tab = await $(`button*=${tabName}`).catch(() => null);
-      if (tab) {
-        const exists = await tab.isExisting();
-        console.log(`${tabName} tab exists:`, exists);
-        expect(exists).toBe(true);
-      } else {
-        console.log(`${tabName} tab not found`);
-      }
+    // Current sidebar tabs after the settings redesign.
+    const tabs = ['general', 'models', 'connections', 'usage', 'performance', 'team', 'about'];
+    for (const id of tabs) {
+      const tab = await $(`[data-testid="settings-tab-${id}"]`);
+      await tab.waitForExist({ timeout: 10000 });
+      console.log(`settings-tab-${id} exists:`, await tab.isExisting());
+      await expect(tab).toBeDisplayed();
     }
   });
 
   it('should switch between tabs', async () => {
+    const connectionsTab = await $('[data-testid="settings-tab-connections"]');
+    await connectionsTab.waitForExist({ timeout: 10000 });
+    await connectionsTab.click();
     await browser.pause(500);
-    
-    // Click Performance tab
-    const perfTab = await $('button*=Performance').catch(() => null);
-    if (perfTab) {
-      await perfTab.click();
-      await browser.pause(500);
-      console.log('Switched to Performance tab');
-    }
-    
-    // Click Integrations tab
-    const integrationsTab = await $('button*=Integrations').catch(() => null);
-    if (integrationsTab) {
-      await integrationsTab.click();
-      await browser.pause(500);
-      console.log('Switched to Integrations tab');
-    }
+    await expect(await $('h1*=Connections')).toBeDisplayed();
+    console.log('Switched to Connections tab');
+
+    const aboutTab = await $('[data-testid="settings-tab-about"]');
+    await aboutTab.waitForExist({ timeout: 10000 });
+    await aboutTab.click();
+    await browser.pause(500);
+    await expect(await $('h1*=About')).toBeDisplayed();
+    console.log('Switched to About tab');
   });
 
   it('should display hardware information', async () => {
-    await browser.pause(1000);
-    
-    // Look for RAM info
-    const ramInfo = await $('*=RAM').catch(() => 
-      $('*=Memory').catch(() => null)
-    );
-    
-    if (ramInfo) {
-      const text = await ramInfo.getText();
-      console.log('RAM info:', text);
-      expect(text).toBeTruthy();
-    }
-  });
-
-  it('should allow API key configuration', async () => {
+    const performanceTab = await $('[data-testid="settings-tab-performance"]');
+    await performanceTab.waitForExist({ timeout: 10000 });
+    await performanceTab.click();
     await browser.pause(500);
-    
-    // Navigate to Integrations tab
-    const integrationsTab = await $('button*=Integrations').catch(() => null);
-    if (integrationsTab) {
-      await integrationsTab.click();
-      await browser.pause(1000);
-    }
-    
-    // Look for API key inputs
-    const apiKeyInput = await $('input[type="password"]').catch(() => null);
-    
-    if (apiKeyInput) {
-      const isDisplayed = await apiKeyInput.isDisplayed();
-      console.log('API key input found:', isDisplayed);
-      expect(isDisplayed).toBe(true);
-    } else {
-      console.log('API key input not found');
-    }
+
+    // The hardware section now lives in Performance and is titled "Your hardware".
+    const hardware = await $('//*[@id="hardware"]//h2[contains(., "Your hardware")]');
+    await hardware.waitForExist({ timeout: 10000 });
+    await expect(hardware).toBeDisplayed();
+
+    const text = await (await $('#hardware')).getText();
+    console.log('Hardware info:', text);
+    expect(text).toContain('System memory');
+    expect(text).toContain('32.0 GB');
   });
 
-  it('should display optimization settings', async () => {
-    await browser.pause(1000);
-    
-    // Look for optimization controls
-    const optimizationSection = await $('[data-testid="optimization-settings"]').catch(() => 
-      $('*=Optimization').catch(() => null)
-    );
-    
-    if (optimizationSection) {
-      console.log('Optimization settings found');
-      expect(await optimizationSection.isExisting()).toBe(true);
-    } else {
-      console.log('Optimization settings not found - add data-testid="optimization-settings"');
-    }
+  it('should allow API key configuration on the Connections tab', async () => {
+    const connectionsTab = await $('[data-testid="settings-tab-connections"]');
+    await connectionsTab.waitForExist({ timeout: 10000 });
+    await connectionsTab.click();
+    await browser.pause(500);
+
+    await expect(await $('h1*=Connections')).toBeDisplayed();
+
+    // SecretInput renders a password field with a reveal toggle.
+    const apiKeyInput = await $('input#key-openrouter[type="password"]');
+    const isDisplayed = await apiKeyInput.isDisplayed();
+    console.log('API key input found:', isDisplayed);
+    expect(isDisplayed).toBe(true);
   });
 
-  it('should show license information', async () => {
-    await browser.pause(1000);
-    
-    const licenseSection = await $('[data-testid="license-manager"]').catch(() => 
-      $('*=License').catch(() => null)
-    );
-    
-    if (licenseSection) {
-      console.log('License section found');
-      expect(await licenseSection.isExisting()).toBe(true);
-    } else {
-      console.log('License section not found - add data-testid="license-manager"');
-    }
+  it('should display tuning settings on the Performance tab', async () => {
+    const performanceTab = await $('[data-testid="settings-tab-performance"]');
+    await performanceTab.waitForExist({ timeout: 10000 });
+    await performanceTab.click();
+    await browser.pause(500);
+
+    // The former "Optimization Settings" panel is now split into Memory,
+    // Speed, Advanced and Benchmark sections under Performance.
+    const memory = await $('//*[@id="tuning-memory"]//h2[contains(., "Memory")]');
+    await memory.waitForExist({ timeout: 10000 });
+    await expect(memory).toBeDisplayed();
+    await expect(await $('//*[@id="tuning-speed"]//h2[contains(., "Speed")]')).toBeDisplayed();
+    console.log('Tuning settings found');
   });
 });

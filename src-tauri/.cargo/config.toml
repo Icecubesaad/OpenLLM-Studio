@@ -1,0 +1,5 @@
+# Several tests intentionally mutate process-global environment variables
+# (trust anchor, egress policy, audit flags). Running them in parallel causes
+# cross-test interference that does not exist in the real application.
+[env]
+RUST_TEST_THREADS = "1"

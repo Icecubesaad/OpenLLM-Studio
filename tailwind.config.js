@@ -8,49 +8,118 @@ export default {
   theme: {
     extend: {
       colors: {
-        // Claude-inspired dark theme
+        // THE NOTARY'S LEDGER — neutral dark: ink ground, grey ink, one bright neutral fill.
+        // Semantic names are preserved so existing classes migrate with the world.
+        ink: {
+          DEFAULT: '#F5F5F5',     // primary text on dark ground
+          soft: '#D0D0D0',        // secondary text
+          muted: '#9E9E9E',       // tertiary / metadata
+          faint: '#8C8C8C',       // captions, hints (>=4.5:1 on dark surfaces)
+          dim: '#8C8C8C',         // disabled
+        },
+        canvas: {
+          DEFAULT: '#101010',     // ground
+          raised: '#1A1A1A',      // sunken rails, side panels
+          surface: '#232323',     // leaf: cards, panels, chat surface
+          elevated: '#2E2E2E',    // hover / active leaf
+          inset: '#0A0A0A',       // input wells
+          hairline: '#363636',    // 1px rules
+          'hairline-strong': '#4D4D4D',
+        },
+        coral: {
+          DEFAULT: '#EDEDED',     // bright neutral: proof + primary actions only
+          strong: '#D0D0D0',
+          soft: '#FFFFFF',
+          tint: 'rgba(255,255,255,0.09)',
+          glow: 'rgba(255,255,255,0.06)',
+        },
+        signal: {
+          DEFAULT: '#C6C6C6',     // verified / healthy
+          soft: 'rgba(255,255,255,0.08)',
+        },
+        warning: {
+          DEFAULT: '#D2D2D2',
+          soft: 'rgba(255,255,255,0.08)',
+        },
+        accent: {
+          'crail-tint': 'rgba(255,255,255,0.09)',
+        },
+        // Legacy aliases — remapped to the new world, no removed classes.
         dark: {
-          bg: '#0A0A0A',           // Main background - deep near-black
-          'bg-secondary': '#111111', // Secondary background
-          surface: '#1C1C1C',       // Cards, panels, chat messages
-          'surface-hover': '#1F1F1F', // Slightly lighter for hover states
-          border: '#2A2A2A',        // Borders
-          'border-light': '#333333',
-          text: '#FFFFFF',          // Primary text
-          'text-secondary': '#B1ADA1', // Muted text (Cloudy)
-          'text-muted': '#6B6B6B',
-          accent: '#C15F3C',        // Crail - terracotta orange
-          'accent-hover': '#A84E2F',
-          'accent-light': '#D47A5A',
-          success: '#5A9A6E',
-          'success-hover': '#4A8A5E',
-          danger: '#C45C5C',
-          'danger-hover': '#B44C4C',
-          warning: '#C49A5C',
+          bg: '#101010',
+          'bg-secondary': '#1A1A1A',
+          surface: '#232323',
+          'surface-hover': '#2E2E2E',
+          border: '#363636',
+          'border-light': '#4D4D4D',
+          text: '#F5F5F5',
+          'text-secondary': '#D0D0D0',
+          'text-muted': '#9E9E9E',
+          accent: '#EDEDED',
+          'accent-hover': '#D0D0D0',
+          'accent-light': '#FFFFFF',
+          success: '#C6C6C6',
+          'success-hover': '#A8A8A8',
+          danger: '#F2F2F2',
+          'danger-hover': '#D0D0D0',
+          warning: '#D2D2D2',
         },
-        // Light mode colors
-        light: {
-          bg: '#F4F3EE',           // Pampas - warm off-white
-          'bg-secondary': '#FFFFFF',
-          surface: '#FFFFFF',
-          border: '#E5E5E5',
-          text: '#1A1A1A',
-          'text-secondary': '#6B6B6B',
+        crail: '#EDEDED',
+        cloudy: '#9E9E9E',
+        ledger: {
+          rail: '#0A0A0A',
+          text: '#F5F5F5',
+          soft: '#9E9E9E',
         },
-        // Named colors
-        crail: '#C15F3C',          // Primary accent
-        cloudy: '#B1ADA1',         // Secondary/muted
-        pampas: '#F4F3EE',         // Light mode background
+      },
+      fontFamily: {
+        // One workhorse humanist sans. Mono is reserved for hashes and code.
+        sans: ['"Public Sans"', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'sans-serif'],
+        display: ['"Public Sans"', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'sans-serif'],
+        mono: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'Consolas', 'monospace'],
+      },
+      letterSpacing: {
+        'display': '-0.02em',
+        'display-tight': '-0.035em',
+      },
+      borderRadius: {
+        // 8 / 12 / 16 — controls / panels / hero surfaces.
+        'card': '12px',
+        'cta': '8px',
+        'hero': '16px',
       },
       boxShadow: {
-        'glow': '0 0 30px rgba(193, 95, 60, 0.2)',
-        'glow-sm': '0 0 15px rgba(193, 95, 60, 0.15)',
+        // Depth is a 1px rule. One flat, soft offset shadow is reserved for
+        // genuine elevation (menus and overlays); no halos or inset highlights.
+        'elevated': '0 6px 18px -10px rgba(0,0,0,0.55)',
       },
-      backdropBlur: {
-        'xs': '2px',
+      transitionTimingFunction: {
+        'editorial': 'cubic-bezier(0.22, 0.61, 0.36, 1)',
       },
       animation: {
         'spin-slow': 'spin 2s linear infinite',
+        'rise-in': 'rise-in 0.32s cubic-bezier(0.22, 0.61, 0.36, 1) both',
+        'fade-in-soft': 'fade-in-soft 0.45s ease-out both',
+        'shimmer-bar': 'shimmer-bar 2s linear infinite',
+        'tab-in': 'tab-in 150ms ease both',
+      },
+      keyframes: {
+        'rise-in': {
+          '0%':   { opacity: '0', transform: 'translateY(6px)' },
+          '100%': { opacity: '1', transform: 'translateY(0)' },
+        },
+        'fade-in-soft': {
+          '0%':   { opacity: '0' },
+          '100%': { opacity: '1' },
+        },
+        'shimmer-bar': {
+          '0%':   { backgroundPosition: '-200% 0' },
+          '100%': { backgroundPosition: '200% 0' },
+        },
+        'tab-in': {
+          '0%':   { opacity: '0', transform: 'translateX(8px)' },
+          '100%': { opacity: '1', transform: 'translateX(0)' },
+        },
       },
     },
   },

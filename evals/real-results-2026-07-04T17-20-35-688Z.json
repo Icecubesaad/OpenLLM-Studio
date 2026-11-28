@@ -1,0 +1,17 @@
+{
+  "timestamp": "2026-07-04T17:20:35.688Z",
+  "model": "deepseek/deepseek-v4-flash",
+  "passed": 0,
+  "failed": 1,
+  "total": 1,
+  "results": [
+    {
+      "taskId": "real-add-component",
+      "passed": false,
+      "steps": 1,
+      "inputTokens": 42,
+      "outputTokens": 3,
+      "durationMs": 5607
+    }
+  ]
+}

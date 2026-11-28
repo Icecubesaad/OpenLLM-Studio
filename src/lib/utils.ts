@@ -1,10 +1,10 @@
 /**
  * Format bytes to human-readable size
  * @param bytes - Number of bytes
- * @param decimals - Number of decimal places (default: 2)
- * @returns Formatted string (e.g., "1.23 GB")
+ * @param decimals - Number of decimal places (default: 1)
+ * @returns Formatted string (e.g., "1.2 GB")
  */
-export function formatBytes(bytes: number, decimals: number = 2): string {
+export function formatBytes(bytes: number, decimals: number = 1): string {
   if (bytes === 0) return '0 Bytes';
 
   const k = 1024;
@@ -22,7 +22,9 @@ export function formatBytes(bytes: number, decimals: number = 2): string {
  * @returns Formatted date string (e.g., "Jan 15, 2024 10:30 AM")
  */
 export function formatTimestamp(timestamp: string): string {
+  if (!timestamp) return 'Unknown date';
   const date = new Date(timestamp);
+  if (isNaN(date.getTime())) return 'Unknown date';
   
   return date.toLocaleString('en-US', {
     month: 'short',

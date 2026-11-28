@@ -1,0 +1,200 @@
+/* Hallmark | world: notarys-ledger | genre: modern-minimal | mode: operate | posture: restrained | surface: home | theme: dark by request */
+/* One-screen home: one typographic statement, one ruled ledger, no cards, no texture, no load-in motion. */
+
+.landing {
+  overflow-x: clip;
+}
+
+/* Desktop: the whole home frame sits centred in the viewport.
+   Auto margins fall back to zero when the content is taller than the window,
+   so nothing is clipped and the container scrolls normally. */
+@media (min-width: 1024px) and (min-height: 760px) {
+  .landing__scroll {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .landing__scroll > .landing__inner {
+    width: 100%;
+    margin-block: auto;
+  }
+}
+
+/* Hairline between the two columns on wide screens; a stacked rule on narrow ones. */
+@media (min-width: 1024px) {
+  .landing__machine {
+    border-left: 1px solid var(--hairline);
+    padding-left: 20px;
+  }
+}
+
+@media (max-width: 1023px) {
+  .landing__machine {
+    border-top: 1px solid var(--hairline);
+    padding-top: 20px;
+  }
+}
+
+/* ─── Ruled structure ─────────────────────────────────────────────── */
+
+.landing__section-head {
+  border-top: 1px solid var(--hairline);
+  padding-top: 12px;
+}
+
+.landing__recent-row {
+  border-bottom: 1px solid var(--hairline);
+}
+
+.landing__recent-open {
+  transition: color 150ms ease;
+}
+
+.landing__recent-open:hover .landing__recent-name {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.landing__recent-open:hover .landing__recent-path {
+  color: var(--ink);
+}
+
+.landing__remove {
+  transition: color 150ms ease, opacity 150ms ease;
+}
+
+.landing__remove:hover {
+  color: var(--ink);
+}
+
+.landing__machine-head {
+  border-bottom: 1px solid var(--hairline);
+  padding-bottom: 16px;
+}
+
+.landing__spec-row {
+  border-bottom: 1px solid var(--hairline);
+}
+
+/* Five size/memory pairs as a small ruled table, not one dense inline run. */
+.landing__fit-row {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  border-top: 1px solid var(--hairline);
+  border-bottom: 1px solid var(--hairline);
+  padding-top: 12px;
+  padding-bottom: 12px;
+}
+
+.landing__fit-cell {
+  min-width: 0;
+  border-left: 1px solid var(--hairline);
+  padding-left: 8px;
+}
+
+.landing__fit-cell:first-child {
+  border-left: 0;
+  padding-left: 0;
+}
+
+.landing__step {
+  border-top: 1px solid var(--hairline);
+  padding-top: 16px;
+  margin-top: 20px;
+}
+
+.landing__shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 20px;
+  border-top: 1px solid var(--hairline);
+  padding-top: 12px;
+  margin-top: 20px;
+}
+
+/* ─── Text actions: the only non-primary affordances ──────────────── */
+
+.landing__link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  transition: color 150ms ease;
+}
+
+.landing__link--muted {
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.landing__link:hover,
+.landing__link:focus-visible {
+  color: var(--accent-crail-light);
+}
+
+.landing__link--muted:hover,
+.landing__link--muted:focus-visible {
+  color: var(--ink);
+}
+
+.landing__link:hover .landing__link-text,
+.landing__link:focus-visible .landing__link-text {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* ─── Functional download progress: a rule, not a pill ────────────── */
+
+.landing__progress.meter {
+  height: 3px;
+  border: 0;
+  border-radius: 0;
+  background: var(--canvas-elevated);
+}
+
+.landing__progress .meter-fill {
+  border-radius: 0;
+  background: var(--ink);
+}
+
+.landing__error {
+  color: var(--ink);
+}
+
+/* Short desktop windows: tighten the frame, never clip content. */
+@media (min-width: 1024px) and (max-height: 820px) {
+  .landing__inner {
+    padding-top: 20px;
+    padding-bottom: 20px;
+  }
+
+  .landing__shortcuts {
+    margin-top: 20px;
+  }
+
+  .landing__machine-head {
+    padding-bottom: 12px;
+  }
+
+  .landing__spec-row {
+    padding-top: 12px;
+    padding-bottom: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .landing__link,
+  .landing__recent-open,
+  .landing__recent-path,
+  .landing__remove {
+    transition: none;
+  }
+}

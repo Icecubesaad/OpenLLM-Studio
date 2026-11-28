@@ -8,6 +8,9 @@ interface DownloadQueueProps {
   onCancel: (modelName: string) => void;
 }
 
+const ICON_BTN =
+  'flex h-8 w-8 items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-canvas-hairline focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral';
+
 export function DownloadQueue({ downloads, onPause, onResume, onCancel }: DownloadQueueProps) {
   const downloadArray = Array.from(downloads.values());
 
@@ -16,20 +19,14 @@ export function DownloadQueue({ downloads, onPause, onResume, onCancel }: Downlo
   }
 
   return (
-    <div className="bg-dark-surface border border-dark-border rounded-lg p-4 mb-4">
-      <div className="flex items-center justify-between mb-3">
-        <h3 className="text-dark-text font-semibold flex items-center gap-2">
-          <svg className="w-5 h-5 text-dark-accent" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-          </svg>
-          Active Downloads
-        </h3>
-        <span className="text-sm text-dark-text-secondary">
-          {downloadArray.length} {downloadArray.length === 1 ? 'download' : 'downloads'}
+    <section aria-label="Downloads" className="rounded-[10px] border border-canvas-hairline bg-canvas-raised">
+      <div className="flex items-baseline justify-between px-4 pb-1 pt-3">
+        <h3 className="text-[13px] font-medium text-ink">Downloading</h3>
+        <span className="font-mono text-[11px] tabular-nums text-ink-faint">
+          {downloadArray.length} {downloadArray.length === 1 ? 'file' : 'files'}
         </span>
       </div>
-
-      <div className="space-y-3">
+      <ul>
         {downloadArray.map((download) => (
           <DownloadQueueItem
             key={download.model_name}
@@ -39,8 +36,8 @@ export function DownloadQueue({ downloads, onPause, onResume, onCancel }: Downlo
             onCancel={() => onCancel(download.model_name)}
           />
         ))}
-      </div>
-    </div>
+      </ul>
+    </section>
   );
 }
 
@@ -53,102 +50,63 @@ interface DownloadQueueItemProps {
 
 function DownloadQueueItem({ download, onPause, onResume, onCancel }: DownloadQueueItemProps) {
   const isComplete = download.percentage >= 100;
-  const hasStatus = download.status && download.status.length > 0;
-  const isPaused = download.status === 'paused';
+  const status = download.status ?? '';
+  const isPaused = status === 'paused';
+  // Statuses such as "validating" or "registering" follow the transfer itself.
+  const isFinishing = status !== '' && !['downloading', 'resuming', 'starting', 'paused'].includes(status);
+  const pct = Math.max(0, Math.min(100, download.percentage));
 
   return (
-    <div className="bg-dark-bg rounded-lg p-3 border border-dark-border">
-      <div className="flex items-start justify-between mb-2">
-        <div className="flex-1 min-w-0">
-          <h4 className="text-dark-text text-sm font-medium truncate" title={download.model_name}>
+    <li className="border-t border-canvas-hairline px-4 py-3 first:border-t-0">
+      <div className="flex items-center gap-2">
+        <div className="min-w-0 flex-1">
+          <p className="truncate font-mono text-[13px] text-ink" title={download.model_name}>
             {download.model_name}
-          </h4>
-          <p className="text-dark-text-secondary text-xs truncate" title={download.filename}>
+          </p>
+          <p className="truncate font-mono text-[11px] text-ink-faint" title={download.filename}>
             {download.filename}
           </p>
         </div>
-        
-        {!isComplete && (
-          <div className="ml-2 flex items-center gap-1">
+        <span className="font-mono text-[12px] tabular-nums text-ink-soft">
+          {isFinishing ? status : isPaused ? 'Paused' : `${pct.toFixed(0)}%`}
+        </span>
+        {!isComplete && !isFinishing && (
+          <>
             {isPaused ? (
-              <button
-                onClick={onResume}
-                className="p-1 text-dark-text-secondary hover:text-green-500 transition-colors focus:outline-none focus:ring-2 focus:ring-green-500 rounded"
-                aria-label={`Resume download of ${download.model_name}`}
-                title="Resume download"
-              >
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.752 11.168l-6.518-3.717A1 1 0 007 8.32v7.36a1 1 0 001.234.97l6.518-1.86A1 1 0 0015 14.82v-3.14a1 1 0 00-.248-.652z" />
-                </svg>
+              <button type="button" onClick={onResume} className={`${ICON_BTN} hover:text-signal`} aria-label={`Resume download of ${download.model_name}`} title="Resume">
+                <svg className="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l11-6.5-11-6.5Z" /></svg>
               </button>
-            ) : !hasStatus || download.status === 'downloading' || download.status === 'resuming' ? (
-              <button
-                onClick={onPause}
-                className="p-1 text-dark-text-secondary hover:text-yellow-500 transition-colors focus:outline-none focus:ring-2 focus:ring-yellow-500 rounded"
-                aria-label={`Pause download of ${download.model_name}`}
-                title="Pause download"
-              >
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 9v6m4-6v6" />
-                </svg>
+            ) : (
+              <button type="button" onClick={onPause} className={`${ICON_BTN} hover:text-warning`} aria-label={`Pause download of ${download.model_name}`} title="Pause">
+                <svg className="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" /></svg>
               </button>
-            ) : null}
-            <button
-              onClick={onCancel}
-              className="p-1 text-dark-text-secondary hover:text-red-500 transition-colors focus:outline-none focus:ring-2 focus:ring-red-500 rounded"
-              aria-label={`Stop download of ${download.model_name}`}
-              title="Stop download"
-            >
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-              </svg>
+            )}
+            <button type="button" onClick={onCancel} className={`${ICON_BTN} hover:text-coral`} aria-label={`Cancel download of ${download.model_name}`} title="Cancel download">
+              <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2} aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
             </button>
-          </div>
+          </>
         )}
       </div>
 
-      {hasStatus ? (
-        <div className={`flex items-center gap-2 text-sm ${isPaused ? 'text-yellow-500' : 'text-dark-accent'}`}>
-          {!isPaused && (
-            <svg className="w-4 h-4 animate-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-            </svg>
-          )}
-          <span>{download.status}</span>
-        </div>
-      ) : isComplete ? (
-        <div className="flex items-center gap-2 text-green-500 text-sm">
-          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-          </svg>
-          <span>Download complete</span>
-        </div>
-      ) : (
+      {!isFinishing && (
         <>
-          <div className="w-full bg-dark-surface rounded-full h-1.5 mb-2">
-            <div
-              className="bg-dark-accent h-1.5 rounded-full transition-all duration-300"
-              style={{ width: `${download.percentage}%` }}
-              role="progressbar"
-              aria-valuenow={download.percentage}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-label={`Download progress: ${download.percentage.toFixed(1)}%`}
-            />
+          <div
+            className="mt-2 h-1 overflow-hidden rounded-full bg-canvas-raised"
+            role="progressbar"
+            aria-valuenow={Math.round(pct)}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label={`Download progress for ${download.model_name}`}
+          >
+            <div className={`h-full rounded-full transition-width duration-300 ${isPaused ? 'bg-ink-faint' : 'bg-coral'}`} style={{ width: `${pct}%` }} />
           </div>
-
-          <div className="flex items-center justify-between text-xs text-dark-text-secondary">
-            <span className="font-medium">{download.percentage.toFixed(1)}%</span>
-            <span>
-              {formatBytes(download.bytes_downloaded)} / {formatBytes(download.total_bytes)}
-            </span>
-            <span>{formatSpeed(download.speed_mbps)}</span>
-            {download.eta_seconds !== null && (
-              <span>ETA: {formatETA(download.eta_seconds)}</span>
-            )}
-          </div>
+          <p className="mt-1.5 font-mono text-[11px] tabular-nums text-ink-faint">
+            {download.total_bytes > 0 ? `${formatBytes(download.bytes_downloaded)} of ${formatBytes(download.total_bytes)}` : 'Starting…'}
+            {!isPaused && download.speed_mbps > 0 ? `, ${formatSpeed(download.speed_mbps)}` : ''}
+            {!isPaused && download.eta_seconds ? `, ${formatETA(download.eta_seconds)} left` : ''}
+          </p>
         </>
       )}
-    </div>
+    </li>
   );
 }

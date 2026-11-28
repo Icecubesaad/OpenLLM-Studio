@@ -45,3 +45,34 @@ llm-binaries/
 
 website/remix-of-quotekit
 website/remix-of-quotekit
+
+# opencode generated config
+.commandcode/
+
+# Local scratch / crash dumps (APP-09 — never ship)
+*.stackdump
+*.tmp.md
+tmp_*
+temp_*.rs
+fix_restart.sh
+plan.md
+grok-*.md
+llama-server-readme.tmp.md
+.env.qa
+.qa-ws
+
+# Local runtime artifacts
+.hoplite/
+.tmp-gtm-audit/
+__pycache__/
+*.pyc
+
+# Design skill generated artifacts
+site/.taste-skill/
+.hallmark/
+.taste-skill/
+
+# Design/review generated artifacts
+.impeccable/review/
+.impeccable/review*/
+.playwright-mcp/

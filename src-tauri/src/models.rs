@@ -12,6 +12,19 @@ pub struct Model {
     pub name: String,
     pub size: i64,
     pub modified_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+/// An external directory path registered by the user containing GGUF models
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExternalModelPath {
+    pub id: i64,
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub created_at: String,
+    pub model_count: usize,
 }
 
 /// Conversation stored in the database
@@ -26,12 +39,15 @@ pub struct Conversation {
 
 /// Message stored in the database
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Message {
     pub id: String,
     pub conversation_id: String,
     pub role: String,
     pub content: String,
     pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment_name: Option<String>,
 }
 
 /// Chat message format for Ollama API requests
@@ -39,6 +55,48 @@ pub struct Message {
 pub struct ChatMessage {
     pub role: String,
     pub content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<Vec<ToolCallResult>>,
+}
+
+/// A tool call returned by the model in a chat completion response
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolCallResult {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub call_type: String,
+    pub function: ToolCallFunction,
+}
+
+/// The function name and arguments for a tool call
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolCallFunction {
+    pub name: String,
+    pub arguments: String,
+}
+
+/// Metrics collected from llama-server during inference
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct InferenceMetrics {
+    pub prompt_tokens: u32,
+    pub eval_tokens: u32,
+    pub total_duration_ms: f64,
+    pub tokens_per_second: f64,
+    pub prompt_tokens_per_second: f64,
+    pub eval_duration_ms: f64,
+}
+
+/// Result of a chat completion that may contain tool calls
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatCompletionResult {
+    pub content: String,
+    pub tool_calls: Vec<ToolCallResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics: Option<InferenceMetrics>,
 }
 
 /// Download progress event emitted during model downloads
@@ -68,14 +126,46 @@ pub struct HardwareInfo {
     pub ram_gb: f64,
     pub cpu_cores: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub os: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_vendor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub available_ram_gb: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usable_ram_gb: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usable_vram_gb: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub disk_space_gb: Option<f64>,
     /// True if GPU uses shared system RAM (integrated GPUs) rather than dedicated VRAM
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_shared_memory: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_gpu_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub available_gpus: Option<Vec<GpuDevice>>,
+}
+
+/// A single GPU candidate discovered during hardware detection
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GpuDevice {
+    pub name: String,
+    pub backend: GpuBackend,
+    /// Total dedicated/shared GPU memory in GB (legacy alias for `vram_total_gb`)
+    pub vram_gb: f64,
+    /// Total dedicated/shared GPU memory in GB
+    pub vram_total_gb: f64,
+    /// Free GPU memory in GB (currently 0.0 when not queryable by the platform)
+    pub vram_free_gb: f64,
+    pub is_shared_memory: bool,
+    /// Backend-specific device identifier (e.g. NVIDIA UUID, Metal device index, PCI bus ID)
+    pub device_id: String,
 }
 
 /// GPU backend type for hardware acceleration
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum GpuBackend {
     Nvidia,
@@ -91,10 +181,13 @@ pub enum GpuBackend {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HfModel {
     pub id: String,
+    #[serde(default)]
     pub downloads: i64,
+    #[serde(default)]
     pub likes: i64,
-    #[serde(rename = "lastModified")]
+    #[serde(rename = "lastModified", default)]
     pub last_modified: String,
+    #[serde(default)]
     pub tags: Vec<String>,
 }
 
@@ -104,10 +197,13 @@ pub struct HfModelDetails {
     pub id: String,
     pub author: Option<String>,
     pub description: Option<String>,
+    #[serde(default)]
     pub downloads: i64,
+    #[serde(default)]
     pub likes: i64,
-    #[serde(rename = "lastModified")]
+    #[serde(rename = "lastModified", default)]
     pub last_modified: String,
+    #[serde(default)]
     pub tags: Vec<String>,
     pub pipeline_tag: Option<String>,
     pub license: Option<String>,
@@ -133,6 +229,8 @@ pub struct HfDownloadProgress {
     pub speed_mbps: f64,
     pub percentage: f64,
     pub eta_seconds: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -149,11 +247,74 @@ pub struct OptimizationSettings {
     pub num_batch: i32,
     pub num_thread: i32,
     pub flash_attention: bool,
+    pub speculative_decoding: bool,
+    pub prompt_caching: bool,
     pub recommended_quantization: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_gpu_name: Option<String>,
+    pub gpu_mode: String, // "balanced" or "gpu_intensive"
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_download_path: Option<String>,
+    #[serde(default)]
+    pub web_search_provider: String,
+    #[serde(default)]
+    pub tavily_api_key: Option<String>,
+    #[serde(default)]
+    pub tinyfish_api_key: Option<String>,
+    #[serde(default)]
+    pub firecrawl_api_key: Option<String>,
+    // L1.2: user-selectable KV cache precision. "auto" → adaptive ctx-based default.
+    #[serde(default = "default_kv_auto")]
+    pub cache_type_k: String,
+    #[serde(default = "default_kv_auto")]
+    pub cache_type_v: String,
+    // L1.1: --fit automatic VRAM layer placement (experimental, opt-in).
+    #[serde(default)]
+    pub use_fit: bool,
+    // L1.3: --n-cpu-moe — keep MoE experts on CPU. None = default placement.
+    #[serde(default)]
+    pub n_cpu_moe: Option<i32>,
+    // L1.5: -ub micro-batch size. None = binary default.
+    #[serde(default)]
+    pub ubatch_size: Option<i32>,
+}
+
+fn default_kv_auto() -> String {
+    "auto".to_string()
+}
+
+/// Canonical runtime spawn parameters derived from hardware detection.
+/// Both chat and coding agent use the same spawn params so the runtime
+/// is never restarted when switching between modes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuntimeSpawnParams {
+    pub num_ctx: i32,
+    pub num_gpu: i32, // -1 = all layers on GPU, 0 = CPU-only
+    pub num_batch: i32,
+    pub num_thread: i32,
+    pub use_flash_attention: bool,
+    pub use_speculative_decoding: bool,
+    pub use_prompt_caching: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub available_gpus: Option<Vec<GpuDevice>>,
+    // L0.3: disable mmap on dedicated GPU to reduce TG jitter from page faults
+    pub use_no_mmap: bool,
+    // L0.2: single parallel slot — coding agent is one user, no KV reserved for concurrency
+    pub parallel_slots: i32,
+    // L1.2: user-selectable KV cache precision ("auto" | "f16" | "q8_0" | "q4_0").
+    // "auto" = use the adaptive ctx-based default in spawn_runtime_process.
+    pub cache_type_k: String,
+    pub cache_type_v: String,
+    // L1.1: --fit automatic VRAM layer placement (experimental, opt-in).
+    pub use_fit: bool,
+    // L1.3: --n-cpu-moe — keep MoE experts on CPU (Option = unset).
+    pub n_cpu_moe: Option<i32>,
+    // L1.5: -ub micro-batch size (Option = unset → binary default).
+    pub ubatch_size: Option<i32>,
 }
 
 /// Chat options for Ollama API requests
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ChatOptions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
@@ -167,6 +328,26 @@ pub struct ChatOptions {
     pub num_batch: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub num_thread: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flash_attention: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speculative_decoding: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_caching: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub use_no_mmap: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parallel_slots: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_type_k: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_type_v: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub use_fit: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub n_cpu_moe: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ubatch_size: Option<i32>,
 }
 
 
@@ -192,6 +373,7 @@ mod tests {
             name: "llama3.2:1b".to_string(),
             size: 1300000000,
             modified_at: "2024-01-15T10:30:00Z".to_string(),
+            source: None,
         };
         
         let json = serde_json::to_string(&model).unwrap();
@@ -200,6 +382,7 @@ mod tests {
         assert_eq!(model.name, deserialized.name);
         assert_eq!(model.size, deserialized.size);
         assert_eq!(model.modified_at, deserialized.modified_at);
+        assert_eq!(model.source, deserialized.source);
     }
 
     #[test]
@@ -230,8 +413,9 @@ mod tests {
             role: "user".to_string(),
             content: "Hello, world!".to_string(),
             created_at: "2024-01-15T10:30:00Z".to_string(),
+            attachment_name: None,
         };
-        
+
         let json = serde_json::to_string(&message).unwrap();
         let deserialized: Message = serde_json::from_str(&json).unwrap();
         
@@ -247,6 +431,8 @@ mod tests {
         let chat_message = ChatMessage {
             role: "user".to_string(),
             content: "Hello!".to_string(),
+            tool_call_id: None,
+            tool_calls: None,
         };
         
         let json = serde_json::to_string(&chat_message).unwrap();
@@ -314,8 +500,9 @@ mod tests {
             role: "user".to_string(),
             content: "Hello 👋 世界 🌍".to_string(),
             created_at: "2024-01-15T10:30:00Z".to_string(),
+            attachment_name: None,
         };
-        
+
         let json = serde_json::to_string(&message).unwrap();
         let deserialized: Message = serde_json::from_str(&json).unwrap();
         
@@ -330,8 +517,9 @@ mod tests {
             role: "user".to_string(),
             content: "Test \"quotes\" and 'apostrophes' and \\backslashes\\ and \nnewlines".to_string(),
             created_at: "2024-01-15T10:30:00Z".to_string(),
+            attachment_name: None,
         };
-        
+
         let json = serde_json::to_string(&message).unwrap();
         let deserialized: Message = serde_json::from_str(&json).unwrap();
         

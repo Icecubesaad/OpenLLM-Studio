@@ -1,8 +1,8 @@
 [package]
 name = "openllm-studio"
-version = "1.0.0"
+version = "0.1.7"
 description = "A beautiful desktop application for managing and interacting with local AI models"
-authors = ["Your Name <your.email@example.com>"]
+authors = ["OpenLLM Studio Contributors"]
 license = "MIT"
 edition = "2021"
 
@@ -15,33 +15,72 @@ edition = "2021"
 name = "openllm_studio_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+# Portable, out-of-band passport verifier. It links the same lib but never
+# reads the app database or the device signing key.
+[[bin]]
+name = "verify"
+path = "src/bin/verify.rs"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-opener = "2"
-tauri-plugin-sql = { version = "2", features = ["sqlite"] }
+tauri-plugin-dialog = "2"
 tauri-plugin-store = "2"
+tauri-plugin-updater = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls-native-roots"] }
-attohttpc = { version = "0.30", default-features = false, features = ["json", "tls-rustls-native-roots"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls-webpki-roots", "blocking"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
+rcgen = { version = "0.13", features = ["pem", "x509-parser"] }
+tokio-rustls = "0.26"
+rustls-pemfile = "2"
 uuid = { version = "1.11", features = ["v4", "serde"] }
-rusqlite = "0.32"
+rusqlite = { version = "0.32", features = ["backup", "bundled"] }
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["codec", "io"] }
 futures-util = "0.3"
 chrono = { version = "0.4", features = ["serde"] }
 regex = "1"
+rand = "0.8"
 dirs = "5"
 urlencoding = "2"
 ed25519-dalek = { version = "2.1", features = ["rand_core"] }
+base64 = "0.22"
 sha2 = "0.10"
 hex = "0.4"
 zip = "2"
+portable-pty = "0.8"
+which = "6"
+arboard = "3"
+notify = "7"
+globset = "0.4"
+walkdir = "2"
+ignore = "0.4"
+html2md = "0.2"
+lopdf = "0.34"
+quick-xml = "0.37"
+axum = "0.7"
+tower = "0.5"
+tower-http = { version = "0.5", features = ["cors"] }
+aes-gcm = "0.10"
+mdns-sd = "0.11"
+keyring = "3"
+# OIDC ID-token signature verification. v9 uses `ring` (the rustls crypto
+# backend) directly; it has no `rustls` feature flag, and disabling default
+# features avoids the optional PEM/ASN.1 parser we do not need for JWKS.
+jsonwebtoken = { version = "9", default-features = false }
+# Signed SAML assertion verification: pin an IdP X.509 cert (PEM) and verify
+# the enveloped ds:Signature with RSA-SHA256. x509-parser is already in the
+# lockfile via rcgen; declare it directly so the PEM/cert API is explicit.
+rsa = { version = "0.10", features = ["pkcs1v15"] }
+x509-parser = "0.16"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 rand = "0.8"
+tempfile = "3"

@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "fermentId": "019f36f3-1155-7385-92e9-7c9bcbd70961",
+  "phaseId": "phase-4",
+  "phaseName": "Phase 4: Context, Skills & Memory UI",
+  "attempt": 1,
+  "timestamp": "2026-07-06T18:50:56.540Z",
+  "goal": "Add Skills, Rules, Memory panels and expand @-mention types.",
+  "summary": "Phase 4 completed: SkillsPanel, RulesPanel, and MemoryPanel are created and wired into the AgentInspector environment view with dedicated InspectorView variants; @folder and @symbol mentions are expanded via the expandMentions helper integrated into AgentComposer, with tests covering each panel and mention expansion.",
+  "stepSummaries": "  1. Create SkillsPanel and add skills view to inspector [verified]\n  2. Add RulesPanel and rules view [verified]\n  3. Create MemoryPanel and add memory view [verified]\n  4. Implement folder and symbol @-mentions [verified]",
+  "diffAvailable": false,
+  "diffFilesChanged": "(git unavailable)",
+  "flags": [],
+  "derivedGrade": "A",
+  "reviewerRationale": "All gates pass; project checks validate.",
+  "gateVerdicts": [
+    {
+      "id": "F1",
+      "verdict": "pass",
+      "rationale": "Each step verified with real tests and typechecks. Steps 1 and 2 used narrower verification agents after original agents timed out; step 3 completed directly; step 4 completed after reducing test file size to avoid OOM. Load-bearing logic is covered by passing tests.",
+      "evidence": "SkillsPanel tests, RulesPanel tests, MemoryPanel tests, AgentInspector tests, AgentComposer mention test, mention expand/smoke tests all pass"
+    },
+    {
+      "id": "F2",
+      "verdict": "pass",
+      "rationale": "All four steps together deliver the phase goal: Skills, Rules, Memory panels are viewable/functional and @folder/@symbol mentions expand correctly.",
+      "evidence": "SkillsPanel.tsx, RulesPanel.tsx, MemoryPanel.tsx, mentions.ts, AgentInspector.tsx wiring, AgentComposer.tsx handleSend"
+    },
+    {
+      "id": "F3",
+      "verdict": "pass",
+      "rationale": "Nothing deferred in Phase 4; all four steps completed and verified.",
+      "evidence": "All steps terminal with completed reports"
+    }
+  ],
+  "projectChecks": {
+    "discovered": true,
+    "anyFailed": false,
+    "commands": [
+      {
+        "kind": "test",
+        "command": "npm test",
+        "exitCode": 0,
+        "durationMs": 12,
+        "timedOut": false
+      }
+    ]
+  }
+}

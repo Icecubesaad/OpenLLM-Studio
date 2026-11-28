@@ -23,7 +23,7 @@ It's people like you that make OpenLLM Studio such a great tool for the local LL
    ```
 3. **Install dependencies**:
    ```bash
-   npm install
+   npm ci
    ```
 4. **Create a branch**:
    ```bash
