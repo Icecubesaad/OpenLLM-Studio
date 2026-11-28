@@ -1,0 +1,67 @@
+# Local / single-node VPC deployment. No public ports by default: everything
+# binds to loopback and talks over the internal `openllm` network.
+# Copy .env.example and set OPENLLM_GATEWAY_TOKEN before starting.
+
+name: openllm
+
+services:
+  openllm:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: openllm-studio:local
+    container_name: openllm-host
+    restart: unless-stopped
+    env_file:
+      - ../.env
+    environment:
+      OPENLLM_DB_PATH: /data/openllm.db
+      OPENLLM_CONSOLE_DIR: /app/console
+      OPENLLM_BIND_ADDR: 0.0.0.0:8080
+      OPENLLM_GATEWAY_TOKEN: ${OPENLLM_GATEWAY_TOKEN:?set OPENLLM_GATEWAY_TOKEN in .env}
+      OPENLLM_INFERENCE_BASE_URL: ${OPENLLM_INFERENCE_BASE_URL:-}
+      OPENLLM_INFERENCE_API_KEY: ${OPENLLM_INFERENCE_API_KEY:-}
+      # Optional 64-hex Ed25519 public key pinning passport/receipt signatures.
+      # Empty = self-attested; a malformed value fails closed (never ignored).
+      OPENLLM_TRUSTED_SIGNING_PUBKEY: ${OPENLLM_TRUSTED_SIGNING_PUBKEY:-}
+      RUST_LOG: ${RUST_LOG:-info}
+    volumes:
+      - openllm-data:/data
+    ports:
+      # Loopback only. Put an ingress/TLS proxy in front for LAN access.
+      - "127.0.0.1:8080:8080"
+    networks:
+      - openllm
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  # Optional S3-compatible signed model registry (profile: registry).
+  minio:
+    image: minio/minio:latest # pin a digest in production
+    command: server /data --console-address ":9001"
+    profiles: ["registry"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-openllm}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD when using the registry profile}
+    volumes:
+      - minio-data:/data
+    networks:
+      - openllm
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:9000/minio/health/live"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  openllm-data:
+  minio-data:
+
+networks:
+  openllm:
+    driver: bridge
+    internal: false

@@ -119,7 +119,10 @@ export function useHfDownload() {
       progressUnlisten = await listenToHfDownloadProgress((progress) => {
         updateHfDownload(progress.model_name, progress);
         
-        if (progress.status === 'success' || progress.percentage >= 100) {
+        // Only show success toast when the backend emits status==='success',
+        // which happens AFTER validation and installation are complete.
+        // Do NOT trigger on percentage>=100 — that fires before GGUF validation.
+        if (progress.status === 'success') {
           setTimeout(() => {
             removeHfDownload(progress.model_name);
             refreshModels();

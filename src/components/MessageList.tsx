@@ -1,109 +1,148 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { ThinkingOrb } from 'thinking-orbs';
 import { MessageBubble } from './MessageBubble';
-import type { Message } from '../lib/types';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
-import { splitStreamingMarkdown } from '../lib/markdown';
+import type { InferenceMetrics, Message } from '../lib/types';
+import { MarkdownMessage } from './MarkdownMessage';
+import { useDelayedFlag } from './brand/motion';
 
 interface MessageListProps {
   messages: Message[];
   streamingContent: string;
   isLoading?: boolean;
+  statusLabel?: string | null;
+  metrics?: InferenceMetrics | null;
 }
 
-function TypingIndicator() {
+function formatDuration(ms: number): string {
+  return ms < 1000 ? `${ms.toFixed(0)} ms` : `${(ms / 1000).toFixed(1)} s`;
+}
+
+function MetricsBar({ metrics }: { metrics: InferenceMetrics }) {
+  const [show, setShow] = useState(false);
+  const rows: Array<[string, string]> = [
+    ['Prompt tokens', metrics.prompt_tokens.toLocaleString()],
+    ['Generated tokens', metrics.eval_tokens.toLocaleString()],
+    ['Generation speed', `${metrics.tokens_per_second.toFixed(1)} tok/s`],
+    ['Prompt speed', `${metrics.prompt_tokens_per_second.toFixed(0)} tok/s`],
+    ['Total time', formatDuration(metrics.total_duration_ms)],
+  ];
+
   return (
-    <div className="flex items-center gap-3 mb-6">
-      {/* AI Avatar */}
-      <div className="w-8 h-8 rounded-full bg-gradient-to-br from-[#C15F3C] to-[#D47A5A] flex items-center justify-center flex-shrink-0">
-        <svg className="w-4 h-4 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-        </svg>
-      </div>
-      
-      {/* Typing indicator */}
-      <div className="bg-[#1C1C1C] border border-[#333333] rounded-2xl rounded-tl-md px-4 py-3">
-        <div className="flex items-center gap-1.5">
-          <span className="text-[#B1ADA1] text-sm mr-2">Generating</span>
-          <div className="w-1.5 h-1.5 bg-[#C15F3C] rounded-full typing-dot"></div>
-          <div className="w-1.5 h-1.5 bg-[#C15F3C] rounded-full typing-dot"></div>
-          <div className="w-1.5 h-1.5 bg-[#C15F3C] rounded-full typing-dot"></div>
-        </div>
-      </div>
+    <div className="mb-6 px-1">
+      <button
+        type="button"
+        onClick={() => setShow((v) => !v)}
+        aria-expanded={show}
+        className="rounded-md px-2 py-1 font-mono text-[11px] tabular-nums text-ink-faint transition-colors hover:bg-canvas-hairline hover:text-ink-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+      >
+        {show ? 'Hide stats' : `${metrics.tokens_per_second.toFixed(1)} tok/s`}
+      </button>
+      {show && (
+        <dl className="mt-1.5 max-w-[280px] rounded-[10px] border border-canvas-hairline bg-canvas-raised px-3 py-2 font-mono text-[11px] tabular-nums">
+          {rows.map(([label, value]) => (
+            <div key={label} className="flex justify-between gap-6 py-0.5">
+              <dt className="text-ink-faint">{label}</dt>
+              <dd className="text-ink-soft">{value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Shown while waiting for the first token. The label is instant; the orb only
+ * appears once the wait passes two seconds, so quick replies do not flash it.
+ */
+function ThinkingIndicator({ statusLabel }: { statusLabel?: string | null }) {
+  const showOrb = useDelayedFlag(true, 2000);
+  return (
+    <div className="mb-7 flex items-center gap-2.5 pl-1" role="status" aria-live="polite">
+      <span className="inline-flex h-5 w-5 items-center justify-center" aria-hidden="true">
+        {showOrb && <ThinkingOrb state="breathing" size={20} theme="dark" aria-hidden="true" />}
+      </span>
+      <span className="text-[13px] text-ink-muted">{statusLabel || 'Thinking…'}</span>
     </div>
   );
 }
 
 function StreamingMessage({ content }: { content: string }) {
-  const { stableMarkdown, trailingText } = splitStreamingMarkdown(content);
-
   return (
-    <div className="flex items-start gap-3 mb-6">
-      <div className="w-8 h-8 rounded-full bg-gradient-to-br from-[#C15F3C] to-[#D47A5A] flex items-center justify-center flex-shrink-0">
-        <svg className="w-4 h-4 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-        </svg>
-      </div>
-      <div className="max-w-[80%] bg-[#1C1C1C] border border-[#333333] rounded-2xl rounded-tl-md px-4 py-3">
-        {stableMarkdown && (
-          <ReactMarkdown
-            remarkPlugins={[remarkGfm]}
-            className="prose prose-sm prose-invert max-w-none text-sm leading-relaxed [&>:first-child]:mt-0 [&>:last-child]:mb-0 [&_:not(pre)>code]:bg-[#0A0A0A] [&_:not(pre)>code]:px-1.5 [&_:not(pre)>code]:py-0.5 [&_:not(pre)>code]:rounded [&_:not(pre)>code]:text-xs [&_pre]:bg-[#0A0A0A] [&_pre]:border [&_pre]:border-[#333333] [&_pre]:rounded-lg [&_pre]:p-4 [&_pre]:overflow-x-auto [&_pre]:my-3 [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_pre_code]:text-xs"
-          >
-            {stableMarkdown}
-          </ReactMarkdown>
-        )}
-        {trailingText && (
-          <p className="text-sm leading-relaxed whitespace-pre-wrap text-white/95">
-            {trailingText}
-          </p>
-        )}
+    <div className="mb-6 flex items-start">
+      <div className="w-full min-w-0 px-1 py-1">
+        <MarkdownMessage content={content} streaming />
       </div>
     </div>
   );
 }
 
-export function MessageList({ messages, streamingContent, isLoading = false }: MessageListProps) {
-  const bottomRef = useRef<HTMLDivElement>(null);
+export function MessageList({
+  messages,
+  streamingContent,
+  isLoading = false,
+  statusLabel = null,
+  metrics = null,
+}: MessageListProps) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
+
+  // Track whether the user has scrolled away from the bottom. While they are
+  // near the bottom we keep pinning; if they scroll up, stop fighting them.
+  const handleScroll = () => {
+    const el = containerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    stickToBottomRef.current = distanceFromBottom < 80;
+  };
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const el = containerRef.current;
+    if (!el || !stickToBottomRef.current) return;
+
+    // scrollIntoView scrolls *all* ancestors (title bar / page) and with
+    // behavior:"smooth" it stacks animations on every token + on completion —
+    // that is the whole-screen "jitter" after a response finishes.
+    // Pin only this container, instantly.
+    el.scrollTop = el.scrollHeight;
   }, [messages, streamingContent, isLoading]);
 
-  // Empty state
   if (messages.length === 0 && !streamingContent && !isLoading) {
     return (
-      <div className="flex-1 flex items-center justify-center bg-[#0A0A0A]">
-        <div className="text-center max-w-md px-6">
-          <div className="w-16 h-16 mx-auto mb-6 rounded-2xl bg-gradient-to-br from-[#C15F3C] to-[#D47A5A] flex items-center justify-center glow-crail">
-            <svg className="w-8 h-8 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z" />
-            </svg>
-          </div>
-          <h2 className="text-xl font-semibold text-white mb-2">Start a conversation</h2>
-          <p className="text-[#B1ADA1] text-sm">
-            Send a message to begin chatting with your AI assistant
-          </p>
+      <div data-testid="message-list" className="flex flex-1 items-center justify-center bg-transparent">
+        <div className="max-w-md px-6">
+          <h2 className="font-display text-[20px] text-ink">No messages yet</h2>
+          <p className="mt-1.5 text-[13px] text-ink-muted">Send a message to start the conversation.</p>
         </div>
       </div>
     );
   }
 
   return (
-    <div ref={containerRef} className="flex-1 overflow-y-auto px-4 py-6 bg-[#0A0A0A]">
+    <div
+      ref={containerRef}
+      data-testid="message-list"
+      onScroll={handleScroll}
+      className="flex-1 overflow-y-auto px-4 py-7 bg-transparent"
+    >
       <div className="max-w-3xl mx-auto">
-        {messages.map((message) => (
-          <MessageBubble key={message.id} message={message} />
+        {messages.map((message, idx) => (
+          // Prefer content-stable keys: after stream ends the DB refresh swaps
+          // optimistic UUIDs for real ids. Keying only on id remounts every
+          // bubble (markdown re-parse) and looks like a layout jitter.
+          <MessageBubble
+            key={`${message.role}-${idx}-${message.content.length}:${message.content.slice(0, 48)}`}
+            message={message}
+          />
         ))}
-        
-        {/* Show typing indicator when loading and no streaming content yet */}
-        {isLoading && !streamingContent && <TypingIndicator />}
-        
-        {/* Show streaming content */}
+
+        {isLoading && !streamingContent && <ThinkingIndicator statusLabel={statusLabel} />}
         {streamingContent && <StreamingMessage content={streamingContent} />}
-        
-        <div ref={bottomRef} />
+        {metrics && !streamingContent && (
+          <div className="relative">
+            <MetricsBar metrics={metrics} />
+          </div>
+        )}
       </div>
     </div>
   );

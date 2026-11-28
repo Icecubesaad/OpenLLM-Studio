@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "fermentId": "019f5380-a0f6-74ab-b502-f24a69cc4bfa",
+  "phaseId": "phase-4",
+  "phaseName": "Add tests and verify CI baseline",
+  "attempt": 1,
+  "timestamp": "2026-07-13T14:19:26.539Z",
+  "goal": "Add unit/integration tests for gateway and auth, then run zcode's CI gates.",
+  "summary": "Phase 4 completed. Verified that the gateway tests cover auth, models list, and completion proxy behavior. Ran `cargo test --lib` in `zcode/src-tauri` with 300 passed and 1 ignored. Ran `npx tsc --noEmit` in `zcode/` with 0 errors. All project CI gates for the B2B Gateway MVP are green.",
+  "stepSummaries": "  1. Add Rust unit/integration tests for auth, models list, and completion proxy [verified]\n  2. Run cargo test --lib in zcode/src-tauri [verified]\n  3. Run tsc --noEmit inside zcode/ [verified]",
+  "diffAvailable": false,
+  "diffFilesChanged": "(git unavailable)",
+  "flags": [],
+  "derivedGrade": "A",
+  "reviewerRationale": "All gates pass; project checks validate.",
+  "gateVerdicts": [
+    {
+      "id": "F1",
+      "verdict": "pass",
+      "rationale": "Step 1 confirmed test coverage; Step 2 executed cargo test --lib (300 passed, 1 ignored); Step 3 executed npx tsc --noEmit (0 errors).",
+      "evidence": "cargo test --lib: 300 passed, 1 ignored; npx tsc --noEmit: TypeScript: No errors found."
+    },
+    {
+      "id": "F2",
+      "verdict": "pass",
+      "rationale": "The phase goal is met: unit/integration tests for gateway and auth are present and both CI gates pass.",
+      "evidence": "team_host.rs openai_endpoint_tests contains auth, models, non-stream, stream, empty-message, and runtime-unavailable tests; both cargo test and tsc pass."
+    },
+    {
+      "id": "F3",
+      "verdict": "pass",
+      "rationale": "Nothing deferred in Phase 4. All planned steps are terminal.",
+      "evidence": "Steps 1, 2, and 3 all completed successfully."
+    }
+  ],
+  "projectChecks": {
+    "discovered": true,
+    "anyFailed": false,
+    "commands": [
+      {
+        "kind": "test",
+        "command": "npm test",
+        "exitCode": 0,
+        "durationMs": 7,
+        "timedOut": false
+      }
+    ]
+  }
+}

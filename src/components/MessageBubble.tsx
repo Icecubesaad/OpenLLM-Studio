@@ -1,52 +1,93 @@
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { useEffect, useRef, useState } from 'react';
 import type { Message } from '../lib/types';
-import { cn } from '../lib/utils';
+import { resolveAttachmentName, stripAttachmentMarker } from '../lib/coding/types';
+import { MarkdownMessage, copyText } from './MarkdownMessage';
 
 interface MessageBubbleProps {
   message: Message;
 }
 
+function getFilePreview(name: string) {
+  const ext = name.split('.').pop()?.toLowerCase() ?? '';
+  const label = (ext === 'pdf' ? 'PDF' : ext.toUpperCase().slice(0, 4) || 'FILE');
+  return (
+    <div className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-md bg-canvas-elevated">
+      <span className="text-[10px] font-semibold leading-none text-ink">{label}</span>
+    </div>
+  );
+}
+
+export function AttachmentCard({ name }: { name: string }) {
+  return (
+    <div className="mb-2 inline-flex max-w-[240px] items-center gap-3 rounded-lg bg-canvas-elevated p-2 pr-3">
+      {getFilePreview(name)}
+      <div className="flex min-w-0 flex-col">
+        <span className="truncate text-[12.5px] font-medium text-ink-soft">{name}</span>
+        <span className="text-[11px] text-ink-faint">Attached document</span>
+      </div>
+    </div>
+  );
+}
+
+function CopyMessageButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<number | null>(null);
+  useEffect(() => () => { if (timer.current !== null) window.clearTimeout(timer.current); }, []);
+
+  const handleCopy = async () => {
+    if (!(await copyText(text))) return;
+    setCopied(true);
+    if (timer.current !== null) window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setCopied(false), 1400);
+  };
+
+  return (
+    <button
+      type="button"
+      onClick={() => void handleCopy()}
+      aria-label={copied ? 'Message copied' : 'Copy message'}
+      className="rounded-md px-2 py-1 text-[12px] text-ink-faint opacity-0 transition-opacity hover:bg-canvas-hairline hover:text-ink-soft focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral group-hover/msg:opacity-100"
+    >
+      {copied ? 'Copied' : 'Copy'}
+    </button>
+  );
+}
+
 export function MessageBubble({ message }: MessageBubbleProps) {
   const isUser = message.role === 'user';
 
-  return (
-    <div className={cn('mb-6 flex gap-3', isUser ? 'flex-row-reverse' : 'flex-row')}>
-      {/* Avatar */}
-      <div className={cn(
-        'w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0',
-        isUser 
-          ? 'bg-[#C15F3C] text-white' 
-          : 'bg-gradient-to-br from-[#C15F3C] to-[#D47A5A] text-white'
-      )}>
-        {isUser ? (
-          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
-          </svg>
-        ) : (
-          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-          </svg>
+  if (isUser) {
+    // Prefer DB attachmentName; fall back to `[Attached: name]` marker in content
+    // so reloads still show which PDF/file went with this message.
+    const attachmentName = resolveAttachmentName(message);
+    const textContent = stripAttachmentMarker(message.content);
+
+    return (
+      <div className="mb-5 flex flex-col items-end">
+        {attachmentName && (
+          <div className="mb-2">
+            <AttachmentCard name={attachmentName} />
+          </div>
+        )}
+        {(textContent || !attachmentName) && (
+          <div className="max-w-[82%] rounded-[14px] rounded-br-[4px] border border-canvas-hairline bg-canvas-raised px-4 py-2.5 text-ink">
+            {textContent && (
+              <p className="whitespace-pre-wrap break-words text-[14px] leading-relaxed">{textContent}</p>
+            )}
+          </div>
         )}
       </div>
+    );
+  }
 
-      {/* Message content */}
-      <div className={cn(
-        'max-w-[80%] rounded-2xl px-4 py-3',
-        isUser 
-          ? 'bg-[#C15F3C] text-white rounded-tr-md' 
-          : 'bg-[#1C1C1C] text-white rounded-tl-md border border-[#333333]'
-      )}>
-        {isUser ? (
-          <p className="text-sm leading-relaxed whitespace-pre-wrap">{message.content}</p>
-        ) : (
-          <ReactMarkdown
-            remarkPlugins={[remarkGfm]}
-            className="prose prose-sm prose-invert max-w-none text-sm leading-relaxed [&>:first-child]:mt-0 [&>:last-child]:mb-0 [&_:not(pre)>code]:bg-[#0A0A0A] [&_:not(pre)>code]:px-1.5 [&_:not(pre)>code]:py-0.5 [&_:not(pre)>code]:rounded [&_:not(pre)>code]:text-xs [&_pre]:bg-[#0A0A0A] [&_pre]:border [&_pre]:border-[#333333] [&_pre]:rounded-lg [&_pre]:p-4 [&_pre]:overflow-x-auto [&_pre]:my-3 [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_pre_code]:text-xs"
-          >
-            {message.content}
-          </ReactMarkdown>
-        )}
+  // Assistant message: flat text on the canvas, no bubble.
+  return (
+    <div className="group/msg mb-6 flex flex-col items-start">
+      <div className="w-full min-w-0 px-1 py-1">
+        <MarkdownMessage content={message.content} />
+      </div>
+      <div className="mt-0.5 px-1">
+        <CopyMessageButton text={message.content} />
       </div>
     </div>
   );

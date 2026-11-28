@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "fermentId": "019f3a61-04a9-712e-ad3c-969aee210847",
+  "phaseId": "phase-5",
+  "phaseName": "E — Timeouts and cancellation for blocking operations",
+  "attempt": 1,
+  "timestamp": "2026-07-07T13:18:12.651Z",
+  "goal": "Prevent hung linter/git/MCP/LSP calls from stalling the agent",
+  "summary": "Phase E completed. Added async timeout and workspace path validation to run_linter. Added timeout and workspace-escape flag filtering to run_git_command. Made MCP stdio transport cancellation-safe: send_request shuts down the child on timeout; added regression test. Made LSP commands async with spawn-blocking stdio transport, 30s startup timeout, 10s request timeout, and path validation; added lsp_async_timeout regression test. Verified: linter_timeout (1 passed), git_command_safety (5 passed), mcp_transport_timeout (1 passed), lsp_async_timeout (1 passed), lsp suite (12 passed).",
+  "stepSummaries": "  1. Add async timeout and path validation to run_linter [verified]\n  2. Add timeout and workspace-escape flag filtering to run_git_command [verified]\n  3. Make MCP transport cancellation-safe and restart on timeout [verified]\n  4. Make LSP commands async with request/startup timeouts and path validation [verified]",
+  "diffAvailable": false,
+  "diffFilesChanged": "(git unavailable)",
+  "flags": [],
+  "derivedGrade": "A",
+  "reviewerRationale": "All gates pass; project checks validate.",
+  "gateVerdicts": [
+    {
+      "id": "F1",
+      "verdict": "pass",
+      "rationale": "All four steps verified with real cargo test runs",
+      "evidence": "linter_timeout: 1 passed; git_command_safety: 5 passed; mcp_transport_timeout: 1 passed; lsp_async_timeout: 1 passed; lsp suite: 12 passed"
+    },
+    {
+      "id": "F2",
+      "verdict": "pass",
+      "rationale": "Combined output delivers phase goal: blocking backend operations now use async timeouts and cancellation",
+      "evidence": "run_linter, run_git_command, MCP send_request, and LSP startup/request all enforce timeouts"
+    },
+    {
+      "id": "F3",
+      "verdict": "pass",
+      "rationale": "Nothing deferred in this phase",
+      "evidence": "n/a"
+    }
+  ],
+  "projectChecks": {
+    "discovered": true,
+    "anyFailed": false,
+    "commands": [
+      {
+        "kind": "test",
+        "command": "npm test",
+        "exitCode": 0,
+        "durationMs": 7,
+        "timedOut": false
+      }
+    ]
+  }
+}

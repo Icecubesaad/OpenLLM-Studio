@@ -4,82 +4,88 @@ import { formatBytes, getCompatibilityBadge, formatSpeed, formatETA } from '../l
 interface HfModelFileItemProps {
   file: HfModelFile;
   hardwareInfo: HardwareInfo | null;
+  /** Starts the download, or cancels it when one is already running for this file. */
   onDownload: () => void;
   downloadProgress?: HfDownloadProgress;
   isInstalled?: boolean;
+  recommended?: boolean;
 }
 
-export function HfModelFileItem({ file, hardwareInfo, onDownload, downloadProgress, isInstalled = false }: HfModelFileItemProps) {
-  const isDownloading = !!downloadProgress;
-  
-  const compatibilityBadge = hardwareInfo
-    ? getCompatibilityBadge(file.estimated_ram_gb, hardwareInfo.vram_gb, hardwareInfo.ram_gb)
-    : null;
+const FIT = {
+  compatible: { label: 'Fits in GPU memory', cls: 'text-signal' },
+  marginal: { label: 'Runs on CPU, slower', cls: 'text-warning' },
+  incompatible: { label: 'Too large for this computer', cls: 'text-coral' },
+} as const;
 
-  const badgeConfig = {
-    compatible: { label: 'Best for your GPU', color: 'bg-green-600' },
-    marginal: { label: 'CPU compatible', color: 'bg-yellow-600' },
-    incompatible: { label: 'May not fit', color: 'bg-red-600' },
-  };
+export function HfModelFileItem({ file, hardwareInfo, onDownload, downloadProgress, isInstalled = false, recommended = false }: HfModelFileItemProps) {
+  const isDownloading = !!downloadProgress;
+  const fitKey = hardwareInfo ? getCompatibilityBadge(file.estimated_ram_gb, hardwareInfo.vram_gb, hardwareInfo.ram_gb) : null;
+  const fit = fitKey ? FIT[fitKey] : null;
+  const pct = downloadProgress ? Math.max(0, Math.min(100, downloadProgress.percentage)) : 0;
 
   return (
-    <div className="bg-dark-surface border border-dark-border rounded-lg p-4">
-      <div className="flex items-start justify-between mb-2">
-        <div className="flex-1">
-          <h4 className="text-dark-text font-medium mb-1">{file.filename}</h4>
-          <div className="flex items-center gap-3 text-sm text-dark-text-secondary">
-            <span>{formatBytes(file.size)}</span>
-            {file.quantization && (
-              <span className="px-2 py-0.5 bg-dark-bg text-dark-accent text-xs rounded font-mono">
-                {file.quantization}
-              </span>
-            )}
-            <span>~{file.estimated_ram_gb.toFixed(1)} GB RAM</span>
+    <li className="grid items-center gap-x-6 gap-y-2 border-b border-canvas-hairline py-3.5 md:grid-cols-[minmax(0,1fr)_220px]">
+      <div className="min-w-0">
+        <p className="truncate font-mono text-[13px] text-ink" title={file.filename}>{file.filename}</p>
+        <p className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-0.5 text-[12px] text-ink-faint">
+          <span className="font-mono tabular-nums text-ink-soft">{formatBytes(file.size)}</span>
+          {file.quantization && <span className="font-mono text-coral">{file.quantization}</span>}
+          <span className="tabular-nums">About <span className="font-mono">{file.estimated_ram_gb.toFixed(1)} GB</span> of memory</span>
+          {fit && <span className={fit.cls}>{fit.label}</span>}
+          {recommended && !isInstalled && <span className="text-coral">Recommended for your hardware</span>}
+        </p>
+      </div>
+
+      <div className="min-w-0">
+        {isInstalled ? (
+          <p className="flex items-center gap-2 text-[13px] text-signal md:justify-end">
+            <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" /></svg>
+            Installed
+          </p>
+        ) : isDownloading ? (
+          <div>
+            <div className="flex items-center gap-3">
+              <div
+                className="h-1 flex-1 overflow-hidden rounded-full bg-canvas-raised"
+                role="progressbar"
+                aria-valuenow={Math.round(pct)}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-label={`Download progress for ${file.filename}`}
+              >
+                <div className="h-full rounded-full bg-coral transition-width duration-300" style={{ width: `${pct}%` }} />
+              </div>
+              <span className="font-mono text-[12px] tabular-nums text-ink-soft">{pct.toFixed(0)}%</span>
+              <button
+                type="button"
+                onClick={onDownload}
+                className="rounded-md px-2 py-1 text-[12px] text-ink-muted transition-colors hover:bg-accent-crail-tint hover:text-coral focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+                aria-label={`Cancel download of ${file.filename}`}
+              >
+                Cancel
+              </button>
+            </div>
+            <p className="mt-1 font-mono text-[11px] tabular-nums text-ink-faint">
+              {downloadProgress.status && !['downloading', 'starting', 'resuming'].includes(downloadProgress.status)
+                ? downloadProgress.status
+                : `${formatBytes(downloadProgress.bytes_downloaded)} of ${formatBytes(downloadProgress.total_bytes)}${downloadProgress.speed_mbps > 0 ? `, ${formatSpeed(downloadProgress.speed_mbps)}` : ''}${downloadProgress.eta_seconds ? `, ${formatETA(downloadProgress.eta_seconds)} left` : ''}`}
+            </p>
           </div>
-        </div>
-        
-        {compatibilityBadge && (
-          <span className={`px-2 py-1 ${badgeConfig[compatibilityBadge].color} text-white text-xs rounded`}>
-            {badgeConfig[compatibilityBadge].label}
-          </span>
+        ) : (
+          <button
+            type="button"
+            onClick={onDownload}
+            className={`rounded-md px-3.5 py-1.5 text-[13px] font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 md:float-right ${
+              recommended
+                ? 'bg-coral text-ink hover:bg-coral-strong focus-visible:outline-coral'
+                : 'border border-canvas-hairline-strong text-ink hover:bg-canvas-elevated focus-visible:outline-coral'
+            }`}
+            aria-label={`Download ${file.filename}`}
+          >
+            Download
+          </button>
         )}
       </div>
-      
-      {isInstalled ? (
-        <div className="w-full px-3 py-2 bg-green-600/15 border border-green-600/30 text-green-400 text-sm rounded text-center">
-          Installed
-        </div>
-      ) : isDownloading ? (
-        <div className="space-y-2">
-          <div className="w-full bg-dark-bg rounded-full h-2">
-            <div
-              className="bg-dark-accent h-2 rounded-full transition-all"
-              style={{ width: `${downloadProgress.percentage}%` }}
-            />
-          </div>
-          <div className="flex items-center justify-between text-xs text-dark-text-secondary">
-            <span>{downloadProgress.percentage.toFixed(1)}%</span>
-            <span>{formatBytes(downloadProgress.bytes_downloaded)} / {formatBytes(downloadProgress.total_bytes)}</span>
-            <span>{formatSpeed(downloadProgress.speed_mbps)}</span>
-            <span>ETA: {formatETA(downloadProgress.eta_seconds)}</span>
-          </div>
-          <button
-            onClick={onDownload}
-            className="w-full px-3 py-1 bg-red-600 hover:bg-red-700 text-white text-sm rounded transition-colors focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-2 focus:ring-offset-dark-surface"
-            aria-label="Cancel download"
-          >
-            Cancel
-          </button>
-        </div>
-      ) : (
-        <button
-          onClick={onDownload}
-          className="w-full px-3 py-1 bg-dark-accent hover:bg-dark-accent-hover text-white text-sm rounded transition-colors focus:outline-none focus:ring-2 focus:ring-dark-accent focus:ring-offset-2 focus:ring-offset-dark-surface"
-          aria-label={`Download ${file.filename}`}
-        >
-          Download
-        </button>
-      )}
-    </div>
+    </li>
   );
 }

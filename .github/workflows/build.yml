@@ -1,0 +1,249 @@
+name: Build & Release Tauri Apps
+
+on:
+  push:
+    branches: [main, master]
+    tags:
+      - 'v*'
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: 'macos-latest'
+            args: '--target aarch64-apple-darwin'
+            label: 'macos-aarch64'
+          - platform: 'macos-latest'
+            args: '--target x86_64-apple-darwin'
+            label: 'macos-x86_64'
+          - platform: 'ubuntu-22.04'
+            args: ''
+            label: 'linux'
+          - platform: 'windows-latest'
+            args: ''
+            label: 'windows'
+
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install dependencies (ubuntu only)
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Add x86_64 macOS target
+        if: matrix.label == 'macos-x86_64'
+        run: rustup target add x86_64-apple-darwin
+
+      - name: Build Tauri
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: 'OpenLLM Studio ${{ github.ref_name }}'
+          releaseBody: 'See the assets below to download the installer for your platform.'
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.args }}
+
+      # ─── macOS post-build: re-sign with the real identity when the
+      # APPLE_SIGNING_IDENTITY secret is present, otherwise ad-hoc (dev/beta).
+      # The previous version ALWAYS re-signed with `-` (ad-hoc), which wiped a
+      # real Developer ID signature before notarization. Signing is env-driven
+      # so local/PR builds stay ad-hoc while release builds get a real cert.
+      - name: Re-sign macOS .app (Developer ID or ad-hoc)
+        if: matrix.label == 'macos-aarch64' || matrix.label == 'macos-x86_64'
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          APP_PATH=$(find src-tauri/target -name "OpenLLM Studio.app" -type d | head -1)
+          if [ -z "$APP_PATH" ]; then
+            echo "Could not find .app bundle, skipping re-sign"
+            exit 0
+          fi
+          echo "Re-signing: $APP_PATH"
+          if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            # Real Developer ID Application certificate — production signing.
+            codesign --force --deep --sign "$APPLE_SIGNING_IDENTITY" \
+              --entitlements src-tauri/entitlements.plist \
+              --options runtime \
+              "$APP_PATH"
+          else
+            # Ad-hoc fallback for dev/beta builds without a certificate.
+            codesign --force --deep --sign - \
+              --entitlements src-tauri/entitlements.plist \
+              --options runtime \
+              "$APP_PATH"
+          fi
+          codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+          echo "Re-signed OK."
+
+      - name: Notarize macOS .app (only if Apple secrets are set)
+        if: matrix.label == 'macos-aarch64' || matrix.label == 'macos-x86_64'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -z "${APPLE_ID:-}" ] || [ -z "${APPLE_PASSWORD:-}" ] || [ -z "${APPLE_TEAM_ID:-}" ]; then
+            echo "Apple notarization secrets not configured — skipping notarization."
+            echo "Without a Developer ID cert the app is ad-hoc signed; users must right-click → Open the first time."
+            exit 0
+          fi
+          set -euo pipefail
+          APP_PATH=$(find src-tauri/target -name "OpenLLM Studio.app" -type d | head -1)
+          if [ -z "$APP_PATH" ]; then
+            echo "Could not find .app bundle, skipping notarization"
+            exit 0
+          fi
+          echo "Notarizing: $APP_PATH"
+          # Zip the .app for notarytool
+          ditto -c -k --keepParent "$APP_PATH" /tmp/openllm-notarize.zip
+          xcrun notarytool submit /tmp/openllm-notarize.zip \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" \
+            --wait
+          # Staple the notarization ticket
+          xcrun stapler staple "$APP_PATH"
+          echo "Notarized and stapled."
+
+      # ─── Windows code signing: import the .pfx into the runner cert store.
+      # tauri.conf.json declares digestAlgorithm + timestampUrl; the thumbprint
+      # is injected via src-tauri/tauri.windows.conf.json so local builds (no
+      # cert) keep working and CI signs only when the secret exists.
+      - name: Import Windows code-signing certificate
+        if: matrix.platform == 'windows-latest'
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          WINDOWS_CERTIFICATE_THUMBPRINT: ${{ secrets.WINDOWS_CERTIFICATE_THUMBPRINT }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${WINDOWS_CERTIFICATE:-}" ] || [ -z "${WINDOWS_CERTIFICATE_PASSWORD:-}" ] || [ -z "${WINDOWS_CERTIFICATE_THUMBPRINT:-}" ]; then
+            echo "Windows code-signing secrets not configured — building unsigned (SmartScreen warning will show)."
+            exit 0
+          fi
+          mkdir -p certificate
+          printf '%s' "$WINDOWS_CERTIFICATE" > certificate/tempCert.txt
+          certutil -decode certificate/tempCert.txt certificate/certificate.pfx >/dev/null
+          rm -f certificate/tempCert.txt
+          powershell -NoProfile -Command "Import-PfxCertificate -FilePath certificate/certificate.pfx -CertStoreLocation Cert:\CurrentUser\My -Password (ConvertTo-SecureString -String '$WINDOWS_CERTIFICATE_PASSWORD' -Force -AsPlainText)" >/dev/null
+          # Inject the thumbprint via a platform config merge (kept out of the
+          # repo so local Windows builds without a cert stay unsigned).
+          printf '{"bundle":{"windows":{"certificateThumbprint":"%s"}}}' "$WINDOWS_CERTIFICATE_THUMBPRINT" > src-tauri/tauri.windows.conf.json
+          echo "Windows certificate imported; thumbprint injected."
+
+      - name: Upload artifacts
+        if: github.event_name != 'push' || !startsWith(github.ref, 'refs/tags/')
+        uses: actions/upload-artifact@v4
+        with:
+          name: tauri-${{ matrix.label }}
+          path: |
+            src-tauri/target/release/bundle/**/*.msi
+            src-tauri/target/release/bundle/**/*.exe
+            src-tauri/target/release/bundle/**/*.dmg
+            src-tauri/target/release/bundle/**/*.app
+            src-tauri/target/release/bundle/**/*.deb
+            src-tauri/target/release/bundle/**/*.AppImage
+
+  # Portable Compliance Passport verifier. Built independently of the signed
+  # desktop bundles so assessors can download a standalone `verify` binary.
+  verify-binary:
+    # The build job creates the (draft) GitHub Release on tag pushes; wait for
+    # it so verifier assets attach to that same release.
+    needs: build
+    permissions:
+      contents: write # only needed to attach verifier assets to a release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: 'macos-latest'
+            target: 'aarch64-apple-darwin'
+            label: 'macos-aarch64'
+          - os: 'macos-latest'
+            target: 'x86_64-apple-darwin'
+            label: 'macos-x86_64'
+          - os: 'ubuntu-22.04'
+            target: 'x86_64-unknown-linux-gnu'
+            label: 'linux'
+          - os: 'windows-latest'
+            target: 'x86_64-pc-windows-msvc'
+            label: 'windows'
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Install dependencies (ubuntu only)
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Build verify binary (release)
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run build
+          cargo build --release --locked --bin verify --manifest-path src-tauri/Cargo.toml --target ${{ matrix.target }}
+      - name: Upload verify artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-${{ matrix.label }}
+          path: |
+            src-tauri/target/${{ matrix.target }}/release/verify
+            src-tauri/target/${{ matrix.target }}/release/verify.exe
+          if-no-files-found: error
+
+      # Evaluators need a prebuilt verifier on the release, not just a CI
+      # artifact. Tag pushes only; no code signing or commercial steps here.
+      - name: Attach verify binary to the GitHub Release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="src-tauri/target/${{ matrix.target }}/release"
+          # Release assets share one namespace, so name by platform/target.
+          if [ -f "$SRC/verify.exe" ]; then
+            ASSET="$SRC/verify-${{ matrix.label }}.exe"
+            cp "$SRC/verify.exe" "$ASSET"
+          elif [ -f "$SRC/verify" ]; then
+            ASSET="$SRC/verify-${{ matrix.label }}"
+            cp "$SRC/verify" "$ASSET"
+          else
+            echo "No built verify binary found at $SRC" >&2
+            exit 1
+          fi
+          gh release upload "${{ github.ref_name }}" "$ASSET" --clobber \
+            --repo "${{ github.repository }}"

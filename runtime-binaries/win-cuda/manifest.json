@@ -1,0 +1,7 @@
+{
+  "os": "win",
+  "backend": "cuda",
+  "download_url": "https://github.com/ggml-org/llama.cpp/releases/download/b9551/llama-b9551-bin-win-cuda-12.4-x64.zip",
+  "cudart_dll_url": "https://github.com/ggml-org/llama.cpp/releases/download/b9551/cudart-llama-bin-win-cuda-12.4-x64.zip",
+  "binaries": ["llama-server.exe", "llama-cli.exe", "rpc-server.exe"]
+}

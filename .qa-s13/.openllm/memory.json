@@ -1,0 +1,70 @@
+{
+  "graph": {
+    "entities": {
+      "project": [
+        {
+          "id": "mt3eh6s0-3gvsk5",
+          "entity": "project",
+          "relation": "uses_language",
+          "observation": "TypeScript/JavaScript",
+          "tags": [
+            "tech-stack",
+            "seed"
+          ],
+          "timestamp": "2026-08-21T20:26:52.944Z"
+        },
+        {
+          "id": "mt3eh6sn-ftx21d",
+          "entity": "project",
+          "relation": "named",
+          "observation": "react-widget-qa",
+          "tags": [
+            "identity",
+            "seed"
+          ],
+          "timestamp": "2026-08-21T20:26:52.967Z"
+        }
+      ],
+      "workspace": [
+        {
+          "id": "mt3eh6t7-liaixf",
+          "entity": "workspace",
+          "relation": "located_at",
+          "observation": "C:\\Users\\saadq\\OneDrive\\Documents\\code\\startups\\OPENLLM\\.qa-s13",
+          "tags": [
+            "environment",
+            "seed"
+          ],
+          "timestamp": "2026-08-21T20:26:52.988Z"
+        }
+      ],
+      "list_directory": [
+        {
+          "id": "mt3ek6jr-q8nldw",
+          "entity": "list_directory",
+          "relation": "failed_with",
+          "observation": "Error listing directory: Error: ENOENT: no such file or directory, stat 'C:\\Users\\saadq\\OneDrive\\Documents\\code\\startups\\OPENLLM\\.qa-s13\\node_modules'",
+          "tags": [
+            "error",
+            "list_directory"
+          ],
+          "timestamp": "2026-08-21T20:29:12.615Z"
+        }
+      ],
+      "batch_task": [
+        {
+          "id": "mt3fw5tj-jty3jv",
+          "entity": "batch_task",
+          "relation": "failed_with",
+          "observation": "Error: batch_task is for PARALLEL work and needs AT LEAST 2 tasks. If you only have one subtask, use the `task` tool instead. Otherwise split the work into 2-3 independent tasks and retry batch_task.",
+          "tags": [
+            "error",
+            "batch_task"
+          ],
+          "timestamp": "2026-08-21T21:06:31.159Z"
+        }
+      ]
+    }
+  },
+  "profile": {}
+}

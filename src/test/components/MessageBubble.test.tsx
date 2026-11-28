@@ -37,10 +37,12 @@ describe('MessageBubble', () => {
       content: 'Test',
       created_at: '2024-01-01T12:00:00',
     };
-    
+
     const { container } = render(<MessageBubble message={message} />);
-    const bubble = container.querySelector('.bg-\\[\\#C15F3C\\]');
+    // User bubble uses a paper leaf surface and is right-aligned
+    const bubble = container.querySelector('.bg-canvas-raised');
     expect(bubble).toBeInTheDocument();
+    expect(container.querySelector('.items-end')).toBeInTheDocument();
   });
 
   it('applies correct styling for assistant messages', () => {
@@ -51,9 +53,10 @@ describe('MessageBubble', () => {
       content: 'Test',
       created_at: '2024-01-01T12:00:00',
     };
-    
+
     const { container } = render(<MessageBubble message={message} />);
-    const bubble = container.querySelector('.bg-\\[\\#1C1C1C\\]');
-    expect(bubble).toBeInTheDocument();
+    // Assistant message renders as MarkdownMessage content
+    expect(screen.getByText('Test')).toBeInTheDocument();
+    expect(container.querySelector('.items-start')).toBeInTheDocument();
   });
 });

@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "fermentId": "019f2d1c-c795-7754-ba83-2899bf739788",
+  "phaseId": "phase-1",
+  "phaseName": "Wire OpenRouter provider for evals",
+  "attempt": 1,
+  "timestamp": "2026-07-04T13:05:18.127Z",
+  "goal": "Add a test-time OpenRouter provider so the agent can call DeepSeek v4 Flash.",
+  "summary": "Phase 1 completed. Added OpenRouter provider at src/lib/coding/providers/openrouter.ts that reads OPENROUTER_API_KEY and implements ModelProvider for deepseek/deepseek-v4-flash. Added re-export index and smoke tests. Full suite remains green (53 files, 468 tests) and TypeScript is clean.",
+  "stepSummaries": "  1. Add an OpenRouter provider class/function that reads OPENROUTER_API_KEY from .env and exposes execute() matching ModelRouter provider interface. [verified]\n  2. Add a small smoke test that calls the provider and asserts a non-empty response. [verified]",
+  "diffAvailable": false,
+  "diffFilesChanged": "(git unavailable)",
+  "flags": [],
+  "derivedGrade": "A",
+  "reviewerRationale": "All gates pass; project checks validate.",
+  "gateVerdicts": [
+    {
+      "id": "F1",
+      "verdict": "pass",
+      "rationale": "Both steps used real verification: file existence, unit tests, full suite, type-check.",
+      "evidence": "openrouter.test.ts 3/3 passed; modelRouter.test.ts passed; npm test 53/53 passed; tsc clean."
+    },
+    {
+      "id": "F2",
+      "verdict": "pass",
+      "rationale": "Combined output delivers the phase goal: a working OpenRouter provider with tests.",
+      "evidence": "src/lib/coding/providers/openrouter.ts exports createOpenRouterProvider; provider integrates with ModelRouter; tests verify response and error paths."
+    },
+    {
+      "id": "F3",
+      "verdict": "pass",
+      "rationale": "Nothing deferred in this phase; all work done and verified.",
+      "evidence": "n/a"
+    }
+  ],
+  "projectChecks": {
+    "discovered": true,
+    "anyFailed": false,
+    "commands": [
+      {
+        "kind": "test",
+        "command": "npm test",
+        "exitCode": 0,
+        "durationMs": 4,
+        "timedOut": false
+      }
+    ]
+  }
+}

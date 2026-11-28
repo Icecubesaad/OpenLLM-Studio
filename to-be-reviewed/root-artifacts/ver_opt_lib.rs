@@ -1,0 +1,291 @@
+﻿// Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
+
+// Module declarations
+pub mod audit_logger;
+pub mod app_logging;
+pub mod backend_router;
+pub mod coding_commands;
+pub mod commands;
+pub mod compliance;
+pub mod d1_client;
+pub mod db;
+pub mod download_manager;
+pub mod error;
+pub mod file_watcher;
+pub mod gdpr_reporter;
+pub mod hardware;
+pub mod hipaa_reporter;
+pub mod huggingface;
+pub mod llama_binaries;
+pub mod local_runtime;
+pub mod loop_detector;
+pub mod memory_optimizer;
+pub mod metrics;
+pub mod model_recommender;
+pub mod model_router;
+pub mod models;
+pub mod model_store;
+pub mod optimization;
+pub mod personalization;
+pub mod quantization;
+pub mod sandbox;
+pub mod self_check;
+pub mod team_config;
+pub mod telemetry;
+pub mod terminal;
+pub mod test_generator;
+
+#[cfg(test)]
+mod tests;
+
+use crate::error::AppError;
+use tauri::Manager;
+use tauri::tray::TrayIconBuilder;
+use tauri::menu::{Menu, MenuItem};
+
+#[tauri::command]
+fn greet(name: &str) -> String {
+    format!("Hello, {}! You've been greeted from Rust!", name)
+}
+
+fn cleanup_temp_files(model_root: &std::path::Path) -> Result<(), std::io::Error> {
+    for entry in std::fs::read_dir(model_root)? {
+        let entry = entry?;
+        let path = entry.path();
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if path.is_file() && (name_str.ends_with(".tmp") || name_str.ends_with(".partial")) {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    
+    println!("=== TAURI APP STARTING ===");
+    
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_store::Builder::default().build())
+        .plugin(
+            tauri_plugin_sql::Builder::default()
+                .add_migrations(
+                    "sqlite:openllm_studio.db",
+                    vec![
+                        tauri_plugin_sql::Migration {
+                            version: 1,
+                            description: "create initial tables",
+                            sql: include_str!("../migrations/001_initial_schema.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
+                        tauri_plugin_sql::Migration {
+                            version: 2,
+                            description: "create optimization settings table",
+                            sql: include_str!("../migrations/002_optimization_settings.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
+                        tauri_plugin_sql::Migration {
+                            version: 3,
+                            description: "create licenses table",
+                            sql: include_str!("../migrations/003_licenses.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
+                        tauri_plugin_sql::Migration {
+                            version: 4,
+                            description: "create hardware_info table",
+                            sql: include_str!("../migrations/004_hardware_info.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
+                        tauri_plugin_sql::Migration {
+                            version: 5,
+                            description: "add is_shared_memory column to hardware_info",
+                            sql: include_str!("../migrations/005_is_shared_memory.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
+                        tauri_plugin_sql::Migration {
+                            version: 6,
+                            description: "add selected_gpu_name column to optimization_settings",
+                            sql: include_str!("../migrations/006_selected_gpu_name.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
+                        tauri_plugin_sql::Migration {
+                            version: 7,
+                            description: "add gpu_mode column to optimization_settings",
+                            sql: include_str!("../migrations/007_gpu_mode.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
+                    ],
+                )
+                .build(),
+        )
+        .setup(|app| {
+            // Get the app data directory
+            let app_data_dir = app.path().app_data_dir()
+                .map_err(|e| AppError::RuntimeError(format!("Failed to get app data directory: {}", e)))?;
+            
+            // Create the directory if it doesn't exist
+            std::fs::create_dir_all(&app_data_dir)
+                .map_err(|e| AppError::RuntimeError(format!("Failed to create app data directory: {}", e)))?;
+
+            #[cfg(not(debug_assertions))]
+            {
+                let (log_redirects, log_path) = app_logging::init_logging(&app_data_dir)
+                    .map_err(|e| AppError::RuntimeError(format!("Failed to initialize file logging: {}", e)))?;
+                app.manage(log_redirects);
+                println!("[SETUP] Log file: {}", log_path.to_string_lossy());
+            }
+
+            #[cfg(debug_assertions)]
+            println!("[SETUP] Dev mode logging stays on the terminal");
+
+            println!("[SETUP] App data directory: {}", app_data_dir.to_string_lossy());
+            
+            // Store the database path in app state for easy access
+            let db_path = app_data_dir.join("openllm_studio.db");
+            println!("[SETUP] Database path: {}", db_path.to_string_lossy());
+            
+            // Enable WAL mode for better concurrency and crash resilience
+            if let Ok(conn) = rusqlite::Connection::open(&db_path) {
+                let _ = conn.execute("PRAGMA journal_mode=WAL;", []);
+            }
+            
+            app.manage(db_path);
+
+            let model_root = app_data_dir.join("models");
+            std::fs::create_dir_all(&model_root)
+                .map_err(|e| AppError::RuntimeError(format!("Failed to create model root: {}", e)))?;
+
+            let runtime_root = app.path()
+                .resource_dir()
+                .unwrap_or_else(|_| app_data_dir.clone())
+                .join("llama");
+            
+            println!("[SETUP] Model root: {}", model_root.to_string_lossy());
+            println!("[SETUP] Runtime root: {}", runtime_root.to_string_lossy());
+            
+            // Clean up orphaned temp files from previous sessions
+            let _ = cleanup_temp_files(&model_root);
+            
+            app.manage(local_runtime::RuntimeManager::new(model_root, runtime_root));
+            
+            // Create and store download manager
+            let download_manager = download_manager::DownloadManager::new();
+            app.manage(download_manager);
+            
+            // Create terminal manager
+            app.manage(terminal::TerminalManager::new());
+            
+            // Create file watcher manager for instant workspace sync
+            app.manage(file_watcher::FileWatcherManager::new());
+            
+            // Setup system tray with the same icon as the titlebar
+            let quit_item = MenuItem::with_id(app, "quit", "Quit OpenLLM Studio", true, None::<&str>)?;
+            let show_item = MenuItem::with_id(app, "show", "Show Window", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+            
+            let icon = app.default_window_icon()
+                .ok_or_else(|| AppError::RuntimeError("No default window icon available".to_string()))?
+                .clone();
+            let _tray = TrayIconBuilder::new()
+                .icon(icon)
+                .tooltip("OpenLLM Studio")
+                .menu(&menu)
+                .on_menu_event(|app, event| {
+                    match event.id.as_ref() {
+                        "quit" => {
+                            app.exit(0);
+                        }
+                        "show" => {
+                            if let Some(window) = app.get_webview_window("main") {
+                                let _ = window.show();
+                                let _ = window.set_focus();
+                            }
+                        }
+                        _ => {}
+                    }
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let tauri::tray::TrayIconEvent::Click { .. } = event {
+                        let app = tray.app_handle();
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.show();
+                            let _ = window.set_focus();
+                        }
+                    }
+                })
+                .build(app)?;
+            
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            greet,
+            commands::get_db_path,
+            commands::set_clipboard_text,
+            commands::check_ollama_health,
+            commands::fetch_release_manifest,
+            commands::list_models,
+            commands::get_loaded_model,
+            commands::get_conversations,
+            commands::create_conversation,
+            commands::update_conversation,
+            commands::delete_conversation,
+            commands::get_messages,
+            commands::pull_model,
+            commands::pull_model_with_retry,
+            commands::send_chat_message,
+            commands::stop_chat_generation,
+            commands::delete_model,
+            commands::save_message,
+            commands::detect_hardware,
+            commands::detect_hardware_cached,
+            commands::search_hf_models,
+            commands::get_hf_model_files,
+            commands::get_hf_model_details,
+            commands::download_hf_model,
+            commands::cancel_hf_download,
+            commands::pause_hf_download,
+            commands::validate_hf_token,
+            commands::get_optimization_settings,
+            commands::save_optimization_settings,
+            commands::test_ollama_registration,
+            commands::ollama_chat,
+            commands::get_model_recommendations,
+            commands::get_recommended_binary,
+            commands::get_binary_statuses,
+            commands::download_binary,
+            commands::is_binary_installed,
+            coding_commands::open_folder_dialog,
+            coding_commands::read_workspace_file,
+            coding_commands::write_workspace_file,
+            coding_commands::list_workspace_files,
+            coding_commands::apply_diff,
+            coding_commands::search_code,
+            coding_commands::coding_agent_chat,
+            coding_commands::run_linter,
+            coding_commands::create_agent_session,
+            coding_commands::list_agent_sessions,
+            coding_commands::get_agent_messages,
+            coding_commands::save_agent_message,
+            coding_commands::rename_agent_session,
+            coding_commands::delete_agent_session,
+            coding_commands::create_workspace_directory,
+            coding_commands::delete_workspace_path,
+            coding_commands::rename_workspace_path,
+            coding_commands::git_checkpoint,
+            coding_commands::git_undo_checkpoint,
+            coding_commands::agent_log,
+            terminal::terminal_create,
+            terminal::terminal_write,
+            terminal::terminal_resize,
+            terminal::terminal_kill,
+            terminal::terminal_run_command,
+            file_watcher::start_workspace_watch,
+            file_watcher::stop_workspace_watch,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

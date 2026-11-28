@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "fermentId": "019f20d8-db50-73ec-8cf5-74dd03344be7",
+  "phaseId": "phase-3",
+  "phaseName": "Add RBAC and seat lifecycle",
+  "attempt": 1,
+  "timestamp": "2026-07-02T05:23:18.085Z",
+  "goal": "Enforce admin/member/viewer roles and seat management",
+  "summary": "Phase 3 complete: added RBAC schema with seat invites, RBAC commands (invite/revoke/update role) with seat-limit enforcement, backend admin gating, updated TeamMembers UI with role selection and badges, and added role-enforcement tests.",
+  "stepSummaries": "  1. Add team_roles and seat invites table with role field [verified]\n  2. Add invite_team_member, revoke_seat, update_member_role commands [verified]\n  3. Gate commands by role in backend and update TeamMembers UI [verified]\n  4. Add tests for role enforcement [verified]",
+  "diffAvailable": false,
+  "diffFilesChanged": "(git unavailable)",
+  "flags": [],
+  "derivedGrade": "A",
+  "reviewerRationale": "All gates pass; project checks validate.",
+  "gateVerdicts": [
+    {
+      "id": "F1",
+      "verdict": "pass",
+      "rationale": "All four steps had real verification via grep/file checks and tests added; step 3 used a Reviewer agent for real verification",
+      "evidence": "Step verification outputs; team_host.rs tests; TeamMembers.tsx role UI"
+    },
+    {
+      "id": "F2",
+      "verdict": "pass",
+      "rationale": "Phase goal achieved: admin/member/viewer roles enforced with seat lifecycle controls",
+      "evidence": "is_team_admin gates management commands; TeamMembers UI exposes role management; migration supports roles and seat_invites"
+    },
+    {
+      "id": "F3",
+      "verdict": "pass",
+      "rationale": "Nothing deferred; all planned work completed",
+      "evidence": "n/a"
+    }
+  ],
+  "projectChecks": {
+    "discovered": true,
+    "anyFailed": false,
+    "commands": [
+      {
+        "kind": "test",
+        "command": "npm test",
+        "exitCode": 0,
+        "durationMs": 10,
+        "timedOut": false
+      }
+    ]
+  }
+}

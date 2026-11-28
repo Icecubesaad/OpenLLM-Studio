@@ -27,7 +27,7 @@ describe('ChatInput', () => {
     const sendButton = screen.getByRole('button', { name: /send/i });
     fireEvent.click(sendButton);
     
-    expect(onSend).toHaveBeenCalledWith('Hello AI');
+    expect(onSend).toHaveBeenCalledWith('Hello AI', undefined);
   });
 
   it('disables input when disabled prop is true', () => {

@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "fermentId": "019f2a74-5541-714b-b2c9-09af13d8ee14",
+  "phaseId": "phase-1",
+  "phaseName": "Critical agent config fixes",
+  "attempt": 1,
+  "timestamp": "2026-07-04T00:54:45.839Z",
+  "goal": "Make the plan agent functional and strengthen explore/plan research tools.",
+  "summary": "Phase 1 completed. Plan agent now has write_file; explore and plan agents have search_codebase/find_symbol/get_callers/lsp; explore maxSteps raised to 15; AgentChatPanel context budget consolidated to EFFECTIVE_CTX = 32768. All changes verified with grep and passing tests.",
+  "stepSummaries": "  1. Add write_file to plan agent allowedTools [verified]\n  2. Add semantic/code-graph tools to explore and plan agents [verified]\n  3. Raise explore maxSteps from 10 to 15 [verified]\n  4. Fix EFFECTIVE_CTX to 32768 or derive from model context window [verified]",
+  "diffAvailable": false,
+  "diffFilesChanged": "(git unavailable)",
+  "flags": [],
+  "derivedGrade": "A",
+  "reviewerRationale": "All gates pass; project checks validate.",
+  "gateVerdicts": [
+    {
+      "id": "F1",
+      "verdict": "pass",
+      "rationale": "All four steps used real verification: grep for exact file contents and vitest for behavior. No proxy-only or sentinel verification.",
+      "evidence": "Steps 1-4 each ended with npx vitest run src/lib/coding/agents.test.ts passing and grep checks confirming the exact config changes."
+    },
+    {
+      "id": "F2",
+      "verdict": "pass",
+      "rationale": "The combined output delivers the phase goal: plan agent can write plan.md, explore/plan agents have semantic/code-graph tools, explore has 15 steps, main-loop context budget is internally consistent at 32K.",
+      "evidence": "src/lib/coding/agents.ts: plan allowedTools includes write_file and the four semantic tools; explore allowedTools includes the four semantic tools and maxSteps: 15; src/components/CodingWindow/AgentChatPanel.tsx:2049 has EFFECTIVE_CTX = 32768."
+    },
+    {
+      "id": "F3",
+      "verdict": "pass",
+      "rationale": "Nothing deferred in this phase; all four steps are done and verified.",
+      "evidence": "n/a"
+    }
+  ],
+  "projectChecks": {
+    "discovered": true,
+    "anyFailed": false,
+    "commands": [
+      {
+        "kind": "test",
+        "command": "npm test",
+        "exitCode": 0,
+        "durationMs": 8,
+        "timedOut": false
+      }
+    ]
+  }
+}

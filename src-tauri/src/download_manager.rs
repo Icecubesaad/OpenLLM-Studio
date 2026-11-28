@@ -15,11 +15,19 @@ pub struct DownloadHandle {
     pub filename: String,
     pub cancel_token: CancellationToken,
     pub task_handle: JoinHandle<Result<PathBuf, AppError>>,
+    pub app_handle: Option<tauri::AppHandle>,
+}
+
+/// Metadata for a paused download so cancel can still clean up its temp file.
+struct PausedHandle {
+    filename: String,
+    app_handle: Option<tauri::AppHandle>,
 }
 
 /// Manager for concurrent HuggingFace downloads
 pub struct DownloadManager {
     active_downloads: Arc<Mutex<HashMap<String, DownloadHandle>>>,
+    paused_downloads: Arc<Mutex<HashMap<String, PausedHandle>>>,
 }
 
 impl DownloadManager {
@@ -27,6 +35,7 @@ impl DownloadManager {
     pub fn new() -> Self {
         Self {
             active_downloads: Arc::new(Mutex::new(HashMap::new())),
+            paused_downloads: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -39,6 +48,9 @@ impl DownloadManager {
         hf_client: Arc<HfClient>,
         app_handle: tauri::AppHandle,
     ) -> Result<(), AppError> {
+        // If this model was paused, clear the paused entry — we're resuming.
+        self.paused_downloads.lock().await.remove(&model_name);
+
         let mut downloads = self.active_downloads.lock().await;
         downloads.retain(|_, handle| !handle.task_handle.is_finished());
 
@@ -98,40 +110,57 @@ impl DownloadManager {
                 filename,
                 cancel_token,
                 task_handle,
+                app_handle: Some(app_handle),
             },
         );
 
         Ok(())
     }
 
-    /// Cancel a download
+    /// Cancel a download. Idempotent: returns Ok even if the download isn't
+    /// currently active (e.g. it was paused, already finished, or already
+    /// cancelled). Always cleans up any leftover temp file.
     pub async fn cancel_download(&self, model_name: &str) -> Result<(), AppError> {
-        let mut downloads = self.active_downloads.lock().await;
-
-        if let Some(handle) = downloads.remove(model_name) {
-            // Signal cancellation
+        // Try active downloads first.
+        let active_handle = self.active_downloads.lock().await.remove(model_name);
+        if let Some(handle) = active_handle {
             handle.cancel_token.cancel();
-            
-            // Abort the task
             handle.task_handle.abort();
-
-            let temp_path = std::env::temp_dir().join(format!("{}.tmp", handle.filename));
-            let _ = tokio::fs::remove_file(temp_path).await;
-            
-            Ok(())
-        } else {
-            Err(AppError::DownloadError(format!(
-                "No active download found for {}",
-                model_name
-            )))
+            cleanup_temp_file(handle.app_handle.as_ref(), &handle.model_name, &handle.filename).await;
+            // Also drop any paused entry for this model.
+            self.paused_downloads.lock().await.remove(model_name);
+            return Ok(());
         }
+
+        // Try paused downloads.
+        let paused_handle = self.paused_downloads.lock().await.remove(model_name);
+        if let Some(paused) = paused_handle {
+            cleanup_temp_file(paused.app_handle.as_ref(), model_name, &paused.filename).await;
+            return Ok(());
+        }
+
+        // Nothing to cancel — treat as success so the UI can clear the entry.
+        // The download may have just finished or been cleaned up by another path.
+        Ok(())
     }
 
     pub async fn pause_download(&self, model_name: &str) -> Result<(), AppError> {
         let mut downloads = self.active_downloads.lock().await;
 
         if let Some(handle) = downloads.remove(model_name) {
-            handle.task_handle.abort();
+            // Signal cancellation so the download loop can flush & exit gracefully.
+            // Do NOT abort() — that would skip the flush and could corrupt the temp file.
+            handle.cancel_token.cancel();
+
+            // Track as paused so cancel_download can still find it for cleanup.
+            drop(downloads);
+            self.paused_downloads.lock().await.insert(
+                model_name.to_string(),
+                PausedHandle {
+                    filename: handle.filename.clone(),
+                    app_handle: handle.app_handle.clone(),
+                },
+            );
             Ok(())
         } else {
             Err(AppError::DownloadError(format!(
@@ -159,6 +188,18 @@ impl DownloadManager {
 impl Default for DownloadManager {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Best-effort delete of the temp download file in the model store dir.
+async fn cleanup_temp_file(app_handle: Option<&tauri::AppHandle>, model_name: &str, filename: &str) {
+    if let Some(app_handle) = app_handle {
+        if let Ok(models_root) = crate::model_store::models_root_for_app(app_handle) {
+            if let Ok(model_dir) = crate::model_store::ensure_model_dir(&models_root, model_name) {
+                let temp_path = model_dir.join(format!("{}.download.tmp", filename));
+                let _ = tokio::fs::remove_file(temp_path).await;
+            }
+        }
     }
 }
 
@@ -213,6 +254,7 @@ mod tests {
                     filename,
                     cancel_token,
                     task_handle,
+                    app_handle: None,
                 },
             );
         }
@@ -249,6 +291,7 @@ mod tests {
                 filename: "test.gguf".to_string(),
                 cancel_token,
                 task_handle,
+                app_handle: None,
             },
         );
         drop(downloads);
@@ -288,6 +331,7 @@ mod tests {
                     filename: format!("model-{}.gguf", i),
                     cancel_token,
                     task_handle,
+                    app_handle: None,
                 },
             );
         }
@@ -329,6 +373,7 @@ mod tests {
                 filename: "completed.gguf".to_string(),
                 cancel_token: cancel_token_1,
                 task_handle: task_handle_1,
+                app_handle: None,
             },
         );
         
@@ -346,6 +391,7 @@ mod tests {
                 filename: "inprogress.gguf".to_string(),
                 cancel_token: cancel_token_2,
                 task_handle: task_handle_2,
+                app_handle: None,
             },
         );
         drop(downloads);
@@ -382,6 +428,7 @@ mod tests {
                 filename: "test.gguf".to_string(),
                 cancel_token,
                 task_handle,
+                app_handle: None,
             },
         );
         drop(downloads);
@@ -395,17 +442,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_cancel_nonexistent_download_returns_error() {
+    async fn test_cancel_nonexistent_download_is_idempotent() {
         let manager = DownloadManager::new();
-        
-        // Try to cancel a download that doesn't exist
+
+        // Cancelling a download that doesn't exist succeeds so the UI can
+        // clear the entry regardless of race conditions, and repeating the
+        // cancellation after completion or another cleanup path has already
+        // removed the download stays safe.
         let result = manager.cancel_download("nonexistent-model").await;
-        
-        assert!(result.is_err());
-        if let Err(AppError::DownloadError(msg)) = result {
-            assert!(msg.contains("No active download found"));
-        } else {
-            panic!("Expected DownloadError");
-        }
+        assert!(result.is_ok());
     }
 }

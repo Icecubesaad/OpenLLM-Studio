@@ -1,0 +1,16 @@
+[package]
+name = "openllm-headless"
+version = "0.1.7"
+edition = "2021"
+publish = false
+description = "Headless VPC host for the OpenLLM team gateway, console and provider router"
+
+[dependencies]
+# Reuse the exact same Rust code the desktop app ships — no forked logic.
+openllm-studio-lib = { package = "openllm-studio", path = "../../src-tauri" }
+axum = "0.7"
+tokio = { version = "1", features = ["full"] }
+tower-http = { version = "0.5", features = ["fs"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

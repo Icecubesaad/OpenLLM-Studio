@@ -17,7 +17,8 @@ export function useModelDownload(onComplete?: () => void) {
   const [downloads, setDownloads] = useState<Map<string, DownloadState>>(new Map());
 
   useEffect(() => {
-    const setupListener = async () => {
+    let cancelled = false;
+    const setupListener = async (): Promise<() => void> => {
       const unlistenDownload = await listenToDownloadProgress((progress: DownloadProgress) => {
         setDownloads((prev) => {
           const newMap = new Map(prev);
@@ -46,6 +47,13 @@ export function useModelDownload(onComplete?: () => void) {
         });
       });
 
+      // Unmount can land between the two awaits. Detach whatever was already
+      // registered instead of leaking it.
+      if (cancelled) {
+        unlistenDownload();
+        return () => {};
+      }
+
       const unlistenHf = await listenToHfDownloadProgress((progress) => {
         setDownloads((prev) => {
           const newMap = new Map(prev);
@@ -65,6 +73,12 @@ export function useModelDownload(onComplete?: () => void) {
         });
       });
 
+      if (cancelled) {
+        unlistenDownload();
+        unlistenHf();
+        return () => {};
+      }
+
       return () => {
         unlistenDownload();
         unlistenHf();
@@ -72,11 +86,14 @@ export function useModelDownload(onComplete?: () => void) {
     };
 
     let unlisten: (() => void) | undefined;
-    setupListener().then((fn) => {
+    void setupListener().then((fn) => {
+      // The listener promise can resolve after unmount; detach immediately.
+      if (cancelled) { fn(); return; }
       unlisten = fn;
     });
 
     return () => {
+      cancelled = true;
       if (unlisten) unlisten();
     };
   }, [onComplete]);

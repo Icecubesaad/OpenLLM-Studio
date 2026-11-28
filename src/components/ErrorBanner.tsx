@@ -6,28 +6,26 @@ interface ErrorBannerProps {
 
 export function ErrorBanner({ message, onDismiss, onRetry }: ErrorBannerProps) {
   return (
-    <div className="flex items-center gap-3 px-4 py-3 bg-[#f4f3ee] border border-[#c45c5c] rounded-xl">
-      <div className="w-8 h-8 rounded-lg bg-[#c45c5c] flex items-center justify-center flex-shrink-0">
-        <svg className="w-4 h-4 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-        </svg>
-      </div>
-      <p className="text-sm text-[#c45c5c] flex-1">{message}</p>
+    <div role="alert" className="flex items-start gap-3 border border-hairline bg-canvas-raised px-4 py-3">
+      <p className="min-w-0 flex-1 break-words text-[13px] leading-relaxed text-ink">{message}</p>
       {onRetry && (
         <button
+          type="button"
           onClick={onRetry}
-          className="px-3 py-1.5 text-sm font-medium text-white bg-[#c45c5c] hover:bg-[#a84a4a] rounded-lg transition-colors"
+          className="shrink-0 rounded-md border border-hairline-strong px-3 py-1 text-[13px] font-medium text-ink transition-colors hover:bg-canvas-elevated focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
         >
-          Retry
+          Try again
         </button>
       )}
       {onDismiss && (
         <button
+          type="button"
           onClick={onDismiss}
-          className="p-1.5 hover:bg-[#e5e5e5] rounded-lg transition-colors"
+          aria-label="Dismiss"
+          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-canvas-elevated hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
         >
-          <svg className="w-4 h-4 text-[#c45c5c]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+          <svg className="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.6} aria-hidden="true">
+            <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
           </svg>
         </button>
       )}

@@ -1,0 +1,180 @@
+name: release
+
+# Build signed, auto-updatable installers and publish them to a GitHub Release.
+#
+# BEFORE FIRST USE (one-time, ~5 minutes):
+#   1. Push this repo to GitHub (the updater endpoint in tauri.conf.json is set
+#      to `https://github.com/OWNER/REPO/releases/latest/download/...` — replace
+#      OWNER/REPO with the real owner and repository name).
+#   2. Add two secrets to the repo (Settings → Secrets and variables → Actions):
+#        - TAURI_SIGNING_PRIVATE_KEY         (contents of src-tauri/.tauri/updater.key)
+#        - TAURI_SIGNING_PRIVATE_KEY_PASSWORD (the key password you chose at generation)
+#      If the secrets are absent the build still runs and uploads unsigned
+#      installers — useful for beta; the app will show a SmartScreen/Gatekeeper
+#      warning on those builds. The updater signature is independent of OS code
+#      signing and still protects updates from tampering.
+#
+# To release: bump the version in src-tauri/tauri.conf.json (and package.json),
+# then `git tag v0.1.8 && git push origin v0.1.8`.
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            target: x86_64-pc-windows-msvc
+            arch: x86_64
+          - platform: macos-latest
+            target: aarch64-apple-darwin
+            arch: aarch64
+          - platform: macos-13
+            target: x86_64-apple-darwin
+            arch: x86_64
+          - platform: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            arch: x86_64
+    runs-on: ${{ matrix.platform }}
+    env:
+      TAURI_TARGET: ${{ matrix.target }}
+      MANIFEST_ARCH: ${{ matrix.arch }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Linux system deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend deps
+        run: npm ci
+
+      - name: Build frontend
+        run: npm run build
+
+      # Fail loudly if the updater endpoint still has the OWNER/REPO
+      # placeholder — otherwise every release ships a 404 updater.
+      - name: Verify updater endpoint configured
+        shell: bash
+        run: |
+          if grep -q 'OWNER/REPO' src-tauri/tauri.conf.json; then
+            echo "::error::Replace OWNER/REPO in src-tauri/tauri.conf.json with your real GitHub owner/repo (the URL your releases are published to) before tagging a release."
+            exit 1
+          fi
+
+      - name: Import Windows code-signing certificate
+        if: runner.os == 'Windows'
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          WINDOWS_CERTIFICATE_THUMBPRINT: ${{ secrets.WINDOWS_CERTIFICATE_THUMBPRINT }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${WINDOWS_CERTIFICATE:-}" ] || [ -z "${WINDOWS_CERTIFICATE_PASSWORD:-}" ] || [ -z "${WINDOWS_CERTIFICATE_THUMBPRINT:-}" ]; then
+            echo "Windows code-signing secrets not configured — building unsigned."
+            exit 0
+          fi
+          mkdir -p certificate
+          printf '%s' "$WINDOWS_CERTIFICATE" > certificate/tempCert.txt
+          certutil -decode certificate/tempCert.txt certificate/certificate.pfx >/dev/null
+          rm -f certificate/tempCert.txt
+          powershell -NoProfile -Command "Import-PfxCertificate -FilePath certificate/certificate.pfx -CertStoreLocation Cert:\CurrentUser\My -Password (ConvertTo-SecureString -String '$WINDOWS_CERTIFICATE_PASSWORD' -Force -AsPlainText)" >/dev/null
+          printf '{"bundle":{"windows":{"certificateThumbprint":"%s"}}}' "$WINDOWS_CERTIFICATE_THUMBPRINT" > src-tauri/tauri.windows.conf.json
+
+      - name: Build Tauri app (signed if secrets present)
+        run: npm run build:tauri
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # macOS: real Developer ID identity when the secret is present, else
+          # ad-hoc. APPLE_SIGNING_IDENTITY overrides tauri.conf.json.
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+
+      # The Tauri v2 updater build requires the signing key. `secrets.*` is
+      # not available in a step-level `if:` expression in GitHub Actions, so
+      # inject it as an env var and validate in the shell instead.
+      - name: Require updater signing key
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY secret is not set. The updater build requires it."
+            echo "Add the two secrets from src-tauri/.tauri/updater.key (key contents + the password you chose when generating)."
+            exit 1
+          fi
+
+      # The updater needs a manifest named exactly
+      # `{{target}}-{{arch}}-{{current_version}}` (no extension) so the static
+      # `releases/latest/download/...` endpoint resolves. Tauri writes it as
+      # e.g. openllm-studio_0.1.7_x64-setup.nsis.json — rename it here.
+      - name: Rename updater manifest
+        shell: bash
+        run: |
+          set -euxo pipefail
+          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          # Find the generated update manifest(s) under the bundle dir and
+          # rename EACH to the static endpoint pattern the updater resolves:
+          # {{target}}-{{arch}}-{{current_version}}. Fail loudly if none exist
+          # (the signing key is required, so a missing manifest is a real bug,
+          # not an "unsigned build" case).
+          mapfile -t MANIFESTS < <(find src-tauri/target/release/bundle -name '*.json' -type f || true)
+          echo "Generated manifests: ${MANIFESTS[@]:-none}"
+          if [ ${#MANIFESTS[@]} -eq 0 ]; then
+            echo "::error::No updater manifest generated. Check that tauri-plugin-updater is configured and the signing key is present."
+            exit 1
+          fi
+          RENAMED=""
+          for manifest in "${MANIFESTS[@]}"; do
+            name="${{ env.TAURI_TARGET }}-${{ env.MANIFEST_ARCH }}-$VERSION"
+            # Multiple manifests (e.g. .dmg + .app.tar.gz) need distinct names;
+            # append a short suffix when more than one is found.
+            if [ ${#MANIFESTS[@]} -gt 1 ]; then
+              name="${name}-$(basename "$manifest" | sed 's/[^a-zA-Z0-9]//g' | cut -c1-24)"
+            fi
+            mv "$manifest" "$name"
+            RENAMED="$RENAMED $name"
+          done
+          echo "MANIFEST_FILE=$(echo "$RENAMED" | xargs)" >> "$GITHUB_ENV"
+
+      - name: Publish to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            src-tauri/target/release/bundle/**/*.msi
+            src-tauri/target/release/bundle/**/*.exe
+            src-tauri/target/release/bundle/**/*.dmg
+            src-tauri/target/release/bundle/**/*.deb
+            src-tauri/target/release/bundle/**/*.AppImage
+            src-tauri/target/release/bundle/**/*.sig
+            ${{ env.MANIFEST_FILE }}
+          generate_release_notes: true

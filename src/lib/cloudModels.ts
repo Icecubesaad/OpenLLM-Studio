@@ -17,6 +17,7 @@ export const OPENROUTER_MODELS: CloudModel[] = [
   { id: 'meta-llama/llama-4-maverick:free', name: 'Llama 4 Maverick (Free)', provider: 'openrouter', description: 'Meta Llama 4 Maverick — Free tier' },
   { id: 'deepseek/deepseek-r1:free', name: 'DeepSeek R1 (Free)', provider: 'openrouter', description: 'DeepSeek R1 reasoning model — Free tier' },
   { id: 'qwen/qwen3-235b-a22b:free', name: 'Qwen 3 235B (Free)', provider: 'openrouter', description: 'Qwen 3 235B — Free tier' },
+  { id: 'qwen/qwen3-30b-a3b', name: 'Qwen 3 30B A3B', provider: 'openrouter', description: 'Qwen 3 30B A3B MoE via OpenRouter' },
   { id: 'microsoft/phi-4:free', name: 'Phi-4 (Free)', provider: 'openrouter', description: 'Microsoft Phi-4 — Free tier' },
   { id: 'google/gemini-2.5-pro-exp-03-25:free', name: 'Gemini 2.5 Pro (Free)', provider: 'openrouter', description: 'Google Gemini 2.5 Pro — Free tier' },
   { id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', provider: 'openrouter', description: 'Anthropic Claude Sonnet 4 via OpenRouter' },
@@ -56,6 +57,32 @@ export function isCloudModel(modelId: string): CloudProvider | null {
   }
   for (const m of OPENAI_MODELS) {
     if (m.id === modelId) return 'openai';
+  }
+  return null;
+}
+
+export function detectProvider(modelId: string | null | undefined): CloudProvider {
+  if (!modelId) return 'openrouter';
+  if (modelId.includes('/')) return 'openrouter';
+  if (modelId.startsWith('claude') || modelId.startsWith('anthropic/')) return 'claude';
+  if (
+    modelId.startsWith('gpt-') ||
+    modelId.startsWith('o1-') ||
+    modelId.startsWith('o3-')
+  )
+    return 'openai';
+  return 'openrouter';
+}
+
+export function getCloudModelDescription(modelId: string): string | null {
+  for (const m of OPENROUTER_MODELS) {
+    if (m.id === modelId) return m.description;
+  }
+  for (const m of CLAUDE_MODELS) {
+    if (m.id === modelId) return m.description;
+  }
+  for (const m of OPENAI_MODELS) {
+    if (m.id === modelId) return m.description;
   }
   return null;
 }
