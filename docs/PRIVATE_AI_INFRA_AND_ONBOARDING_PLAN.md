@@ -74,7 +74,7 @@ Each tier section uses the same five-part shape: **who/what they get → setup s
 - Secret storage: `get_app_secrets` / `set_app_secret` (OS-keychain vault), used in `App.tsx:59-96`.
 
 **Setup steps (target UX)**
-1. Install signed binary (code signing/notarization is tracked in `PRODUCTION_HARDENING_ROADMAP.md` Phase 0 — verify current state before promising a no-warning install).
+1. Install signed binary (code signing/notarization is tracked in `archive/PRODUCTION_HARDENING_ROADMAP.md` Phase 0 — verify current state before promising a no-warning install).
 2. Launch → `BootScreen` → `Onboarding` step 0 (welcome) → step 1 (paste provider key **or** choose local model). Provider-key validation already distinguishes `valid` / `invalid` / `unreachable` (`Onboarding.tsx:51-78`).
 3. If local: `detect_hardware` → `get_model_recommendations` → `get_recommended_binary` → `download_binary` / `pull_model`. If provider key: `checkProviderKey` → `set_app_secret`.
 4. Send one chat message → a signed receipt is written and the Receipts panel shows a non-empty state.
@@ -322,7 +322,7 @@ Test infrastructure in this repo: Rust unit tests inside modules (e.g. `gateway.
 **Risks & mitigations**
 | Risk | Mitigation |
 |---|---|
-| Unsigned build blocks install (Gatekeeper/SmartScreen) | Verify code-signing status from `PRODUCTION_HARDENING_ROADMAP.md` Phase 0; treat as launch blocker if unresolved. |
+| Unsigned build blocks install (Gatekeeper/SmartScreen) | Verify code-signing status from `archive/PRODUCTION_HARDENING_ROADMAP.md` Phase 0; treat as launch blocker if unresolved. |
 | First-run wizard misroutes provider key as invalid on offline machine | Already handled: `unreachable` ≠ `invalid`; add copy + test. |
 | Empty ADOPT panels read as "broken" | Explicit empty-state copy; E2E console-error assertion. |
 
@@ -364,7 +364,7 @@ Test infrastructure in this repo: Rust unit tests inside modules (e.g. `gateway.
 - **Unit (Vitest):** `enterpriseUtils.test.ts`; new intake-queue reducer/SLA calculator tests; persona view gating tests.
 - **E2E (Wdio):** extend `e2e/enterprise.spec.ts` with intake flow (all five stages), SCIM panel, SSO config, evidence template render, SIEM send — all via mocked commands; assert console-error-free across all 12 ADOPT panels.
 - **Manual / game day:** deploy each template; rotate TLS; force an SLA breach; revoke a compromised key and measure time-to-revoke; verify SIEM receipt; test break-glass; multi-env promotion.
-- **Load / performance:** reuse `docs/PERF_TEST_PLAN.md`; 500 concurrent per `PRODUCTION_HARDENING_ROADMAP.md` scale target; measure TTFT/ITL P99 under load.
+- **Load / performance:** reuse `docs/PERF_TEST_PLAN.md`; 500 concurrent per `archive/PRODUCTION_HARDENING_ROADMAP.md` scale target; measure TTFT/ITL P99 under load.
 
 **Risks & mitigations**
 | Risk | Mitigation |
@@ -463,3 +463,4 @@ Phase 0 is the critical path: without namespace/retention on gateway keys and ta
 ## Appendix B — Research inputs used (2026)
 
 Golden path / paved road and Gartner platform-team figure; 4-step onboarding with sandbox/production key parameters; tiered intake SLAs 5/15/30 business days with named artifacts; pilot discipline (2–3 workflows, weighted scorecard 20/15/15/10, baseline-before-build, 4–6 week time-box, 3–5× retrofitting cost); persona set (CISO, GRC, IT admin, Platform engineer, Developer, Business user, Agents/NHIs) with SCIM groups, JIT elevation, 21-day access reviews/auto-revoke, MTTRv <30 min; four metric families with the numeric targets listed in §0.2. These are planning inputs and targets, not claims about current product behaviour. Where the codebase has no source for a metric or capability, this document marks it **GAP** rather than assuming it exists.
+
