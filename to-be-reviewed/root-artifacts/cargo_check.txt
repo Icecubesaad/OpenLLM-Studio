@@ -1,7 +1,0 @@
-﻿cargo : error: could not find `Cargo.toml` in `C:\Users\saadq\OneDrive\Documents\code\startups\OPENLLM` or any parent directory
-At line:1 char:1
-+ cargo check --features tauri/custom-protocol 2>&1 | Out-File -FilePat ...
-+ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-    + CategoryInfo          : NotSpecified: (error: could no...arent directory:String) [], RemoteException
-    + FullyQualifiedErrorId : NativeCommandError
- 

@@ -19,7 +19,7 @@ export const CHECKOUT = {
 } as const;
 
 /**
- * The app ships with license gating off (SUBSCRIPTION_GATING.md, OPENLLM_ENFORCE_GATING).
+ * The app ships with license gating off (docs/archive/SUBSCRIPTION_GATING.md, OPENLLM_ENFORCE_GATING).
  * Flip this when enforcement goes live and the pricing notice updates itself.
  */
 export const ENFORCEMENT_LIVE = false;

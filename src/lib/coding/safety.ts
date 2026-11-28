@@ -45,7 +45,7 @@ const SECRET_PATTERNS: Array<{ name: string; regex: RegExp; group?: number }> = 
   // (e.g. `api_key: ...`, `aws_secret_access_key: ...`) or a URL userinfo
   // position. Ungated patterns redact benign long tokens — filenames, commit
   // hashes, `error:SomeLongExceptionName` — which corrupts tool output. For
-  // example, a git_status result listing `AGENTIC_TAB_FINAL_AUDIT_2026-07-18.md`
+  // example, a git_status result listing `AGENTIC_TAB_FINAL_AUDIT_2026-07-18.md` (now in docs/archive)
   // was redacted to `[REDACTED_API_KEY].md`, and 40-char SHA-1 commit hashes
   // were redacted to `[REDACTED_AWS_SECRET]`. See safety.test.ts regression cases.
   { name: 'aws_secret', regex: /\b(?:aws[_-]?secret[_-]?access[_-]?key|secret[_-]?access[_-]?key|aws[_-]?secret)\s*[:=]\s*['"]?[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])['"]?/gi },

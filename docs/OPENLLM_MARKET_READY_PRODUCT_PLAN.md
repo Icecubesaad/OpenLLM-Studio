@@ -236,7 +236,7 @@ These are defects in the current product. They are P0/P1 and non-negotiable.
 | P1 | Remove hardcoded Cloudflare D1 token and Supabase anon JWT from source | `d1_client.rs:78`, `commands.rs:116` |
 | P1 | Fix SSO persistence/verification; fix updater capability permission | `sso.rs`, `capabilities/default.json` |
 | P1 | Log redaction for PHI/PII in general logs; crash-report retention/cleanup | `app_logging.rs` |
-| P2 | Reconcile Rust/TS type drift (`SeatInfo`, `LicenseInfo`); remove stale docs (`SUBSCRIPTION_GATING.md`) | `tauri.ts`, docs |
+| P2 | Reconcile Rust/TS type drift (`SeatInfo`, `LicenseInfo`); remove stale docs (`archive/SUBSCRIPTION_GATING.md`) | `tauri.ts`, docs |
 | P2 | Unify version numbers (0.1.7 vs 2.0.0 in CHANGELOG/roadmap) | `package.json`, `Cargo.toml`, `tauri.conf.json` |
 | P2 | Pick one website (`site/`); retire `website/`, `website/marketing/`, `zcode/` pricing | repo |
 
@@ -352,3 +352,4 @@ Benchmarks: governance platforms $30k–$500k/yr plus 1.5–2× implementation; 
 ## 13. Final note
 
 The winning move is **not** to build another local AI tool. It is to own the **proof layer** for the local-AI shift that is already happening — and to make adopting it feel like plugging into existing infrastructure, not migrating to a new platform. Start with five design partners, fix the seven P0 defects, deliver signed receipts and a Compliance Passport, and let the evidence product pull the rest of the roadmap.
+
