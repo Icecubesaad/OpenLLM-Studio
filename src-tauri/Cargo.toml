@@ -67,7 +67,7 @@ quick-xml = "0.37"
 axum = "0.7"
 tower = "0.5"
 tower-http = { version = "0.5", features = ["cors"] }
-aes-gcm = "0.10"
+aes-gcm = "0.11"
 mdns-sd = "0.11"
 keyring = "3"
 # OIDC ID-token signature verification. v9 uses `ring` (the rustls crypto
