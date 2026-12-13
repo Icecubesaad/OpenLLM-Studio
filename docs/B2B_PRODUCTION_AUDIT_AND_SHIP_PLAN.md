@@ -14,7 +14,7 @@
 - `zcode/.kimchi/docs/B2B-LAYER-GAP-ASSESSMENT.md` — historical gap analysis  
 - `zcode/.kimchi/docs/distributed-gpu-plan-july-2026.md` — cluster architecture direction  
 - `zcode/.kimchi/docs/B2B-launch-readiness-audit.md` — gating/license integrity snapshot  
-- `SUBSCRIPTION_GATING.md` — temporary free-all mode notes  
+- `archive/SUBSCRIPTION_GATING.md` — temporary free-all mode notes  
 
 ---
 
@@ -876,3 +876,4 @@ Update this table when gates complete; **website must match**.
 | 1.0 | 2026-07-12 | Production audit plan | Initial full ship + test plan |
 
 **Next action:** Execute **Phase 0 (G0 merge)** immediately, then open Phase 1 gateway tickets from WS-A/WS-B as the only P0 engineering track until AT-INF-001 passes on two machines.
+

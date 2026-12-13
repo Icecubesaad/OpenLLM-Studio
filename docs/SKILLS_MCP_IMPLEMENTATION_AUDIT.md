@@ -3,7 +3,7 @@
 **Date:** 2026-08-16
 **Scope:** Is the SKILLS and MCP implementation properly done? Can you import a folder containing multiple skills (do they all get imported)? Can all skill names be shown as slash commands so you can pick from there?
 
-Sources cited inline as `path:line`. Primary sources only: the app's own code and specs (`src/lib/coding/…`, `src/components/…`, `src-tauri/src/…`, `OPENLLM_AGENT_SPEC.md`).
+Sources cited inline as `path:line`. Primary sources only: the app's own code and specs (`src/lib/coding/…`, `src/components/…`, `src-tauri/src/…`, `archive/OPENLLM_AGENT_SPEC.md`).
 
 ---
 
@@ -80,7 +80,7 @@ Consequences for your exact scenario — **a folder containing different skills*
 1. `mcp_<server>__<tool>` parsing splits on the **first** `__` (`toolExecutor.ts:2634-2639`). A server *name* containing `__` breaks routing. Single underscores are fine by design.
 2. Mutating-tool detection is a **substring heuristic** (`write|delete|remove|create|edit|patch|apply|run|exec|shell|command|spawn|kill|move|rename|copy`) in Rust (`commands.rs:97-104`) plus a regex in the TS tool list (`tools.ts:1264-1270`). It's permissive-by-design (ask/deny on anything name-like-mutating); a tool whose name doesn't hint at mutation can slip through as read-only.
 
-The spec's MCP claim ("connect external MCP servers, per-tool permissions, progressive discovery") matches the code — `OPENLLM_AGENT_SPEC.json` `capabilities.mcp`.
+The spec's MCP claim ("connect external MCP servers, per-tool permissions, progressive discovery") matches the code — `archive/OPENLLM_AGENT_SPEC.json` `capabilities.mcp`.
 
 ---
 
@@ -113,3 +113,4 @@ Merge the loaded `availableSkills` into the slash-command list: when `/` is type
 | 4 | Loosen the `/skills` filter regex to allow `_`, `.`, etc. | `AgentComposer.tsx:705` | Polish |
 | 5 | Populate `.openllm/skills.json` `imports` (or drop the field) | `AgentTab.tsx:528` | Cleanup |
 | 6 | Handle `__` in MCP server names (split on last `__`, or forbid in name validation) | `toolExecutor.ts:2634` | Edge case |
+

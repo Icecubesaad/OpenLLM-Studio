@@ -76,3 +76,26 @@ site/.taste-skill/
 .impeccable/review/
 .impeccable/review*/
 .playwright-mcp/
+
+# Local scratch, QA workspaces and agent tooling (never ship)
+.qa-*/
+.research/
+.tmp-*/
+tmp/
+grok-build-main/
+openllm-studio-connect/
+to-be-reviewed/
+agent/
+tests/
+.agents/
+.claude/
+.hermes/
+.kimchi/
+.kiro/
+.commandcode/
+.impeccable/
+.playwright-mcp/
+.wrangler/
+logs.txt
+inspector-vitest.txt
+
