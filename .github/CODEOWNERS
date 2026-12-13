@@ -1,0 +1,11 @@
+# Default owners for everything in the repository.
+# Review request routing only; see https://docs.github.com/code-ownership.
+* @Icecubesaad
+
+# Security-sensitive surfaces need an explicit owner review.
+/src-tauri/src/egress.rs        @Icecubesaad
+/src-tauri/src/sandbox.rs       @Icecubesaad
+/src-tauri/src/secret_vault.rs  @Icecubesaad
+/src-tauri/src/evidence.rs      @Icecubesaad
+/src-tauri/src/notary.rs        @Icecubesaad
+/src-tauri/capabilities/        @Icecubesaad

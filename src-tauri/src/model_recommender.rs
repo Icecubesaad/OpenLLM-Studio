@@ -1,4 +1,4 @@
-use crate::error::AppError;
+﻿use crate::error::AppError;
 use crate::huggingface::HfClient;
 use tauri::Emitter;
 use serde::{Deserialize, Serialize};
@@ -32,6 +32,7 @@ pub struct ModelRecommender;
 pub const OPENROUTER_ENDPOINT: &str = "https://openrouter.ai/api/v1/chat/completions";
 pub const ANTHROPIC_ENDPOINT: &str = "https://api.anthropic.com/v1/messages";
 pub const OPENAI_ENDPOINT: &str = "https://api.openai.com/v1/chat/completions";
+const DEFAULT_OPENROUTER_FREE_MODEL: &str = "google/gemma-4-26b-a4b-it:free";
 
 #[derive(Debug, Clone)]
 struct VerifiedRepoCandidate {
@@ -45,7 +46,7 @@ struct VerifiedRepoCandidate {
 }
 
 impl ModelRecommender {
-    /// Extract parameter count in billions from model name (e.g., "Qwen3-30B-A3B" → 30.0).
+    /// Extract parameter count in billions from model name (e.g., "Qwen3-30B-A3B" â†’ 30.0).
     /// Picks the largest number followed by 'B' (total params for MoE).
     fn extract_params_billions(name: &str) -> Option<f64> {
         let lower = name.to_lowercase();
@@ -110,8 +111,8 @@ impl ModelRecommender {
         });
         let available_memory_gb = safe_ram_gb;
 
-        // ── Step 1 (PRIMARY): Query D1 for all compatible GGUF models ──
-        // This is the fast path (~50ms) — no HuggingFace API calls needed.
+        // â”€â”€ Step 1 (PRIMARY): Query D1 for all compatible GGUF models â”€â”€
+        // This is the fast path (~50ms) â€” no HuggingFace API calls needed.
         // Pass both RAM and VRAM so D1 can distinguish CPU-only from GPU systems.
         let _ = app_handle.emit("wizard-status", "Searching model database...");
         let d1_results = self.query_d1_models(safe_ram_gb, safe_vram_gb, &use_case).await;
@@ -154,7 +155,7 @@ impl ModelRecommender {
                 Ok(all_models)
             }
             _ => {
-                // ── FALLBACK: D1 unreachable or empty → curated baseline ──
+                // â”€â”€ FALLBACK: D1 unreachable or empty â†’ curated baseline â”€â”€
                 tracing::info!("[ModelRecommender] D1 query failed or empty, falling back to curated baseline");
                 let _ = app_handle.emit("wizard-status", "Using offline model catalog...");
 
@@ -211,9 +212,9 @@ impl ModelRecommender {
 
             // GPU offload bonus: models that fit in VRAM get a speed advantage
             let gpu_offload_bonus = if has_gpu && mem_gb <= available_vram_gb {
-                0.08 // Full GPU offload — significant speed boost
+                0.08 // Full GPU offload â€” significant speed boost
             } else if has_gpu && available_vram_gb > 0.0 {
-                0.03 // Partial offload — modest boost
+                0.03 // Partial offload â€” modest boost
             } else {
                 0.0
             };
@@ -363,7 +364,7 @@ impl ModelRecommender {
         hf_token: Option<String>,
         app_handle: &tauri::AppHandle,
     ) -> Result<Vec<ModelRecommendation>, AppError> {
-        let model_id = model.unwrap_or_else(|| "google/gemma-3-27b-it:free".to_string());
+        let model_id = model.unwrap_or_else(|| DEFAULT_OPENROUTER_FREE_MODEL.to_string());
         tracing::info!("[ModelRecommender] OpenRouter using model: {}", model_id);
 
         let is_thinking_model = model_id.contains("thinking")
@@ -388,7 +389,7 @@ impl ModelRecommender {
             payload["reasoning"] = serde_json::json!({ "effort": "low" });
         }
 
-        // Enforced egress guard — fail before any OpenRouter request.
+        // Enforced egress guard â€” fail before any OpenRouter request.
         crate::egress::ensure_egress_allowed_app(app_handle, OPENROUTER_ENDPOINT)?;
 
         let client = reqwest::Client::builder()
@@ -504,7 +505,7 @@ impl ModelRecommender {
         let model_id = model.unwrap_or_else(|| "claude-3-7-sonnet-20250219".to_string());
         tracing::info!("[ModelRecommender] Claude using model: {}", model_id);
         
-        // Enforced egress guard — fail before any Anthropic request.
+        // Enforced egress guard â€” fail before any Anthropic request.
         crate::egress::ensure_egress_allowed_app(app_handle, ANTHROPIC_ENDPOINT)?;
 
         let client = reqwest::Client::builder()
@@ -568,7 +569,7 @@ impl ModelRecommender {
         let model_id = model.unwrap_or_else(|| "gpt-4o".to_string());
         tracing::info!("[ModelRecommender] OpenAI using model: {}", model_id);
         
-        // Enforced egress guard — fail before any OpenAI request.
+        // Enforced egress guard â€” fail before any OpenAI request.
         crate::egress::ensure_egress_allowed_app(app_handle, OPENAI_ENDPOINT)?;
 
         let client = reqwest::Client::builder()
@@ -1032,16 +1033,16 @@ impl ModelRecommender {
     }
 
     fn get_curated_baseline(&self, available_memory_gb: f64, use_case: &UseCase) -> Vec<ModelRecommendation> {
-        // Verified 2026 model catalog — all repos confirmed on HuggingFace
+        // Verified 2026 model catalog â€” all repos confirmed on HuggingFace
         // (model_id, model_name, hf_repo_id, estimated_memory_gb at Q4_K_M, quality_rating, description, use_cases)
         let catalog: Vec<(&str, &str, &str, f64, f64, &str, Vec<UseCase>)> = vec![
-            // Ultra-small (< 4GB) — fits even 4GB RAM machines
+            // Ultra-small (< 4GB) â€” fits even 4GB RAM machines
             ("qwen3:1.7b", "Qwen 3 1.7B", "Qwen/Qwen3-1.7B-GGUF", 1.2, 0.55, "Compact multilingual + reasoning model", vec![UseCase::Chat, UseCase::Coding]),
             ("phi-4-mini:3.8b", "Phi-4 Mini 3.8B", "MaziyarPanahi/Phi-4-mini-instruct-GGUF", 2.8, 0.65, "Best for low-resource machines, fits 4GB RAM", vec![UseCase::Chat, UseCase::Agents, UseCase::Coding]),
             ("gemma3:1b", "Gemma 3 1B", "ggml-org/gemma-3-1b-it-GGUF", 0.9, 0.50, "Google's ultra-lightweight model", vec![UseCase::Chat]),
             ("qwen2.5-coder:1.5b", "Qwen 2.5 Coder 1.5B", "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF", 1.2, 0.58, "Tiny coding specialist", vec![UseCase::Coding]),
 
-            // Small (4-8GB) — best value tier
+            // Small (4-8GB) â€” best value tier
             ("qwen2.5-coder:7b", "Qwen 2.5 Coder 7B", "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF", 5.0, 0.82, "Best small coding model, top HumanEval in class", vec![UseCase::Coding]),
             ("qwen3:8b", "Qwen 3 8B", "Qwen/Qwen3-8B-GGUF", 5.5, 0.80, "Highest HumanEval under 10B, strong multilingual", vec![UseCase::Coding, UseCase::Chat, UseCase::Agents]),
             ("llama3.1:8b", "Llama 3.1 8B", "bartowski/Meta-Llama-3.1-8B-Instruct-GGUF", 5.5, 0.78, "Best all-rounder in the 8B class", vec![UseCase::Chat]),
@@ -1060,7 +1061,7 @@ impl ModelRecommender {
             ("kimi-k2:thinking", "Kimi-K2 Thinking (MoE)", "unsloth/Kimi-K2-Thinking-GGUF", 20.0, 0.86, "Multi-step reasoning and agents", vec![UseCase::Agents]),
 
             // XL (32GB+)
-            ("llama4-scout:109b", "Llama 4 Scout 109B (MoE)", "bartowski/meta-llama_Llama-4-Scout-17B-16E-Instruct-GGUF", 60.0, 0.90, "Meta's MoE flagship, 17B×16 experts", vec![UseCase::Chat]),
+            ("llama4-scout:109b", "Llama 4 Scout 109B (MoE)", "bartowski/meta-llama_Llama-4-Scout-17B-16E-Instruct-GGUF", 60.0, 0.90, "Meta's MoE flagship, 17BÃ—16 experts", vec![UseCase::Chat]),
             ("qwen3:32b", "Qwen 3 32B", "Qwen/Qwen3-32B-GGUF", 20.0, 0.88, "Top dense open-source quality", vec![UseCase::Coding, UseCase::Chat]),
         ];
 
@@ -1302,7 +1303,7 @@ mod tests {
                 Ok(resp) => {
                     assert!(
                         resp.status().is_success(),
-                        "Curated baseline repo '{}' returned HTTP {} — may be missing or renamed",
+                        "Curated baseline repo '{}' returned HTTP {} â€” may be missing or renamed",
                         rec.repo_id,
                         resp.status()
                     );

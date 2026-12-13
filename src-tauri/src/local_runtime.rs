@@ -1,4 +1,4 @@
-use crate::audit_logger::{log_audit_event_at_path, AuditSeverity};
+﻿use crate::audit_logger::{log_audit_event_at_path, AuditSeverity};
 use crate::cluster::ClusterRegistry;
 use crate::error::AppError;
 use crate::model_store;
@@ -58,7 +58,7 @@ impl Drop for GenerationCancellation {
     }
 }
 
-/// Result of a `llama-bench` run (plan §9). `prompt_tok_s` / `model_tok_s`
+/// Result of a `llama-bench` run (plan Â§9). `prompt_tok_s` / `model_tok_s`
 /// are parsed throughput figures; `raw` carries the full tool output.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BenchResult {
@@ -426,7 +426,7 @@ impl RuntimeManager {
         egress_gate(&url)?;
         // `self.client` carries egress_checked_redirect_policy(), so each
         // redirect hop is re-gated by ensure_egress_allowed. A blocked hop
-        // surfaces as a reqwest error whose source chain names the decision —
+        // surfaces as a reqwest error whose source chain names the decision â€”
         // describe_reqwest_error keeps that detail in the user-facing message.
         let timeout = std::time::Duration::from_secs(5);
         let mut request = self.client.get(&url);
@@ -648,7 +648,7 @@ impl RuntimeManager {
             }
         };
 
-        // P3 — Model & Runtime Notary: verify the artifact before spawning
+        // P3 â€” Model & Runtime Notary: verify the artifact before spawning
         // llama-server. A signed record that fails verification is a hard stop;
         // an unsigned artifact only warns so existing downloads/dev flow work.
         match crate::notary::verify_before_load(&model_path, None) {
@@ -706,7 +706,7 @@ impl RuntimeManager {
                             return Ok(format!("http://127.0.0.1:{}", active.port));
                         }
                     }
-                    // Params differ or idle timeout — restart.
+                    // Params differ or idle timeout â€” restart.
                 }
             }
         }
@@ -813,10 +813,10 @@ impl RuntimeManager {
             "temperature": temperature,
         });
         // 9router muse-spark quirk (live QA Sep 2026): ANY explicit max_tokens
-        // starves the completion — max_tokens=20 yields zero content, and even
+        // starves the completion â€” max_tokens=20 yields zero content, and even
         // max_tokens=131072 degrades a sentence to a fragment. Omitting the
         // field entirely returns full replies. This MUST stay scoped to the
-        // 9router caller — OpenAI/OpenRouter without max_tokens generate until
+        // 9router caller â€” OpenAI/OpenRouter without max_tokens generate until
         // STALL_TIMEOUT (180s), which looks like "no output on any cloud model".
         if omit_max_tokens {
             if let Some(obj) = body.as_object_mut() {
@@ -844,7 +844,7 @@ impl RuntimeManager {
         // base input price (90% discount).
         // NOTE: Only sent for direct Anthropic API calls (model starts with
         // "claude" or "anthropic/"). OpenRouter may not pass this field through
-        // correctly — if using OpenRouter, the field is harmlessly ignored.
+        // correctly â€” if using OpenRouter, the field is harmlessly ignored.
         if !is_local && (model_name.starts_with("claude") || model_name.starts_with("anthropic/")) {
             body["cache_control"] = serde_json::json!({"type": "ephemeral"});
         }
@@ -921,7 +921,7 @@ ws ::= [ \t\n]*"#
 
             // GLM-style backends ([1210] "temperature parameter is illegal")
             // reject requests whose temperature has >2 decimal places (and
-            // occasionally the field outright). Retry ONCE without it — their
+            // occasionally the field outright). Retry ONCE without it â€” their
             // default is fine. Any other failure returns immediately.
             let has_temperature = body
                 .as_object()
@@ -937,7 +937,7 @@ ws ::= [ \t\n]*"#
             }
 
             eprintln!(
-                "[RuntimeManager] 400 rejected temperature — retrying once without the field"
+                "[RuntimeManager] 400 rejected temperature â€” retrying once without the field"
             );
             if let Some(obj) = body.as_object_mut() {
                 obj.remove("temperature");
@@ -1032,7 +1032,7 @@ ws ::= [ \t\n]*"#
                     break;
                 }
                 Err(_) => {
-                    // Timeout — no chunk received within STALL_TIMEOUT.
+                    // Timeout â€” no chunk received within STALL_TIMEOUT.
                     // The stream is stalled. Return what we have so far.
                     eprintln!("[RuntimeManager] SSE stream stalled (no data for {:?}), returning accumulated response", STALL_TIMEOUT);
                     break;
@@ -1055,7 +1055,7 @@ ws ::= [ \t\n]*"#
                 }
 
                 // A single malformed SSE payload should not kill the entire
-                // stream — log and skip so the remaining chunks can still be
+                // stream â€” log and skip so the remaining chunks can still be
                 // processed. This is especially important for local llama-server
                 // which occasionally emits non-JSON keepalive comments.
                 let parsed: OpenAiStreamChunk = match serde_json::from_str(payload) {
@@ -1097,7 +1097,7 @@ ws ::= [ \t\n]*"#
                             }
                         }
 
-                        // Handle tool call chunks — accumulate by index and emit live deltas
+                        // Handle tool call chunks â€” accumulate by index and emit live deltas
                         if let Some(tc_chunks) = delta.tool_calls {
                             for tc in tc_chunks {
                                 let idx = tc.index.unwrap_or(0);
@@ -1311,7 +1311,7 @@ ws ::= [ \t\n]*"#
 
         // OpenAI-compatible proxies (e.g. local routers) can override the
         // endpoint via env: set OPENLLM_OPENROUTER_BASE_URL to the host root
-        // WITHOUT /v1 (e.g. http://localhost:20128) — "/v1/chat/completions"
+        // WITHOUT /v1 (e.g. http://localhost:20128) â€” "/v1/chat/completions"
         // is appended here, matching the default openrouter.ai/api behavior.
         let base_url = std::env::var("OPENLLM_OPENROUTER_BASE_URL")
             .unwrap_or_else(|_| "https://openrouter.ai/api".to_string());
@@ -1323,9 +1323,9 @@ ws ::= [ \t\n]*"#
             messages,
             options,
             tools,
-            false, // force_grammar — not used for OpenRouter
+            false, // force_grammar â€” not used for OpenRouter
             false, // is_local
-            false, // omit_max_tokens — OpenRouter needs a bound or it streams until stall
+            false, // omit_max_tokens â€” OpenRouter needs a bound or it streams until stall
             cancellation.token(),
             on_token,
             on_tool_delta,
@@ -1365,9 +1365,9 @@ ws ::= [ \t\n]*"#
             messages,
             options,
             tools,
-            false, // force_grammar — not used for 9router
+            false, // force_grammar â€” not used for 9router
             false, // is_local
-            true,  // omit_max_tokens — muse-spark / 9router starve on any max_tokens
+            true,  // omit_max_tokens â€” muse-spark / 9router starve on any max_tokens
             cancellation.token(),
             on_token,
             on_tool_delta,
@@ -1398,7 +1398,7 @@ ws ::= [ \t\n]*"#
             tools,
             false,
             false,
-            false, // omit_max_tokens — OpenAI requires a bound
+            false, // omit_max_tokens â€” OpenAI requires a bound
             cancellation.token(),
             on_token,
             on_tool_delta,
@@ -1427,7 +1427,7 @@ ws ::= [ \t\n]*"#
         // "system" field and filter it from the conversation history.
         // Concatenate every system message. The agent loop injects several
         // (main prompt, memory, orchestrator nudge, working memory) as
-        // separate role:system entries — keeping only the last one dropped
+        // separate role:system entries â€” keeping only the last one dropped
         // the real instructions and left Claude with a working-memory stub.
         let mut system_chunks: Vec<String> = Vec::new();
         let filtered_messages: Vec<serde_json::Value> = messages
@@ -1717,7 +1717,7 @@ ws ::= [ \t\n]*"#
 
         // Split mode: llama.cpp's real tensor parallelism (`--split-mode tensor`,
         // PR #19378, in our pinned b9551 builds) scales compute across GPUs but
-        // requires synchronized ops between them — best on homogeneous NVIDIA
+        // requires synchronized ops between them â€” best on homogeneous NVIDIA
         // setups (fast interconnect). Layer (pipeline) split only fits bigger
         // models: one GPU computes at a time. Mixed-vendor or non-NVIDIA
         // multi-GPU keeps `layer` so the slowest card doesn't gate every step.
@@ -1751,7 +1751,7 @@ ws ::= [ \t\n]*"#
     ///
     /// llama.cpp's `--rpc` flag takes a SINGLE comma-separated list of
     /// `host:port` endpoints (e.g. `--rpc 192.168.1.10:50052,192.168.1.11:50052`).
-    /// Passing multiple `--rpc` flags is incorrect — only the last one is
+    /// Passing multiple `--rpc` flags is incorrect â€” only the last one is
     /// honoured. There is no `token@host:port` auth syntax in llama.cpp RPC;
     /// auth is enforced at the network/TLS layer instead (see cluster_tls.rs).
     pub(crate) fn build_cluster_flags(cluster_urls: &[String]) -> Vec<String> {
@@ -1759,13 +1759,13 @@ ws ::= [ \t\n]*"#
             return Vec::new();
         }
 
-        // Strip any `token@` prefix that rpc_addr_with_auth may have added —
+        // Strip any `token@` prefix that rpc_addr_with_auth may have added â€”
         // llama.cpp RPC has no URL-embedded auth. The token is validated by
         // the application's cluster discovery layer, not by llama-server.
         let clean_urls: Vec<String> = cluster_urls
             .iter()
             .map(|url| {
-                // `token@host:port` → `host:port`
+                // `token@host:port` â†’ `host:port`
                 if let Some(idx) = url.rfind('@') {
                     url[idx + 1..].to_string()
                 } else {
@@ -1774,7 +1774,7 @@ ws ::= [ \t\n]*"#
             })
             .collect();
 
-        // Filter out local pseudo-URLs (local://, http://localhost:*) — the
+        // Filter out local pseudo-URLs (local://, http://localhost:*) â€” the
         // main host uses its own local devices; only remote workers go in --rpc.
         let remote_urls: Vec<String> = clean_urls
             .into_iter()
@@ -1797,7 +1797,7 @@ ws ::= [ \t\n]*"#
         let server_binary = self.resolve_server_binary()?;
         let num_ctx = options.and_then(|opts| opts.num_ctx).unwrap_or(8192);
         let num_gpu_layers = options.and_then(|opts| opts.num_gpu).unwrap_or(-1);
-        // 512 sits in the measured flat region (ubatch/batch 512–2048 are
+        // 512 sits in the measured flat region (ubatch/batch 512â€“2048 are
         // within noise; 4096 collapses long-context prefill by ~42%), so the
         // default matches llama-server's safe zone. Do not raise this to
         // "improve" throughput without an llama-bench sweep at your context
@@ -1891,7 +1891,7 @@ ws ::= [ \t\n]*"#
             .arg(&cache_type_v);
 
         if use_fit {
-            // L1.1: automatic VRAM layer placement — beats naive full offload
+            // L1.1: automatic VRAM layer placement â€” beats naive full offload
             // when KV + weights fight for VRAM. Experimental; opt-in in Settings.
             command.arg("--fit").arg("on");
         }
@@ -1916,14 +1916,14 @@ ws ::= [ \t\n]*"#
         if speculative_decoding {
             // New --spec-type API (llama.cpp b10098+). Three tiers:
             // 1. EAGLE-3 draft model (best acceptance, requires draft GGUF on disk)
-            // 2. MTP (built-in heads, no draft model, costs VRAM → mitigate with q4_0 KV)
+            // 2. MTP (built-in heads, no draft model, costs VRAM â†’ mitigate with q4_0 KV)
             // 3. ngram-mod (always-on baseline: ~16MB, shared pool, zero VRAM)
             let (eagle3_path, has_mtp) = resolve_spec_config(&model_path, &self.model_root);
 
             // llama-server's --spec-type takes ONE comma-separated list; a second
             // --spec-type occurrence REPLACES the first. Emit a single flag with
             // the chosen strategy. Upstream (#23184) also confirms combined
-            // strategies do NOT pipeline — they run independently — so we pick
+            // strategies do NOT pipeline â€” they run independently â€” so we pick
             // the single best strategy instead of stacking ngram-mod underneath.
             let (spec_types, extra_args): (&str, Vec<&str>) = if eagle3_path.is_some() {
                 // EAGLE-3: highest acceptance rate for supported models.
@@ -1935,7 +1935,7 @@ ws ::= [ \t\n]*"#
             } else if has_mtp {
                 // MTP: use the model's built-in prediction heads.
                 // Conserve VRAM: n-max 1 + q4_0 draft KV (discussion #23751:
-                // n-max 2 dropped context from 137k→14k on Qwen3.6-27B Q4).
+                // n-max 2 dropped context from 137kâ†’14k on Qwen3.6-27B Q4).
                 eprintln!("[RuntimeManager] Speculative decoding: MTP (q4_0 draft KV)");
                 (
                     "draft-mtp",
@@ -1970,7 +1970,7 @@ ws ::= [ \t\n]*"#
             // Spec decoding requires single-batch mode in llama-server: with
             // --parallel > 1 it is SILENTLY IGNORED (glukhov.org spec-decoding
             // guide; llama.cpp discussions). If subagent concurrency slots were
-            // requested, concurrency wins — spec decoding would be a no-op
+            // requested, concurrency wins â€” spec decoding would be a no-op
             // anyway, so skip it rather than spawn a misleading config.
             if parallel_slots > 1 {
                 eprintln!(
@@ -1990,14 +1990,14 @@ ws ::= [ \t\n]*"#
                 .arg("--cache-ram")
                 .arg("8192")
                 // Reuse KV cache across requests when the prompt prefix matches.
-                // Min chunk size of 256 tokens — the agent's system prompt + tool
+                // Min chunk size of 256 tokens â€” the agent's system prompt + tool
                 // schemas are ~11k tokens, so steps 2-N skip re-encoding the prefix.
                 .arg("--cache-reuse")
                 .arg("256");
 
             // Persist slot KV to disk for warm restarts across app sessions.
             // Next launch: system prompt KV restored in ~37ms instead of full
-            // re-encode (4185-token prompt → 415MB cache, 37ms restore).
+            // re-encode (4185-token prompt â†’ 415MB cache, 37ms restore).
             let slot_cache_dir = self.model_root.join(".slot-cache");
             if let Err(e) = std::fs::create_dir_all(&slot_cache_dir) {
                 eprintln!("[RuntimeManager] Warning: could not create slot cache dir: {}", e);
@@ -2011,7 +2011,7 @@ ws ::= [ \t\n]*"#
                 .arg("0");
         }
 
-        // L0.2: single parallel slot — coding agent is one user; reserving KV
+        // L0.2: single parallel slot â€” coding agent is one user; reserving KV
         // for concurrency only wastes memory and can hurt TTFT.
         command.arg("--parallel").arg(parallel_slots.to_string());
         if use_no_mmap {
@@ -2135,7 +2135,7 @@ ws ::= [ \t\n]*"#
         let start = std::time::Instant::now();
 
         for i in 0..max_iterations {
-            // Process died during startup — surface immediately instead of waiting full timeout
+            // Process died during startup â€” surface immediately instead of waiting full timeout
             if let Ok(Some(status)) = child.try_wait() {
                 // Give the stderr reader a moment to flush the exit reason.
                 tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
@@ -2315,7 +2315,10 @@ ws ::= [ \t\n]*"#
         if let Some(app_dir) = self.model_root.parent().map(PathBuf::from) {
             let binaries_dir = app_dir.join("llama-binaries");
             for variant in &variant_dirs {
-                candidates.push(binaries_dir.join(variant).join(binary_name));
+                let variant_root = binaries_dir.join(variant);
+                candidates.push(variant_root.join(binary_name));
+                // Release archives often nest the binary a level or two deeper.
+                candidates.extend(Self::find_named_files(&variant_root, binary_name));
             }
             // Flat path for older / manual installs
             candidates.push(binaries_dir.join(binary_name));
@@ -2516,7 +2519,7 @@ impl RuntimeManager {
         )))
     }
 
-    /// Built-in bench (plan §9): run `llama-bench` for prompt-processing and
+    /// Built-in bench (plan Â§9): run `llama-bench` for prompt-processing and
     /// text-generation throughput on a given model. Returns parsed tok/s plus
     /// the raw output for display.
     pub async fn run_bench(
@@ -2553,6 +2556,30 @@ impl RuntimeManager {
             model_tok_s,
             raw: stdout,
         })
+    }
+
+    /// Recursively collect files named `binary_name` under `root`.
+    fn find_named_files(root: &Path, binary_name: &str) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        Self::collect_named_files(root, binary_name, &mut found);
+        found
+    }
+
+    fn collect_named_files(root: &Path, binary_name: &str, found: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            return;
+        };
+
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.file_name().and_then(|name| name.to_str()) == Some(binary_name) && path.is_file() {
+                found.push(path);
+                continue;
+            }
+            if path.is_dir() {
+                Self::collect_named_files(&path, binary_name, found);
+            }
+        }
     }
 
     fn has_command(command: &str) -> bool {

@@ -79,6 +79,8 @@ jsonwebtoken = { version = "9", default-features = false }
 # lockfile via rcgen; declare it directly so the PEM/cert API is explicit.
 rsa = { version = "0.10", features = ["pkcs1v15"] }
 x509-parser = "0.16"
+flate2 = "1"
+tar = "0.4"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

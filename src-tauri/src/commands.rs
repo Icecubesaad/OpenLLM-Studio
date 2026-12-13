@@ -2977,7 +2977,7 @@ pub async fn ollama_chat(
     })
 }
 
-/// Get AI-powered model recommendations based on hardware and use case
+/// Get model recommendations based on hardware and use case
 ///
 /// # Arguments
 /// * `ram_gb` - Available RAM in gigabytes
