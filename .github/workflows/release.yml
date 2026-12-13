@@ -46,7 +46,7 @@ jobs:
       MANIFEST_ARCH: ${{ matrix.arch }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Linux system deps
         if: runner.os == 'Linux'
