@@ -91,7 +91,7 @@
     "@wdio/cli": "^9.32.0",
     "@wdio/local-runner": "^9.32.0",
     "@wdio/mocha-framework": "^9.32.0",
-    "@wdio/spec-reporter": "^9.32.0",
+    "@wdio/spec-reporter": "^10.2.0",
     "happy-dom": "^20.14.5",
     "jsdom": "^29.0.2",
     "tsx": "^4.23.15",
