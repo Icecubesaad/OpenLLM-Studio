@@ -94,6 +94,7 @@ function loadEditorPreferences(): EditorPreferences {
 function saveEditorPreferences(prefs: EditorPreferences) {
   localStorage.setItem(EDITOR_PREFS_KEY, JSON.stringify(prefs));
 }
+import { DEFAULT_OPENROUTER_MODEL } from '../lib/cloudModels';
 
 interface AppState {
   // Ollama connection
@@ -343,6 +344,12 @@ export const useAppStore = create<AppState>((set, get) => {
   claudeApiKey: null,
   openAiApiKey: null,
   wizardProvider: readPersistedWizardProvider(),
+  openRouterModel: (() => {
+    const saved = localStorage.getItem('openllm-openrouter-model');
+    return saved === 'google/gemma-4-27b-it:free'
+      ? DEFAULT_OPENROUTER_MODEL
+      : saved || DEFAULT_OPENROUTER_MODEL;
+  })(),
   ollamaConnected: false,
   ollamaVersion: null,
   installedModels: [],
@@ -359,7 +366,6 @@ export const useAppStore = create<AppState>((set, get) => {
   hfToken: null,
   hfUsername: localStorage.getItem('openllm-hf-username'),
   hfDownloads: new Map(),
-  openRouterModel: localStorage.getItem('openllm-openrouter-model') || 'google/gemma-4-27b-it:free',
   claudeModel: localStorage.getItem('openllm-claude-model') || 'claude-sonnet-4-6',
   openAiModel: localStorage.getItem('openllm-openai-model') || 'gpt-5.4',
   secretsReady: false,
