@@ -195,9 +195,14 @@ async fn models_endpoint_has_openai_shape_and_lists_installed_and_shared_models(
     .unwrap();
     drop(conn);
 
+    // Per-client key (the deprecated shared token is opt-in and models-only,
+    // so it cannot be used here to exercise the full models listing).
+    let raw_key = "ollm_live_models_shape_key";
+    insert_key(&Connection::open(&db).unwrap(), raw_key);
+
     let app = create_router(state_for(&db, InferenceBackend::Unavailable));
     let response = app
-        .oneshot(get_models("legacy-shared-token"))
+        .oneshot(get_models(raw_key))
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -220,10 +225,15 @@ async fn stream_returns_sse_frames_and_done_marker() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("gateway.db");
     setup_db(&db);
+    // Chat requires `inference:chat`; the deprecated shared token is scoped to
+    // models:read only, so drive the stream with a per-client key instead.
+    let raw_key = "ollm_live_stream_key";
+    insert_key(&Connection::open(&db).unwrap(), raw_key);
+
     let app = create_router(state_for(&db, InferenceBackend::Unavailable));
     let response = app
         .oneshot(post_chat(
-            "legacy-shared-token",
+            raw_key,
             json!({
                 "model": "m",
                 "messages": [{ "role": "user", "content": "hi" }],
