@@ -127,6 +127,17 @@ describe('buildHeuristicCompactionSummary', () => {
     expect(summary).toContain('login');
     expect(summary).toContain('Created src/login.tsx');
   });
+
+  it('pins explicit user constraints and unresolved errors verbatim', () => {
+    const summary = buildHeuristicCompactionSummary([
+      { role: 'user', content: 'Refactor the parser. You must never change the public API.' },
+      { role: 'assistant', content: 'ok' },
+      { role: 'tool', content: 'Error: src/parser.ts:42 type mismatch' },
+    ]);
+    const pinned = summary.split('## Pinned facts (verbatim)')[1] ?? '';
+    expect(pinned).toContain('must never change the public API');
+    expect(pinned).toContain('Error: src/parser.ts:42 type mismatch');
+  });
 });
 
 describe('fullReplaceCompact', () => {

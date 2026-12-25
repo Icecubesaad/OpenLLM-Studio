@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { AgentIdentity, type AgentStatus } from './AgentIdentity';
+import { Button } from '../ui/button';
 
 interface AgentHeaderProps {
   title?: string;
@@ -26,20 +27,22 @@ function HeaderToggle({
   children: ReactNode;
 }) {
   return (
-    <button
+    <Button
       type="button"
+      variant="ghost"
+      size="icon"
       onClick={onClick}
       aria-pressed={pressed}
       aria-label={label}
       title={label}
-      className={`flex h-8 w-8 items-center justify-center rounded-md transition-colors ${
+      className={`rounded-md ${
         pressed
           ? 'bg-canvas-elevated text-ink'
           : 'text-ink-muted hover:bg-canvas-elevated hover:text-ink'
       }`}
     >
       {children}
-    </button>
+    </Button>
   );
 }
 

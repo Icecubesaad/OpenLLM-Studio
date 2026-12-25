@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { FileIcon } from '../../lib/coding/fileIcons';
 import { cn } from '../../lib/utils';
+import { Card } from '../ui/card';
+import { Badge } from '../ui/badge';
+import { Button } from '../ui/button';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../ui/collapsible';
 
 function truncate(str: string, maxLen: number) {
   if (str.length <= maxLen) return str;
@@ -262,9 +266,9 @@ export function SubagentToolCard({
             tasks.map((t, i) => (
               <div key={i} className="flex items-start gap-1.5 text-[12.5px] min-w-0">
                 {/* Agent badge */}
-                <span className="flex-shrink-0 rounded border border-canvas-hairline px-1.5 py-0.5 font-mono text-[11px] font-medium text-ink-muted">
+                <Badge variant="outline" className="flex-shrink-0 rounded px-1.5 py-0.5 font-mono text-[11px] font-medium">
                   {t.agent || 'agent'}
-                </span>
+                </Badge>
                 {/* Task description */}
                 <span className="text-ink-soft min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
                   {t.description ? truncate(t.description, 60) : '…'}
@@ -702,10 +706,11 @@ export function UnifiedToolCard({
 
   return (
     <div className="flex flex-col mb-2 font-sans">
-      <button
+      <Button
         type="button"
+        variant="outline"
         aria-expanded={expanded}
-        className="flex items-center gap-2 text-[13px] text-left w-full max-w-full rounded-[10px] border border-canvas-hairline bg-canvas-surface px-3 py-2 transition-colors hover:bg-canvas-elevated focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+        className="w-full max-w-full justify-start gap-2 rounded-[10px] px-3 py-2 text-left text-[13px] font-normal"
         onClick={() => setExpanded(!expanded)}
       >
         {toolName === 'task' || toolName === 'batch_task' || toolName === 'check_subagent' || toolName === 'list_subagents' ? (
@@ -814,7 +819,7 @@ export function UnifiedToolCard({
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
           </svg>
         )}
-      </button>
+      </Button>
 
       {expanded && (pathReady || commandReady || query || pattern || webUrl || lineBadge || resultSummary || toolName.startsWith('memory_')) && (
         <div className="mt-2 space-y-2 px-1">
@@ -1019,8 +1024,8 @@ export function CommandRunCard({
         : 'border border-canvas-hairline text-ink-muted';
 
   return (
-    <div
-      className="my-2 max-w-full rounded-[10px] border border-canvas-hairline bg-canvas-surface overflow-hidden"
+    <Card
+      className="my-2 max-w-full overflow-hidden"
       title={workspaceRoot}
       data-testid="command-run-card"
     >
@@ -1053,15 +1058,16 @@ export function CommandRunCard({
             {elapsedSecs}s
           </span>
         )}
-        <span
+        <Badge
+          variant="outline"
           className={cn(
-            'text-[11.5px] font-medium px-2 py-0.5 rounded-[6px] flex-shrink-0',
+            'flex-shrink-0 rounded-[6px] px-2 py-0.5 text-[11.5px] font-medium',
             statusClass,
             isInProgress && 'text-ink',
           )}
         >
           {statusLabel}
-        </span>
+        </Badge>
         {isInProgress && <Spinner className="w-3 h-3 text-ink-muted flex-shrink-0" />}
         <button
           type="button"
@@ -1146,7 +1152,7 @@ export function CommandRunCard({
           </button>
         )}
       </div>
-    </div>
+    </Card>
   );
 }
 
@@ -1183,48 +1189,54 @@ export function TurnToolGroup({
   const verb = count === 1 ? 'Ran 1 tool call' : `Ran ${count} tool calls`;
 
   return (
-    <div className="mt-3 overflow-hidden rounded-[10px] border border-canvas-hairline bg-canvas-surface">
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        className="flex w-full items-center gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-canvas-elevated focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-coral"
-        aria-expanded={open}
-      >
-        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] border border-canvas-hairline">
-          {live ? (
-            <Spinner className="h-3 w-3 text-ink-muted" />
-          ) : failedCount > 0 ? (
-            <svg className="h-3 w-3 text-ink-muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" aria-hidden="true">
-              <path d="M6 18L18 6M6 6l12 12" strokeLinecap="round" strokeLinejoin="round" />
+    <Collapsible open={open} onOpenChange={setOpen}>
+      <Card className="mt-3 overflow-hidden">
+        <CollapsibleTrigger asChild>
+          <button
+            type="button"
+            className="flex w-full items-center gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-canvas-elevated focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-coral"
+          >
+            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] border border-canvas-hairline">
+              {live ? (
+                <Spinner className="h-3 w-3 text-ink-muted" />
+              ) : failedCount > 0 ? (
+                <svg className="h-3 w-3 text-ink-muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" aria-hidden="true">
+                  <path d="M6 18L18 6M6 6l12 12" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              ) : (
+                <svg className="h-3 w-3 text-ink-muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" aria-hidden="true">
+                  <path d="M5 13l4 4L19 7" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              )}
+            </span>
+            <span className="text-[13px] font-medium text-ink">{live ? 'Working…' : verb}</span>
+            {!live && failedCount > 0 && (
+              <Badge variant="outline" className="rounded-[6px] px-2 py-0.5 text-[12px] font-medium">
+                {failedCount} failed
+              </Badge>
+            )}
+            <svg
+              className={`ml-auto h-4 w-4 text-ink-muted transition-transform ${open ? 'rotate-90' : ''}`}
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              aria-hidden="true"
+            >
+              <path d="M9 6l6 6-6 6" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
-          ) : (
-            <svg className="h-3 w-3 text-ink-muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" aria-hidden="true">
-              <path d="M5 13l4 4L19 7" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          )}
-        </span>
-        <span className="text-[13px] font-medium text-ink">{live ? 'Working…' : verb}</span>
-        {!live && failedCount > 0 && (
-          <span className="rounded-[6px] border border-canvas-hairline px-2 py-0.5 text-[12px] font-medium text-ink-muted">{failedCount} failed</span>
+          </button>
+        </CollapsibleTrigger>
+        {workedFor && (
+          <div className="border-t border-canvas-hairline px-3.5 py-1.5 text-[12px] font-medium text-ink-muted">
+            {workedFor}
+          </div>
         )}
-        <svg
-          className={`ml-auto h-4 w-4 text-ink-muted transition-transform ${open ? 'rotate-90' : ''}`}
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          aria-hidden="true"
-        >
-          <path d="M9 6l6 6-6 6" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      </button>
-      {workedFor && (
-        <div className="border-t border-canvas-hairline px-3.5 py-1.5 text-[12px] font-medium text-ink-muted">
-          {workedFor}
-        </div>
-      )}
-      {open && <div className="space-y-1 border-t border-canvas-hairline px-2.5 pb-2.5 pt-2">{children}</div>}
-    </div>
+        <CollapsibleContent>
+          <div className="space-y-1 border-t border-canvas-hairline px-2.5 pb-2.5 pt-2">{children}</div>
+        </CollapsibleContent>
+      </Card>
+    </Collapsible>
   );
 }
 
@@ -1282,10 +1294,11 @@ export function ToolRow({
 
   return (
     <div className="min-w-0">
-      <button
+      <Button
         type="button"
+        variant="ghost"
         onClick={() => setOpen((o) => !o)}
-        className="group/row flex w-full items-center gap-3 px-2 py-2 text-left rounded-[8px] hover:bg-canvas-elevated transition-colors min-w-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral"
+        className="group/row w-full min-w-0 justify-start gap-3 rounded-[8px] px-2 py-2 text-left font-normal"
         aria-expanded={open}
       >
         <span
@@ -1312,7 +1325,7 @@ export function ToolRow({
             </span>
           )}
         </span>
-        <span className="shrink-0 rounded-md bg-canvas-hairline px-1.5 py-0.5 font-mono text-[11.5px] text-ink-muted">{argKind}</span>
+        <Badge variant="muted" className="shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[11.5px]">{argKind}</Badge>
         {durationLabel && (
           <span className="shrink-0 font-mono text-[11.5px] tabular-nums text-ink-muted">{durationLabel}</span>
         )}
@@ -1325,7 +1338,7 @@ export function ToolRow({
         >
           <path d="M9 6l6 6-6 6" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
-      </button>
+      </Button>
       {open && (
         <div className="pl-9 pr-1 pb-1.5 min-w-0">
           {toolName === 'run_command' || toolName === 'run_tests' ? (

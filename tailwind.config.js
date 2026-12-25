@@ -1,4 +1,6 @@
 /** @type {import('tailwindcss').Config} */
+import animate from 'tailwindcss-animate';
+
 export default {
   content: [
     "./index.html",
@@ -43,6 +45,40 @@ export default {
         },
         accent: {
           'crail-tint': 'rgba(255,255,255,0.09)',
+          DEFAULT: 'var(--canvas-elevated)',
+          foreground: 'var(--ink)',
+        },
+        // shadcn/ui semantic tokens, mapped onto The Notary's Ledger palette
+        // (defined in src/index.css). Kept alongside the native tokens above so
+        // generated components inherit the existing design instead of a theme.
+        background: 'var(--background)',
+        foreground: 'var(--foreground)',
+        border: 'var(--border)',
+        input: 'var(--input)',
+        ring: 'var(--hairline-strong)',
+        primary: {
+          DEFAULT: 'var(--primary)',
+          foreground: 'var(--primary-foreground)',
+        },
+        secondary: {
+          DEFAULT: 'var(--canvas-elevated)',
+          foreground: 'var(--ink)',
+        },
+        destructive: {
+          DEFAULT: 'var(--error)',
+          foreground: 'var(--accent-ink)',
+        },
+        muted: {
+          DEFAULT: 'var(--muted)',
+          foreground: 'var(--muted-foreground)',
+        },
+        popover: {
+          DEFAULT: 'var(--canvas-surface)',
+          foreground: 'var(--ink)',
+        },
+        card: {
+          DEFAULT: 'var(--card)',
+          foreground: 'var(--card-foreground)',
         },
         // Legacy aliases — remapped to the new world, no removed classes.
         dark: {
@@ -123,5 +159,5 @@ export default {
       },
     },
   },
-  plugins: [],
+  plugins: [animate],
 }

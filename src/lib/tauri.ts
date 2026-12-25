@@ -1732,6 +1732,10 @@ export interface RegisterOpenAiRequest {
   project?: string | null;
   region?: string | null;
   access_token?: string | null;
+  /** Header that carries the API key; defaults to `Authorization: Bearer`. */
+  api_key_header?: string | null;
+  /** Static headers sent with every request. Never put secrets here. */
+  extra_headers?: Record<string, string> | null;
 }
 
 /** Mirrors `RegisterAwsRequest` (`service` is `bedrock` or `sagemaker`). */
@@ -1765,6 +1769,11 @@ export async function providerRegisterOpenAiCompatible(
 
 export async function providerRegisterAws(request: RegisterAwsRequest): Promise<ProviderInfo> {
   return invoke<ProviderInfo>('provider_register_aws', { request });
+}
+
+/** Remove a registered provider and its saved configuration. */
+export async function providerRemove(id: string): Promise<boolean> {
+  return invoke<boolean>('provider_remove', { id });
 }
 
 export async function providerChat(

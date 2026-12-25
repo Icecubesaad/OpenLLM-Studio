@@ -164,6 +164,43 @@ export function isDegenerateCompactionSummary(summary: string): boolean {
   return !isHealthyCompactionSummary(summary);
 }
 
+/**
+ * Facts that must survive compaction verbatim. An LLM summary can paraphrase
+ * away the one constraint the user cared about, so explicit user constraints
+ * and unresolved tool errors are re-appended to every summary.
+ */
+export function extractPinnedFacts(messages: CompactableMessage[]): string[] {
+  const facts: string[] = [];
+  for (const m of messages) {
+    const content = m.content || '';
+    if (m.role === 'user' && !content.startsWith('[SYSTEM:')) {
+      for (const line of content.split(/\n+/)) {
+        const trimmed = line.trim();
+        if (
+          trimmed.length >= 12 &&
+          /\b(must|never|always|don't|do not|only|required|constraint)\b/i.test(trimmed)
+        ) {
+          facts.push(trimmed.length > 240 ? `${trimmed.slice(0, 240)}…` : trimmed);
+        }
+      }
+    } else if (m.role === 'tool') {
+      const first = (content.split('\n')[0] || '').trim();
+      if (/^(error|failed|error:|failed:)|exit [1-9]/i.test(first)) {
+        facts.push(first.slice(0, 200));
+      }
+    }
+  }
+  return [...new Set(facts)].slice(0, 12);
+}
+
+/** Append the pinned-facts block unless the summary already carries it. */
+export function withPinnedFacts(summary: string, messages: CompactableMessage[]): string {
+  if (summary.includes('## Pinned facts (verbatim)')) return summary;
+  const facts = extractPinnedFacts(messages);
+  if (facts.length === 0) return summary;
+  return `${summary}\n\n## Pinned facts (verbatim)\n${facts.map((fact) => `- ${fact}`).join('\n')}`;
+}
+
 /** Heuristic fallback when the LLM fails or returns junk. */
 export function buildHeuristicCompactionSummary(messages: CompactableMessage[]): string {
   const fileOps: string[] = [];
@@ -193,7 +230,7 @@ export function buildHeuristicCompactionSummary(messages: CompactableMessage[]):
 
   const uniq = (arr: string[], n: number) => [...new Set(arr)].slice(0, n);
 
-  return [
+  return withPinnedFacts([
     '1. Primary Request and Intent',
     userMsgs[0] || 'Continue the coding task from prior context.',
     '',
@@ -211,7 +248,7 @@ export function buildHeuristicCompactionSummary(messages: CompactableMessage[]):
     '',
     '6. User Messages',
     userMsgs.length > 0 ? uniq(userMsgs, 6).map((u) => `- ${u}`).join('\n') : 'None.',
-  ].join('\n');
+  ].join('\n'), messages);
 }
 
 /**
@@ -321,7 +358,7 @@ export async function sampleFullReplaceSummary(
       const cleaned = cleanCompactionSummary(response.content || '');
       lastClean = cleaned;
       if (isHealthyCompactionSummary(cleaned)) {
-        return { summary: cleaned, usedLlm: true, attempts };
+        return { summary: withPinnedFacts(cleaned, middle), usedLlm: true, attempts };
       }
     } catch {
       // try again or fall through to heuristic
@@ -330,7 +367,10 @@ export async function sampleFullReplaceSummary(
 
   if (lastClean.length >= MIN_SUMMARY_CHARS / 2) {
     return {
-      summary: `${lastClean}\n\n(Note: summary was incomplete; recent tool turns below are authoritative.)`,
+      summary: withPinnedFacts(
+        `${lastClean}\n\n(Note: summary was incomplete; recent tool turns below are authoritative.)`,
+        middle,
+      ),
       usedLlm: true,
       attempts,
     };

@@ -10,6 +10,8 @@
  */
 
 import React, { useEffect, useRef } from 'react';
+import { Badge } from '../ui/badge';
+import { Button } from '../ui/button';
 
 export type ApprovalTier = 'read-only' | 'workspace-write' | 'network' | 'dangerous';
 
@@ -177,7 +179,7 @@ export function ApprovalDialog({ request, onResolve }: ApprovalDialogProps): Rea
   }, [dangerous]);
 
   const secondaryBtn =
-    'click-scale flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12.5px] font-medium text-ink-muted transition-colors hover:bg-canvas-hairline hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral';
+    'click-scale flex items-center gap-1.5 rounded-full border border-transparent px-3 py-1.5 text-[12.5px] font-medium text-ink-muted transition-colors hover:bg-canvas-elevated hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral';
 
   return (
     <div
@@ -198,9 +200,12 @@ export function ApprovalDialog({ request, onResolve }: ApprovalDialogProps): Rea
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className={`text-[12.5px] font-medium ${dangerous ? 'text-coral' : 'text-coral'}`}>Approval needed</span>
-            <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12px] font-medium ${info.chip}`}>
+            <Badge
+              variant="outline"
+              className={`gap-1.5 rounded-full px-2.5 py-0.5 text-[12px] font-medium ${info.chip}`}
+            >
               {info.label}
-            </span>
+            </Badge>
           </div>
           <p className="mt-1 text-[16px] font-semibold leading-snug text-ink">{request.title}</p>
         </div>
@@ -236,32 +241,34 @@ export function ApprovalDialog({ request, onResolve }: ApprovalDialogProps): Rea
         <p className={`pt-0.5 text-[13px] ${dangerous ? 'text-coral' : 'text-ink-muted'}`}>{info.consequence}</p>
       </div>
       <div className="flex flex-wrap items-center gap-2.5 border-t border-canvas-hairline bg-canvas-inset px-5 py-3.5">
-        <button
+        <Button
           type="button"
+          variant={dangerous ? 'outline' : 'default'}
           onClick={() => onResolve('allow')}
           aria-label="Allow once"
           title={dangerous ? 'Run this once' : `Run this once (${IS_MAC ? '⌘' : 'Ctrl'}+Enter)`}
-          className={`click-scale flex items-center gap-2.5 rounded-xl px-5 py-2.5 text-[14px] font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral ${
+          className={`gap-2.5 rounded-xl px-5 py-2.5 text-[14px] font-semibold ${
             dangerous
-              ? 'border border-hairline-coral bg-accent-crail-tint text-coral hover:bg-accent-crail-tint'
-              : 'btn-primary !px-5 !py-2.5 !text-[14px]'
+              ? 'border-hairline-coral bg-accent-crail-tint text-coral hover:bg-accent-crail-tint'
+              : ''
           }`}
         >
           Allow once
           {!dangerous && <Kbd>{IS_MAC ? '⌘↵' : 'Ctrl↵'}</Kbd>}
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
+          variant="secondary"
           onClick={() => onResolve('deny')}
           aria-label="Deny"
           title="Reject. The agent will try a different approach (Esc)"
-          className={`click-scale btn-secondary !px-5 !py-2.5 !text-[14px] !font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral ${
-            dangerous ? '!bg-[rgba(248, 248, 248,0.1)]' : ''
+          className={`gap-1.5 rounded-xl px-5 py-2.5 text-[14px] font-semibold ${
+            dangerous ? 'bg-[rgba(248,248,248,0.1)]' : ''
           }`}
         >
           Deny
           <Kbd>Esc</Kbd>
-        </button>
+        </Button>
 
         <div className="ml-auto flex flex-wrap items-center gap-1">
           {prefix && !request.command?.startsWith('__') && (

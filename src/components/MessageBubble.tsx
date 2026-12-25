@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import type { Message } from '../lib/types';
 import { resolveAttachmentName, stripAttachmentMarker } from '../lib/coding/types';
 import { MarkdownMessage, copyText } from './MarkdownMessage';
+import { Badge } from './ui/badge';
+import { Button } from './ui/button';
 
 interface MessageBubbleProps {
   message: Message;
@@ -19,11 +21,13 @@ function getFilePreview(name: string) {
 
 export function AttachmentCard({ name }: { name: string }) {
   return (
-    <div className="mb-2 inline-flex max-w-[240px] items-center gap-3 rounded-lg bg-canvas-elevated p-2 pr-3">
+    <div className="mb-2 inline-flex max-w-[240px] items-center gap-3 rounded-card border border-border bg-card p-2 pr-3">
       {getFilePreview(name)}
       <div className="flex min-w-0 flex-col">
         <span className="truncate text-[12.5px] font-medium text-ink-soft">{name}</span>
-        <span className="text-[11px] text-ink-faint">Attached document</span>
+        <Badge variant="muted" className="mt-0.5 w-fit px-1.5 py-0 text-[10px] font-normal">
+          Attached document
+        </Badge>
       </div>
     </div>
   );
@@ -42,14 +46,16 @@ function CopyMessageButton({ text }: { text: string }) {
   };
 
   return (
-    <button
+    <Button
       type="button"
+      variant="ghost"
+      size="sm"
       onClick={() => void handleCopy()}
       aria-label={copied ? 'Message copied' : 'Copy message'}
-      className="rounded-md px-2 py-1 text-[12px] text-ink-faint opacity-0 transition-opacity hover:bg-canvas-hairline hover:text-ink-soft focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-coral group-hover/msg:opacity-100"
+      className="h-auto rounded-md px-2 py-1 text-[12px] font-normal text-ink-faint opacity-0 transition-opacity hover:bg-canvas-hairline hover:text-ink-soft focus-visible:opacity-100 group-hover/msg:opacity-100"
     >
       {copied ? 'Copied' : 'Copy'}
-    </button>
+    </Button>
   );
 }
 
@@ -70,7 +76,7 @@ export function MessageBubble({ message }: MessageBubbleProps) {
           </div>
         )}
         {(textContent || !attachmentName) && (
-          <div className="max-w-[82%] rounded-[14px] rounded-br-[4px] border border-canvas-hairline bg-canvas-raised px-4 py-2.5 text-ink">
+          <div className="max-w-[82%] rounded-[14px] rounded-br-[4px] border border-border bg-card px-4 py-2.5 text-ink">
             {textContent && (
               <p className="whitespace-pre-wrap break-words text-[14px] leading-relaxed">{textContent}</p>
             )}

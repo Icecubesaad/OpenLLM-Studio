@@ -6,6 +6,7 @@ import {
   providerList,
   providerRegisterAws,
   providerRegisterOpenAiCompatible,
+  providerRemove,
   type ProviderDataClass,
   type ProviderInfo,
   type Sensitivity,
@@ -68,7 +69,11 @@ export function ConnectPanel() {
   const [oaiAuth, setOaiAuth] = useState<'none' | 'api_key' | 'mtls'>('api_key');
   const [oaiCertId, setOaiCertId] = useState('');
   const [oaiDataClass, setOaiDataClass] = useState<ProviderDataClass>(DEFAULT_DATA_CLASS);
+  const [oaiKeyHeader, setOaiKeyHeader] = useState('');
+  const [oaiHealthUrl, setOaiHealthUrl] = useState('');
+  const [oaiExtraHeaders, setOaiExtraHeaders] = useState('');
   const [registeringOai, setRegisteringOai] = useState(false);
+  const [removingId, setRemovingId] = useState<string | null>(null);
 
   // AWS Bedrock / SageMaker registration form.
   const [awsName, setAwsName] = useState('');
@@ -132,6 +137,19 @@ export function ConnectPanel() {
     setNotice(null);
     try {
       const authMode = oaiAuth === 'mtls' ? `mtls:${oaiCertId.trim()}` : oaiAuth;
+      const extraHeaders = Object.fromEntries(
+        oaiExtraHeaders
+          .split('\n')
+          .map((line) => line.trim())
+          .filter((line) => line.length > 0 && !line.startsWith('#'))
+          .map((line) => {
+            const separator = line.indexOf(':');
+            return separator < 1
+              ? ['', '']
+              : [line.slice(0, separator).trim(), line.slice(separator + 1).trim()];
+          })
+          .filter(([name]) => name.length > 0),
+      );
       const info = await providerRegisterOpenAiCompatible({
         id: oaiName.trim(),
         base_url: oaiBaseUrl.trim(),
@@ -140,15 +158,21 @@ export function ConnectPanel() {
         auth_mode: authMode,
         data_class: oaiDataClass,
         type: 'openai',
+        api_key_header: oaiKeyHeader.trim() || null,
+        health_url: oaiHealthUrl.trim() || null,
+        extra_headers: Object.keys(extraHeaders).length > 0 ? extraHeaders : null,
       });
       setNotice({
         tone: 'ok',
-        text: `Registered “${info.id}” (${info.kind_label}, clearance ${info.data_class}). The API key was sent once and is not stored in the UI.`,
+        text: `Registered “${info.id}” (${info.kind_label}, clearance ${info.data_class}). Saved for next launch; the API key goes to secure key storage, not this form.`,
       });
       setOaiKey('');
       setOaiName('');
       setOaiBaseUrl('');
       setOaiModel('');
+      setOaiKeyHeader('');
+      setOaiHealthUrl('');
+      setOaiExtraHeaders('');
       setProbeId((current) => current || info.id);
       await load();
     } catch (error) {
@@ -190,6 +214,28 @@ export function ConnectPanel() {
       setNotice({ tone: 'danger', text: `Registration failed: ${view.headline}`, raw: view.gated ? detail : null });
     } finally {
       setRegisteringAws(false);
+    }
+  };
+
+  const removeProvider = async (id: string) => {
+    setRemovingId(id);
+    setNotice(null);
+    try {
+      await providerRemove(id);
+      setHealth((current) => {
+        const next = { ...current };
+        delete next[id];
+        return next;
+      });
+      setProbeId((current) => (current === id ? '' : current));
+      setNotice({ tone: 'ok', text: `Removed “${id}” and its saved configuration.` });
+      await load();
+    } catch (error) {
+      const detail = errorMessage(error);
+      const view = presentBackendError(detail);
+      setNotice({ tone: 'danger', text: `Remove failed: ${view.headline}`, raw: view.gated ? detail : null });
+    } finally {
+      setRemovingId(null);
     }
   };
 
@@ -294,6 +340,9 @@ export function ConnectPanel() {
                     <Button size="sm" variant="ghost" loading={checkingId === provider.id} onClick={() => void checkHealth(provider.id)}>
                       Check health
                     </Button>
+                    <Button size="sm" variant="ghost" loading={removingId === provider.id} onClick={() => void removeProvider(provider.id)}>
+                      Remove
+                    </Button>
                   </div>
                 </li>
               );
@@ -302,7 +351,7 @@ export function ConnectPanel() {
         ) : (
           <EmptyState
             title="No providers registered"
-            description="Register an endpoint below, or bootstrap providers with OPENLLM_PROVIDERS_JSON on the backend."
+            description="Register an endpoint below. Providers are remembered across restarts, with API keys in secure key storage."
             icon="cloud"
             compact
           />
@@ -323,6 +372,30 @@ export function ConnectPanel() {
           </Field>
           <Field label="API key" htmlFor="connect-oai-key" hint="Sent once to the backend; never displayed or logged again.">
             <SecretInput id="connect-oai-key" value={oaiKey} onChange={(e) => setOaiKey(e.target.value)} placeholder="sk-…" />
+          </Field>
+          <Field
+            label="API key header (optional)"
+            htmlFor="connect-oai-key-header"
+            hint="Defaults to Authorization: Bearer. Use x-api-key for Anthropic-style gateways."
+          >
+            <TextInput id="connect-oai-key-header" value={oaiKeyHeader} onChange={(e) => setOaiKeyHeader(e.target.value)} placeholder="authorization" spellCheck={false} />
+          </Field>
+          <Field label="Health URL (optional)" htmlFor="connect-oai-health-url" hint="Defaults to <base>/v1/models.">
+            <TextInput id="connect-oai-health-url" value={oaiHealthUrl} onChange={(e) => setOaiHealthUrl(e.target.value)} placeholder="http://localhost:8000/v1/models" spellCheck={false} />
+          </Field>
+          <Field
+            label="Extra headers (optional)"
+            htmlFor="connect-oai-extra-headers"
+            hint="One Header: value per line. Do not put secrets here — use API key."
+          >
+            <TextArea
+              id="connect-oai-extra-headers"
+              value={oaiExtraHeaders}
+              onChange={(e) => setOaiExtraHeaders(e.target.value)}
+              rows={3}
+              placeholder={'anthropic-version: 2023-06-01'}
+              spellCheck={false}
+            />
           </Field>
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="Auth mode" htmlFor="connect-oai-auth">

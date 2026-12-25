@@ -2142,12 +2142,12 @@ pub fn register_from_env() -> Result<usize, AppError> {
 // Tauri command request/response shapes
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct RegisterOpenAiRequest {
     pub id: String,
     pub base_url: String,
     pub model: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub api_key: Option<String>,
     #[serde(default)]
     pub auth_mode: Option<String>,
@@ -2165,8 +2165,17 @@ pub struct RegisterOpenAiRequest {
     pub project: Option<String>,
     #[serde(default)]
     pub region: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub access_token: Option<String>,
+    /// Header that carries the API key. Defaults to `Authorization: Bearer`.
+    /// Set this for providers that expect e.g. `x-api-key`.
+    #[serde(default)]
+    pub api_key_header: Option<String>,
+    /// Additional static headers sent with every request (e.g.
+    /// `anthropic-version`, `x-org-id`). Values are stored as plain text:
+    /// never put a secret here; use `api_key`.
+    #[serde(default)]
+    pub extra_headers: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -2242,6 +2251,17 @@ fn register_openai_compatible_in(
             );
             if let Some(url) = request.health_url {
                 provider = provider.with_health_url(url);
+            }
+            if let Some(header) = request
+                .api_key_header
+                .as_deref()
+                .map(str::trim)
+                .filter(|header| !header.is_empty())
+            {
+                provider = provider.with_api_key_header(header);
+            }
+            if let Some(headers) = request.extra_headers {
+                provider = provider.with_extra_headers(headers.into_iter().collect());
             }
             registry.register_with_model(kind, Arc::new(provider), model)?;
         }
@@ -2336,6 +2356,90 @@ fn register_aws_in(registry: &mut ProviderRegistry, request: RegisterAwsRequest)
 }
 
 // ---------------------------------------------------------------------------
+// Provider persistence
+// ---------------------------------------------------------------------------
+
+/// Where registered providers are remembered across app restarts. Secrets are
+/// never written here: API keys go to the OS keychain / secure key storage.
+fn provider_store_path() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+    Some(std::path::PathBuf::from(home).join(".openllm").join("providers.json"))
+}
+
+fn provider_secret_name(id: &str) -> String {
+    format!("provider:{}", crate::secure_key_storage::sanitize_id(id))
+}
+
+fn read_persisted_providers() -> Vec<RegisterOpenAiRequest> {
+    let Some(path) = provider_store_path() else {
+        return Vec::new();
+    };
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn write_persisted_providers(entries: &[RegisterOpenAiRequest]) -> Result<(), AppError> {
+    let Some(path) = provider_store_path() else {
+        return Ok(());
+    };
+    let parent = path.parent().ok_or_else(|| {
+        AppError::RuntimeError("Provider store path has no parent directory".into())
+    })?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| AppError::RuntimeError(format!("Could not create provider store: {e}")))?;
+    let raw = serde_json::to_string_pretty(entries)?;
+    // Write beside the destination and rename so a crash never leaves a
+    // half-written provider list.
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, raw)
+        .map_err(|e| AppError::RuntimeError(format!("Could not write provider store: {e}")))?;
+    std::fs::rename(&tmp, &path)
+        .map_err(|e| AppError::RuntimeError(format!("Could not replace provider store: {e}")))
+}
+
+fn persist_provider(request: &RegisterOpenAiRequest) -> Result<(), AppError> {
+    if let Some(key) = request.api_key.as_deref().filter(|key| !key.is_empty()) {
+        crate::secure_key_storage::store_key(&provider_secret_name(&request.id), key)?;
+    }
+    let mut entries = read_persisted_providers();
+    entries.retain(|entry| entry.id != request.id);
+    entries.push(request.clone());
+    write_persisted_providers(&entries)
+}
+
+fn forget_persisted_provider(id: &str) -> Result<(), AppError> {
+    let mut entries = read_persisted_providers();
+    let before = entries.len();
+    entries.retain(|entry| entry.id != id);
+    if entries.len() != before {
+        write_persisted_providers(&entries)?;
+    }
+    let _ = crate::secure_key_storage::delete_key(&provider_secret_name(id));
+    Ok(())
+}
+
+/// Re-register providers saved by a previous session. Called once at startup.
+pub fn load_persisted_providers() -> Result<usize, AppError> {
+    let entries = read_persisted_providers();
+    if entries.is_empty() {
+        return Ok(0);
+    }
+    let mut registry = lock_registry()?;
+    let mut loaded = 0;
+    for mut entry in entries {
+        if let Ok(Some(key)) = crate::secure_key_storage::retrieve_key(&provider_secret_name(&entry.id)) {
+            entry.api_key = Some(key);
+        }
+        if register_openai_compatible_in(&mut registry, entry).is_ok() {
+            loaded += 1;
+        }
+    }
+    Ok(loaded)
+}
+
+// ---------------------------------------------------------------------------
 // Tauri commands — register in lib.rs::generate_handler! (coordinator)
 // ---------------------------------------------------------------------------
 
@@ -2362,9 +2466,23 @@ pub async fn provider_health(id: String) -> Result<bool, String> {
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn provider_register_openai_compatible(request: RegisterOpenAiRequest) -> Result<ProviderInfo, String> {
+    let persisted = request.clone();
     let mut registry = lock_registry().map_err(|e| e.to_string())?;
     let id = register_openai_compatible_in(&mut registry, request).map_err(|e| e.to_string())?;
-    info_for(&registry, &id).map_err(|e| e.to_string())
+    let info = info_for(&registry, &id).map_err(|e| e.to_string())?;
+    drop(registry);
+    persist_provider(&persisted)
+        .map_err(|e| format!("Provider registered, but could not be saved: {e}"))?;
+    Ok(info)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn provider_remove(id: String) -> Result<bool, String> {
+    let removed = lock_registry()
+        .map_err(|e| e.to_string())?
+        .remove(&id);
+    forget_persisted_provider(&id).map_err(|e| e.to_string())?;
+    Ok(removed)
 }
 
 #[tauri::command(rename_all = "snake_case")]

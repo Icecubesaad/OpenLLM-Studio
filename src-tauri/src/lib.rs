@@ -824,6 +824,14 @@ pub fn run() {
 
             println!("[SETUP] App data directory: {}", app_data_dir.to_string_lossy());
 
+            // Restore inference providers saved in a previous session. Keys
+            // come from secure key storage, never from the config file.
+            match providers::load_persisted_providers() {
+                Ok(0) => {}
+                Ok(count) => println!("[SETUP] Restored {count} saved inference provider(s)"),
+                Err(error) => eprintln!("[SETUP] Could not restore saved providers: {error}"),
+            }
+
             // Store the database path in app state for easy access
             let db_path = crate::db::canonical_database_path(&app_data_dir);
 
@@ -1764,6 +1772,7 @@ pub fn run() {
             providers::provider_health,
             providers::provider_register_openai_compatible,
             providers::provider_register_aws,
+            providers::provider_remove,
             providers::provider_chat,
             cloud_registry::cloud_registry_push,
             cloud_registry::cloud_registry_pull,

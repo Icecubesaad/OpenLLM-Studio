@@ -5,6 +5,9 @@ description = "A beautiful desktop application for managing and interacting with
 authors = ["OpenLLM Studio Contributors"]
 license = "MIT"
 edition = "2021"
+# Two binaries exist (the app and the passport verifier); the app is the
+# default so `cargo run` / `tauri dev` starts the desktop shell.
+default-run = "openllm-studio"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 

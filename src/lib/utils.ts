@@ -1,3 +1,6 @@
+import { clsx, type ClassValue } from 'clsx';
+import { twMerge } from 'tailwind-merge';
+
 /**
  * Format bytes to human-readable size
  * @param bytes - Number of bytes
@@ -63,12 +66,13 @@ export function generateDefaultTitle(modelName: string): string {
 }
 
 /**
- * Combine CSS class names, filtering out falsy values
- * @param classes - Array of class names or conditional class names
+ * Combine CSS class names and resolve conflicting Tailwind utilities.
+ * Later classes win, so component defaults can be overridden by callers.
+ * @param classes - Class names, conditional values, arrays or objects
  * @returns Combined class string
  */
-export function cn(...classes: (string | boolean | undefined | null)[]): string {
-  return classes.filter(Boolean).join(' ');
+export function cn(...classes: ClassValue[]): string {
+  return twMerge(clsx(classes));
 }
 
 /**
